@@ -2,11 +2,13 @@
 /// @file axiomatic_ax141150_plugin.cpp
 ///
 /// @brief A CAN driver for the Axiomatic AX141150 CAN-Bluetooth converter (CAN2BT).
-/// @author Open-Agriculture contributors
+/// @author David Garrelts
+/// @author Sujan Dumaru
 ///
 /// @copyright 2026 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/hardware_integration/axiomatic_ax141150_plugin.hpp"
+#include "isobus/isobus/can_constants.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/system_timing.hpp"
 #include "isobus/utility/to_string.hpp"
@@ -15,6 +17,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -27,189 +30,229 @@
 #else
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
 
-#ifdef __linux__
-#include <sys/socket.h>
-#include <cstddef>
-#endif
-
 namespace isobus
 {
-	namespace
+	constexpr std::size_t CRC_LENGTH = 4; ///< Bytes of CRC32 at the end of each SPP message
+	constexpr std::size_t HEADER_LENGTH = 2; ///< Type byte and length byte
+	constexpr std::size_t MAX_MESSAGE_LENGTH = std::numeric_limits<std::uint8_t>::max(); ///< The length field is one byte
+	constexpr std::size_t READ_CHUNK_SIZE = 512; ///< Bytes read from the converter per call
+	constexpr std::size_t STANDARD_IDENTIFIER_LENGTH = 2; ///< Bytes of identifier in a standard frame record
+	constexpr std::size_t EXTENDED_IDENTIFIER_LENGTH = 4; ///< Bytes of identifier in an extended frame record
+	constexpr std::size_t MAX_FRAME_RECORD_LENGTH = 1 + EXTENDED_IDENTIFIER_LENGTH + 1 + CAN_DATA_LENGTH; ///< Type, identifier, data length and data of one record
+	constexpr std::size_t MAX_FRAMES_PER_MULTIPLE_FRAMES_MESSAGE = 6; ///< Frame records in one MultipleCANFramesFromDevice message
+	constexpr std::uint32_t STANDARD_IDENTIFIER_MASK = 0x7FF; ///< The 11 identifier bits of a standard frame
+	constexpr std::uint32_t EXTENDED_IDENTIFIER_MASK = 0x1FFFFFFF; ///< The 29 identifier bits of an extended frame
+	constexpr std::uint32_t STANDARD_RTR_FLAG = 0x0800; ///< Bit 11 of a standard identifier field
+	constexpr std::uint32_t EXTENDED_RTR_FLAG = 0x80000000; ///< Bit 31 of an extended identifier field
+	constexpr std::uint32_t BITS_PER_BYTE = std::numeric_limits<std::uint8_t>::digits; ///< Shift per byte of a little endian field
+	constexpr std::uint32_t CRC32_INITIAL_VALUE = 0xFFFFFFFF; ///< The zlib CRC32 initial value
+	constexpr std::uint32_t CRC32_POLYNOMIAL = 0xEDB88320; ///< The reflected zlib CRC32 polynomial
+	constexpr std::uint32_t RECEIVE_TIMEOUT_MS = 100; ///< How long one read waits for data
+	constexpr std::uint32_t WRITE_TIMEOUT_MS = 1000; ///< How long one write may block
+	constexpr std::uint32_t ACKNOWLEDGEMENT_POLL_INTERVAL_MS = 50; ///< How long one read waits while waiting for a configuration acknowledgement
+	constexpr std::size_t BLUETOOTH_ADDRESS_LENGTH = 6; ///< Bytes in a Bluetooth address
+	constexpr std::size_t BLUETOOTH_ADDRESS_TEXT_STRIDE = 3; ///< Two hex digits and a colon per byte in the text form
+	constexpr std::size_t BLUETOOTH_ADDRESS_TEXT_LENGTH = (BLUETOOTH_ADDRESS_LENGTH * BLUETOOTH_ADDRESS_TEXT_STRIDE) - 1; ///< "XX:XX:XX:XX:XX:XX"
+	constexpr std::uint8_t BITS_PER_NIBBLE = 4; ///< Bits per hex digit
+	constexpr std::uint8_t NIBBLE_MASK = 0x0F; ///< The low hex digit of a byte
+
+	/// @brief Returns true for message types the converter sends to the host, so the decoder can resynchronise quickly
+	/// @param[in] type The message type byte
+	/// @returns `true` if the converter sends this message type
+	static bool is_known_device_message_type(std::uint8_t type)
 	{
-		constexpr std::size_t CRC_LENGTH = 4; ///< Bytes of CRC32 at the end of each SPP message
-		constexpr std::size_t HEADER_LENGTH = 2; ///< Type byte and length byte
-		constexpr std::size_t MAX_MESSAGE_LENGTH = 0xFF; ///< The length field is one byte
-		constexpr std::size_t READ_CHUNK_SIZE = 512; ///< Bytes read from the converter per call
-		constexpr std::size_t MAX_RECEIVE_BUFFER_SIZE = 4096; ///< Guard against unbounded growth of the receive buffer
-		constexpr std::uint32_t STANDARD_RTR_FLAG = 0x0800; ///< Bit 11 of a standard identifier field
-		constexpr std::uint32_t EXTENDED_RTR_FLAG = 0x80000000; ///< Bit 31 of an extended identifier field
-
-		/// @brief Returns true for message types the converter sends to the host, so the decoder can resynchronise quickly
-		bool is_known_device_message_type(std::uint8_t type)
+		bool known = false;
+		switch (static_cast<AX141150Plugin::MessageType>(type))
 		{
-			switch (type)
+			case AX141150Plugin::MessageType::CANDataStandardFromDevice:
+			case AX141150Plugin::MessageType::CANDataExtendedFromDevice:
+			case AX141150Plugin::MessageType::MapWriteResponse:
+			case AX141150Plugin::MessageType::MapReadResponse:
+			case AX141150Plugin::MessageType::DownloadFlashResponse:
+			case AX141150Plugin::MessageType::DownloadFlashAcknowledgeResponse:
+			case AX141150Plugin::MessageType::ChangeConfigurationResponse:
+			case AX141150Plugin::MessageType::LEDStateResponse:
+			case AX141150Plugin::MessageType::RequestPGNResponse:
+			case AX141150Plugin::MessageType::MultipleCANFramesFromDevice:
 			{
-				case 0x21: // CAN data, StdID
-				case 0x31: // CAN data, ExtID
-				case 0x43: // MAP write response
-				case 0x54: // MAP read response
-				case 0x65: // Download flash contents response
-				case 0x75: // Download flash contents ACK response
-				case 0x76: // Change configuration response
-				case 0x87: // LED state response
-				case 0x98: // POLL/Request PGN response
-				case 0xFE: // Multiple CAN Rx frames
-					return true;
-
-				default:
-					return false;
+				known = true;
 			}
+			break;
+
+			default:
+				break;
 		}
+		return known;
+	}
 
-		/// @brief Checks if a length byte is possible for a message type, so a false start doesn't stall the decoder
-		/// waiting for bytes that will never arrive
-		/// @param[in] message The buffer at the candidate start, at least HEADER_LENGTH bytes
-		/// @param[in] available Number of bytes available at `message`
-		bool is_plausible_length(const std::uint8_t *message, std::size_t available)
+	/// @brief Returns the identifier length of a CAN frame record type
+	/// @param[in] recordType The message or record type byte
+	/// @returns The identifier length in bytes, or 0 if the type is not a CAN frame
+	static std::size_t get_identifier_length(std::uint8_t recordType)
+	{
+		std::size_t identifierLength = 0;
+		if (static_cast<std::uint8_t>(AX141150Plugin::MessageType::CANDataStandardFromDevice) == recordType)
 		{
-			const std::uint8_t type = message[0];
-			const std::size_t length = message[1];
+			identifierLength = STANDARD_IDENTIFIER_LENGTH;
+		}
+		else if (static_cast<std::uint8_t>(AX141150Plugin::MessageType::CANDataExtendedFromDevice) == recordType)
+		{
+			identifierLength = EXTENDED_IDENTIFIER_LENGTH;
+		}
+		return identifierLength;
+	}
 
-			if (length < HEADER_LENGTH)
-			{
-				return false;
-			}
+	/// @brief Checks if a length byte is possible for a message type, so a false start doesn't stall the decoder
+	/// waiting for bytes that will never arrive
+	/// @param[in] message The buffer at the candidate start, at least HEADER_LENGTH bytes
+	/// @param[in] available Number of bytes available at `message`
+	/// @returns `true` if the length is possible
+	static bool is_plausible_length(const std::uint8_t *message, std::size_t available)
+	{
+		const std::uint8_t type = message[0];
+		const std::size_t length = message[1];
+		const std::size_t identifierLength = get_identifier_length(type);
+		bool plausible = (length >= HEADER_LENGTH);
 
-			std::size_t identifierLength = 0;
-			if (0x21 == type)
-			{
-				identifierLength = 2;
-			}
-			else if (0x31 == type)
-			{
-				identifierLength = 4;
-			}
-			else if (0xFE == type)
-			{
-				return length <= (HEADER_LENGTH + (6 * (1 + 4 + 1 + 8))); // At most 6 extended frames
-			}
-			else
-			{
-				return true;
-			}
-
-			// Single frame: the length is fully determined by the data length byte
+		if (plausible && (static_cast<std::uint8_t>(AX141150Plugin::MessageType::MultipleCANFramesFromDevice) == type))
+		{
+			plausible = (length <= (HEADER_LENGTH + (MAX_FRAMES_PER_MULTIPLE_FRAMES_MESSAGE * MAX_FRAME_RECORD_LENGTH)));
+		}
+		else if (plausible && (0 != identifierLength))
+		{
+			// A single frame's length is fully determined by its data length byte
 			const std::size_t dataLengthIndex = HEADER_LENGTH + identifierLength;
-			if ((length < (dataLengthIndex + 1)) || (length > (dataLengthIndex + 1 + 8)))
-			{
-				return false;
-			}
-			return (available <= dataLengthIndex) || (length == (dataLengthIndex + 1 + message[dataLengthIndex]));
+			plausible = (length > dataLengthIndex) &&
+			  (length <= (dataLengthIndex + 1 + CAN_DATA_LENGTH)) &&
+			  ((available <= dataLengthIndex) || (length == (dataLengthIndex + 1 + message[dataLengthIndex])));
 		}
+		return plausible;
+	}
 
-		/// @brief Checks if a complete message with a valid CRC starts at `message`
-		/// @param[in] message The candidate start, at least HEADER_LENGTH bytes
-		/// @param[in] available Number of bytes available at `message`
-		bool is_complete_message(const std::uint8_t *message, std::size_t available)
+	/// @brief Checks if a complete message with a valid CRC starts at `message`
+	/// @param[in] message The candidate start, at least HEADER_LENGTH bytes
+	/// @param[in] available Number of bytes available at `message`
+	/// @returns `true` if a complete message with a valid CRC is there
+	static bool is_complete_message(const std::uint8_t *message, std::size_t available)
+	{
+		const std::size_t length = message[1];
+		bool complete = (length >= HEADER_LENGTH) && (available >= (length + CRC_LENGTH));
+
+		if (complete)
 		{
-			const std::size_t length = message[1];
-			if ((length < HEADER_LENGTH) || (available < (length + CRC_LENGTH)))
-			{
-				return false;
-			}
-
 			std::uint32_t receivedCrc = 0;
 			for (std::size_t i = 0; i < CRC_LENGTH; i++)
 			{
-				receivedCrc |= (static_cast<std::uint32_t>(message[length + i]) << (8 * i));
+				receivedCrc |= (static_cast<std::uint32_t>(message[length + i]) << (BITS_PER_BYTE * i));
 			}
-			return receivedCrc == AX141150Plugin::crc32(message, length);
+			complete = (receivedCrc == AX141150Plugin::crc32(message, length));
 		}
-
-		/// @brief Decodes one CAN frame record (type byte followed by the frame) starting at `data`
-		/// @returns The number of bytes consumed, or 0 if the record is malformed
-		std::size_t decode_frame_record(std::uint8_t recordType, const std::uint8_t *data, std::size_t length, CANMessageFrame &frame, bool &isRemoteFrame)
-		{
-			std::size_t identifierLength = 0;
-
-			if (0x21 == recordType)
-			{
-				identifierLength = 2;
-			}
-			else if (0x31 == recordType)
-			{
-				identifierLength = 4;
-			}
-			else
-			{
-				return 0;
-			}
-
-			if (length < (identifierLength + 1))
-			{
-				return 0;
-			}
-
-			std::uint32_t identifier = 0;
-			for (std::size_t i = 0; i < identifierLength; i++)
-			{
-				identifier |= (static_cast<std::uint32_t>(data[i]) << (8 * i));
-			}
-
-			const std::uint8_t dataLength = data[identifierLength];
-			if ((dataLength > 8) || (length < (identifierLength + 1 + dataLength)))
-			{
-				return 0;
-			}
-
-			if (4 == identifierLength)
-			{
-				isRemoteFrame = (0 != (identifier & EXTENDED_RTR_FLAG));
-				frame.identifier = identifier & 0x1FFFFFFF;
-				frame.isExtendedFrame = true;
-			}
-			else
-			{
-				isRemoteFrame = (0 != (identifier & STANDARD_RTR_FLAG));
-				frame.identifier = identifier & 0x7FF;
-				frame.isExtendedFrame = false;
-			}
-			frame.channel = 0;
-			frame.dataLength = dataLength;
-			std::memset(frame.data, 0, sizeof(frame.data));
-			std::memcpy(frame.data, data + identifierLength + 1, dataLength);
-			frame.timestamp_us = SystemTiming::get_timestamp_us();
-			return identifierLength + 1 + dataLength;
-		}
-
-		/// @brief Formats bytes as hex for logging
-		std::string to_hex(const std::vector<std::uint8_t> &data)
-		{
-			static const char DIGITS[] = "0123456789ABCDEF";
-			std::string text;
-			for (std::uint8_t byte : data)
-			{
-				if (!text.empty())
-				{
-					text += ' ';
-				}
-				text += DIGITS[byte >> 4];
-				text += DIGITS[byte & 0x0F];
-			}
-			return text;
-		}
+		return complete;
 	}
+
+	/// @brief Decodes one CAN frame record (the frame after its type byte) starting at `data`
+	/// @param[in] recordType The type byte of the record
+	/// @param[in] data The record after its type byte
+	/// @param[in] length Number of bytes available at `data`
+	/// @param[out] frame The decoded frame
+	/// @param[out] isRemoteFrame Set if the record is a remote frame
+	/// @returns The number of bytes consumed, or 0 if the record is malformed
+	static std::size_t decode_frame_record(std::uint8_t recordType, const std::uint8_t *data, std::size_t length, CANMessageFrame &frame, bool &isRemoteFrame)
+	{
+		const std::size_t identifierLength = get_identifier_length(recordType);
+		std::size_t consumed = 0;
+
+		if ((0 != identifierLength) && (length > identifierLength))
+		{
+			const std::uint8_t dataLength = data[identifierLength];
+
+			if ((dataLength <= CAN_DATA_LENGTH) && (length >= (identifierLength + 1 + dataLength)))
+			{
+				std::uint32_t identifier = 0;
+				for (std::size_t i = 0; i < identifierLength; i++)
+				{
+					identifier |= (static_cast<std::uint32_t>(data[i]) << (BITS_PER_BYTE * i));
+				}
+
+				if (EXTENDED_IDENTIFIER_LENGTH == identifierLength)
+				{
+					isRemoteFrame = (0 != (identifier & EXTENDED_RTR_FLAG));
+					frame.identifier = identifier & EXTENDED_IDENTIFIER_MASK;
+					frame.isExtendedFrame = true;
+				}
+				else
+				{
+					isRemoteFrame = (0 != (identifier & STANDARD_RTR_FLAG));
+					frame.identifier = identifier & STANDARD_IDENTIFIER_MASK;
+					frame.isExtendedFrame = false;
+				}
+				frame.channel = 0;
+				frame.dataLength = dataLength;
+				std::memset(frame.data, 0, sizeof(frame.data));
+				std::memcpy(frame.data, data + identifierLength + 1, dataLength);
+				frame.timestamp_us = SystemTiming::get_timestamp_us();
+				consumed = identifierLength + 1 + dataLength;
+			}
+		}
+		return consumed;
+	}
+
+	/// @brief Formats bytes as hex for logging
+	/// @param[in] data The bytes to format
+	/// @returns The bytes as space separated hex
+	static std::string to_hex(const std::vector<std::uint8_t> &data)
+	{
+		static const char DIGITS[] = "0123456789ABCDEF";
+		std::string text;
+		for (std::uint8_t byte : data)
+		{
+			if (!text.empty())
+			{
+				text += ' ';
+			}
+			text += DIGITS[byte >> BITS_PER_NIBBLE];
+			text += DIGITS[byte & NIBBLE_MASK];
+		}
+		return text;
+	}
+
+	/// @brief Checks the status byte that follows the command byte of a configuration acknowledgement
+	/// @param[in] response The acknowledgement payload
+	/// @returns `true` if the converter rejected the command
+	static bool is_rejection(const std::vector<std::uint8_t> &response)
+	{
+		return (response.size() > 1) && (0 != response[1]);
+	}
+
+#ifndef _WIN32
+	/// @brief Writes as much as fits right now. A closed socket gives an error instead of the SIGPIPE that write() raises.
+	/// @param[in] descriptor The socket or serial port
+	/// @param[in] data The bytes to write
+	/// @param[in] length The number of bytes
+	/// @returns The number of bytes written, or -1 with errno set
+	static ssize_t write_available(int descriptor, const std::uint8_t *data, std::size_t length)
+	{
+#ifdef MSG_NOSIGNAL
+		constexpr int FLAGS = MSG_DONTWAIT | MSG_NOSIGNAL;
+#else
+		constexpr int FLAGS = MSG_DONTWAIT; // SO_NOSIGPIPE is set when the descriptor is opened
+#endif
+		const ssize_t result = ::send(descriptor, data, length, FLAGS);
+		return ((-1 == result) && (ENOTSOCK == errno)) ? ::write(descriptor, data, length) : result;
+	}
+#endif
 
 	AX141150Plugin::AX141150Plugin(const std::string &portOrAddress, Mode mode, const std::string &pin) :
 	  portOrAddress(portOrAddress),
-	  pin(DEFAULT_PIN),
+	  pin(is_valid_pin(pin) ? pin : DEFAULT_PIN),
 	  mode(mode)
 	{
-		if (!set_pin(pin))
+		if (!is_valid_pin(pin))
 		{
 			LOG_ERROR("[AX141150] The PIN must be exactly 6 digits, using the default PIN " + std::string(DEFAULT_PIN) + " instead.");
 		}
@@ -227,40 +270,27 @@ namespace isobus
 
 	bool AX141150Plugin::get_is_valid() const
 	{
-#ifdef _WIN32
-		return (nullptr != handle);
-#else
-		return (-1 != fileDescriptor);
-#endif
+		return connected;
 	}
 
 	void AX141150Plugin::close()
 	{
-#ifdef _WIN32
-		if (nullptr != handle)
-		{
-			CloseHandle(static_cast<HANDLE>(handle));
-			handle = nullptr;
-		}
-#else
-		if (-1 != fileDescriptor)
-		{
-			::close(fileDescriptor);
-			fileDescriptor = -1;
-		}
-#endif
+		connected = false; // The receive thread stops reading, so it doesn't keep taking the mutex first
+		LOCK_GUARD(Mutex, receiveMutex);
+		close_connection();
 	}
 
 	void AX141150Plugin::open()
 	{
-		close();
+		connected = false;
+		LOCK_GUARD(Mutex, receiveMutex);
+		close_connection();
 		receiveBuffer.clear();
 		receivedFrames.clear();
 		{
 			LOCK_GUARD(Mutex, settingsMutex);
 			lastError.clear();
 			lastConfigurationResponse.clear();
-			configurationResponseCount = 0;
 		}
 
 		bool opened = false;
@@ -279,22 +309,24 @@ namespace isobus
 
 		if (opened)
 		{
-			if (apply_configuration(true))
+			if (CommandResult::Failed == apply_configuration())
 			{
-				LOG_INFO("[AX141150] Connected to " + portOrAddress + " in " + std::string(Mode::Bridge == get_mode() ? "bridge" : "interface") + " mode.");
+				fail_open("could not send the configuration to the converter.");
 			}
 			else
 			{
-				fail_open("could not send the configuration to the converter.");
+				connected = true;
+				LOG_INFO("[AX141150] Connected to " + portOrAddress + ".");
 			}
 		}
 	}
 
 	bool AX141150Plugin::read_frame(isobus::CANMessageFrame &canFrame)
 	{
+		LOCK_GUARD(Mutex, receiveMutex);
 		if (receivedFrames.empty() && get_is_valid())
 		{
-			receive_and_decode(100);
+			receive_and_decode(RECEIVE_TIMEOUT_MS);
 		}
 
 		if (receivedFrames.empty())
@@ -310,106 +342,14 @@ namespace isobus
 	bool AX141150Plugin::write_frame(const isobus::CANMessageFrame &canFrame)
 	{
 		const std::vector<std::uint8_t> message = encode_can_frame(canFrame);
-		return (!message.empty()) && write_bytes(message);
+		LOCK_GUARD(Mutex, connectionMutex);
+		return connected && write_bytes(message); // Checked under the lock, as the driver may have been reopened while waiting for it
 	}
 
 	std::string AX141150Plugin::get_last_error() const
 	{
 		LOCK_GUARD(Mutex, settingsMutex);
 		return lastError;
-	}
-
-	bool AX141150Plugin::set_pin(const std::string &newPin)
-	{
-		if (!is_valid_pin(newPin))
-		{
-			return false;
-		}
-		LOCK_GUARD(Mutex, settingsMutex);
-		pin = newPin;
-		return true;
-	}
-
-	std::string AX141150Plugin::get_pin() const
-	{
-		LOCK_GUARD(Mutex, settingsMutex);
-		return pin;
-	}
-
-	bool AX141150Plugin::set_mode(Mode newMode)
-	{
-		{
-			LOCK_GUARD(Mutex, settingsMutex);
-			mode = newMode;
-		}
-
-		if (get_is_valid())
-		{
-			// The receive thread may be reading, so don't wait for acknowledgements here.
-			// They are decoded by read_frame() and available from get_last_configuration_response().
-			return apply_configuration(false);
-		}
-		return true;
-	}
-
-	AX141150Plugin::Mode AX141150Plugin::get_mode() const
-	{
-		LOCK_GUARD(Mutex, settingsMutex);
-		return mode;
-	}
-
-	bool AX141150Plugin::set_baud_rate_index(std::uint8_t index)
-	{
-		LOCK_GUARD(Mutex, settingsMutex);
-		baudRateIndex = index;
-		return true;
-	}
-
-	std::uint8_t AX141150Plugin::get_baud_rate_index() const
-	{
-		LOCK_GUARD(Mutex, settingsMutex);
-		return baudRateIndex;
-	}
-
-	bool AX141150Plugin::set_rfcomm_channel(std::uint8_t channel)
-	{
-		if (get_is_valid() || (channel < 1) || (channel > 30))
-		{
-			return false;
-		}
-		rfcommChannel = channel;
-		return true;
-	}
-
-	bool AX141150Plugin::change_device_pin(PinType type, const std::string &oldPin, const std::string &newPin)
-	{
-		if (!get_is_valid())
-		{
-			set_last_error("Cannot change a PIN on the converter while the driver is closed.");
-			return false;
-		}
-		if (!is_valid_pin(oldPin) || !is_valid_pin(newPin))
-		{
-			set_last_error("PINs must be exactly 6 digits.");
-			return false;
-		}
-
-		std::vector<std::uint8_t> payload;
-		payload.reserve(1 + (2 * PIN_LENGTH));
-		payload.push_back(static_cast<std::uint8_t>(type));
-		payload.insert(payload.end(), oldPin.begin(), oldPin.end());
-		payload.insert(payload.end(), newPin.begin(), newPin.end());
-
-		bool success = send_configuration_command(build_enter_configuration_payload(), false) &&
-		  send_configuration_command(payload, false);
-
-		if (success && (PinType::Configuration == type))
-		{
-			set_pin(newPin);
-		}
-
-		success = send_configuration_command({ static_cast<std::uint8_t>(ConfigurationCommand::ExitConfigurationMode) }, false) && success;
-		return success;
 	}
 
 	std::vector<std::uint8_t> AX141150Plugin::get_last_configuration_response() const
@@ -426,13 +366,13 @@ namespace isobus
 
 	bool AX141150Plugin::is_bluetooth_address(const std::string &text)
 	{
-		if (17 != text.size())
+		if (BLUETOOTH_ADDRESS_TEXT_LENGTH != text.size())
 		{
 			return false;
 		}
 		for (std::size_t i = 0; i < text.size(); i++)
 		{
-			if (2 == (i % 3))
+			if ((BLUETOOTH_ADDRESS_TEXT_STRIDE - 1) == (i % BLUETOOTH_ADDRESS_TEXT_STRIDE))
 			{
 				if (':' != text[i])
 				{
@@ -449,13 +389,13 @@ namespace isobus
 
 	std::uint32_t AX141150Plugin::crc32(const std::uint8_t *data, std::size_t length)
 	{
-		std::uint32_t crc = 0xFFFFFFFF;
+		std::uint32_t crc = CRC32_INITIAL_VALUE;
 		for (std::size_t i = 0; i < length; i++)
 		{
 			crc ^= data[i];
-			for (std::uint8_t bit = 0; bit < 8; bit++)
+			for (std::uint32_t bit = 0; bit < BITS_PER_BYTE; bit++)
 			{
-				crc = (crc >> 1) ^ (0xEDB88320 & (0 - (crc & 1)));
+				crc = (crc >> 1) ^ (CRC32_POLYNOMIAL & (0 - (crc & 1)));
 			}
 		}
 		return ~crc;
@@ -478,40 +418,32 @@ namespace isobus
 		const std::uint32_t crc = crc32(message.data(), message.size());
 		for (std::size_t i = 0; i < CRC_LENGTH; i++)
 		{
-			message.push_back(static_cast<std::uint8_t>(crc >> (8 * i)));
+			message.push_back(static_cast<std::uint8_t>(crc >> (BITS_PER_BYTE * i)));
 		}
 		return message;
 	}
 
 	std::vector<std::uint8_t> AX141150Plugin::encode_can_frame(const CANMessageFrame &canFrame)
 	{
-		if (canFrame.dataLength > 8)
-		{
-			return {};
-		}
+		std::vector<std::uint8_t> message;
 
-		std::vector<std::uint8_t> payload;
-		std::uint8_t type;
-
-		if (canFrame.isExtendedFrame)
+		if (canFrame.dataLength <= CAN_DATA_LENGTH)
 		{
-			const std::uint32_t identifier = canFrame.identifier & 0x1FFFFFFF;
-			type = static_cast<std::uint8_t>(MessageType::CANDataExtendedToDevice);
-			for (std::size_t i = 0; i < 4; i++)
+			const bool extended = canFrame.isExtendedFrame;
+			const std::uint32_t identifier = canFrame.identifier & (extended ? EXTENDED_IDENTIFIER_MASK : STANDARD_IDENTIFIER_MASK);
+			const std::size_t identifierLength = extended ? EXTENDED_IDENTIFIER_LENGTH : STANDARD_IDENTIFIER_LENGTH;
+			const MessageType type = extended ? MessageType::CANDataExtendedToDevice : MessageType::CANDataStandardToDevice;
+			std::vector<std::uint8_t> payload;
+
+			for (std::size_t i = 0; i < identifierLength; i++)
 			{
-				payload.push_back(static_cast<std::uint8_t>(identifier >> (8 * i)));
+				payload.push_back(static_cast<std::uint8_t>(identifier >> (BITS_PER_BYTE * i)));
 			}
+			payload.push_back(canFrame.dataLength);
+			payload.insert(payload.end(), canFrame.data, canFrame.data + canFrame.dataLength);
+			message = encode_message(static_cast<std::uint8_t>(type), payload);
 		}
-		else
-		{
-			const std::uint32_t identifier = canFrame.identifier & 0x7FF;
-			type = static_cast<std::uint8_t>(MessageType::CANDataStandardToDevice);
-			payload.push_back(static_cast<std::uint8_t>(identifier));
-			payload.push_back(static_cast<std::uint8_t>(identifier >> 8));
-		}
-		payload.push_back(canFrame.dataLength);
-		payload.insert(payload.end(), canFrame.data, canFrame.data + canFrame.dataLength);
-		return encode_message(type, payload);
+		return message;
 	}
 
 	void AX141150Plugin::decode_messages(std::vector<std::uint8_t> &buffer,
@@ -615,6 +547,35 @@ namespace isobus
 		buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(position));
 	}
 
+	bool AX141150Plugin::is_connection_open() const
+	{
+		LOCK_GUARD(Mutex, connectionMutex);
+#ifdef _WIN32
+		return (nullptr != handle);
+#else
+		return (-1 != fileDescriptor);
+#endif
+	}
+
+	void AX141150Plugin::close_connection()
+	{
+		connected = false;
+		LOCK_GUARD(Mutex, connectionMutex);
+#ifdef _WIN32
+		if (nullptr != handle)
+		{
+			CloseHandle(static_cast<HANDLE>(handle));
+			handle = nullptr;
+		}
+#else
+		if (-1 != fileDescriptor)
+		{
+			::close(fileDescriptor);
+			fileDescriptor = -1;
+		}
+#endif
+	}
+
 	bool AX141150Plugin::open_serial_port()
 	{
 #ifdef _WIN32
@@ -624,13 +585,16 @@ namespace isobus
 			path = "\\\\.\\" + path; // Required for COM10 and above
 		}
 
-		HANDLE portHandle = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		const HANDLE portHandle = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 		if (INVALID_HANDLE_VALUE == portHandle)
 		{
 			fail_open("CreateFile failed with error " + isobus::to_string(GetLastError()) + ".");
 			return false;
 		}
-		handle = portHandle;
+		{
+			LOCK_GUARD(Mutex, connectionMutex);
+			handle = portHandle;
+		}
 
 		DCB settings;
 		std::memset(&settings, 0, sizeof(settings));
@@ -658,13 +622,11 @@ namespace isobus
 			return false;
 		}
 
-		// Return from ReadFile as soon as any byte arrives, or after 100 ms with nothing
+		// Make ReadFile return at once with the bytes that already arrived, receive_and_decode() does the waiting
 		COMMTIMEOUTS timeouts;
 		std::memset(&timeouts, 0, sizeof(timeouts));
 		timeouts.ReadIntervalTimeout = MAXDWORD;
-		timeouts.ReadTotalTimeoutMultiplier = MAXDWORD;
-		timeouts.ReadTotalTimeoutConstant = 100;
-		timeouts.WriteTotalTimeoutConstant = 1000;
+		timeouts.WriteTotalTimeoutConstant = WRITE_TIMEOUT_MS;
 		if (!SetCommTimeouts(portHandle, &timeouts))
 		{
 			fail_open("SetCommTimeouts failed with error " + isobus::to_string(GetLastError()) + ".");
@@ -673,7 +635,10 @@ namespace isobus
 		PurgeComm(portHandle, PURGE_RXCLEAR | PURGE_TXCLEAR);
 		return true;
 #else
-		fileDescriptor = ::open(portOrAddress.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+		{
+			LOCK_GUARD(Mutex, connectionMutex);
+			fileDescriptor = ::open(portOrAddress.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+		}
 		if (-1 == fileDescriptor)
 		{
 			fail_open("open() failed: " + std::string(std::strerror(errno)));
@@ -697,14 +662,6 @@ namespace isobus
 			tcflush(fileDescriptor, TCIOFLUSH);
 		}
 		// else: not a TTY (for example a pipe used in testing), use it as a plain byte stream
-
-		// Blocking writes, reads are guarded by poll()
-		const int flags = fcntl(fileDescriptor, F_GETFL, 0);
-		if ((-1 != flags) && (-1 == fcntl(fileDescriptor, F_SETFL, flags & ~O_NONBLOCK)))
-		{
-			fail_open("fcntl() failed: " + std::string(std::strerror(errno)));
-			return false;
-		}
 		return true;
 #endif
 	}
@@ -716,7 +673,7 @@ namespace isobus
 		struct RfcommSocketAddress
 		{
 			sa_family_t family;
-			std::uint8_t address[6];
+			std::uint8_t address[BLUETOOTH_ADDRESS_LENGTH];
 			std::uint8_t channel;
 		};
 		static_assert(2 == offsetof(RfcommSocketAddress, address), "Unexpected sockaddr_rc layout");
@@ -728,14 +685,17 @@ namespace isobus
 		RfcommSocketAddress socketAddress;
 		std::memset(&socketAddress, 0, sizeof(socketAddress));
 		socketAddress.family = ADDRESS_FAMILY_BLUETOOTH;
-		socketAddress.channel = rfcommChannel;
-		for (std::size_t i = 0; i < 6; i++)
+		socketAddress.channel = DEFAULT_RFCOMM_CHANNEL;
+		for (std::size_t i = 0; i < BLUETOOTH_ADDRESS_LENGTH; i++)
 		{
 			// BlueZ stores the address least significant byte first, the text form is most significant first
-			socketAddress.address[5 - i] = static_cast<std::uint8_t>(std::stoul(portOrAddress.substr(i * 3, 2), nullptr, 16));
+			socketAddress.address[BLUETOOTH_ADDRESS_LENGTH - 1 - i] = static_cast<std::uint8_t>(std::stoul(portOrAddress.substr(i * BLUETOOTH_ADDRESS_TEXT_STRIDE, BLUETOOTH_ADDRESS_TEXT_STRIDE - 1), nullptr, 16));
 		}
 
-		fileDescriptor = socket(ADDRESS_FAMILY_BLUETOOTH, SOCK_STREAM, PROTOCOL_RFCOMM);
+		{
+			LOCK_GUARD(Mutex, connectionMutex);
+			fileDescriptor = socket(ADDRESS_FAMILY_BLUETOOTH, SOCK_STREAM, PROTOCOL_RFCOMM);
+		}
 		if (-1 == fileDescriptor)
 		{
 			fail_open("socket() failed: " + std::string(std::strerror(errno)) + ". Is Bluetooth available on this system?");
@@ -744,73 +704,68 @@ namespace isobus
 
 		if (0 != connect(fileDescriptor, reinterpret_cast<struct sockaddr *>(&socketAddress), sizeof(socketAddress)))
 		{
-			fail_open("connect() on RFCOMM channel " + isobus::to_string(static_cast<int>(rfcommChannel)) + " failed: " + std::string(std::strerror(errno)) + ". Make sure the converter is powered, in range and paired.");
+			fail_open("connect() on RFCOMM channel " + isobus::to_string(static_cast<int>(DEFAULT_RFCOMM_CHANNEL)) + " failed: " + std::string(std::strerror(errno)) + ". Make sure the converter is powered, in range and paired.");
 			return false;
 		}
 		return true;
 	}
 #endif
 
-	bool AX141150Plugin::apply_configuration(bool waitForAcknowledgements)
+	AX141150Plugin::CommandResult AX141150Plugin::apply_configuration()
 	{
-		Mode modeToApply;
-		std::uint8_t baudRateToApply;
+		CommandResult result = send_configuration_command(build_enter_configuration_payload());
+		if (CommandResult::Sent == result)
 		{
-			LOCK_GUARD(Mutex, settingsMutex);
-			modeToApply = mode;
-			baudRateToApply = baudRateIndex;
-		}
+			const ConfigurationCommand modeCommand = (Mode::Bridge == mode) ? ConfigurationCommand::UseBridgeMode : ConfigurationCommand::UseInterfaceMode;
+			result = send_configuration_command({ static_cast<std::uint8_t>(modeCommand) });
 
-		bool success = send_configuration_command(build_enter_configuration_payload(), waitForAcknowledgements);
-
-		const ConfigurationCommand modeCommand = (Mode::Bridge == modeToApply) ? ConfigurationCommand::UseBridgeMode : ConfigurationCommand::UseInterfaceMode;
-		success = success && send_configuration_command({ static_cast<std::uint8_t>(modeCommand) }, waitForAcknowledgements);
-
-		if (success && (BAUD_RATE_UNCHANGED != baudRateToApply))
-		{
-			success = send_configuration_command({ static_cast<std::uint8_t>(ConfigurationCommand::SetCANBaudRate), baudRateToApply }, waitForAcknowledgements);
-			if (success)
+			// Leave configuration mode even if the operating mode was refused
+			const CommandResult exitResult = send_configuration_command({ static_cast<std::uint8_t>(ConfigurationCommand::ExitConfigurationMode) });
+			if ((CommandResult::Sent == result) || (CommandResult::Failed == exitResult))
 			{
-				LOG_WARNING("[AX141150] CAN baud rate index " + isobus::to_string(static_cast<int>(baudRateToApply)) + " written. Power cycle the converter for it to take effect.");
+				result = exitResult;
 			}
 		}
-
-		// Always try to leave configuration mode, even if something above failed
-		success = send_configuration_command({ static_cast<std::uint8_t>(ConfigurationCommand::ExitConfigurationMode) }, waitForAcknowledgements) && success;
-		return success;
+		return result;
 	}
 
-	bool AX141150Plugin::send_configuration_command(const std::vector<std::uint8_t> &payload, bool waitForAcknowledgement)
+	AX141150Plugin::CommandResult AX141150Plugin::send_configuration_command(const std::vector<std::uint8_t> &payload)
 	{
-		std::size_t responsesBefore;
 		{
 			LOCK_GUARD(Mutex, settingsMutex);
-			responsesBefore = configurationResponseCount;
+			lastConfigurationResponse.clear();
 		}
 
-		if (!write_bytes(encode_message(static_cast<std::uint8_t>(MessageType::ChangeConfiguration), payload)))
+		bool written = false;
 		{
-			return false;
+			LOCK_GUARD(Mutex, connectionMutex);
+			written = write_bytes(encode_message(static_cast<std::uint8_t>(MessageType::ChangeConfiguration), payload));
 		}
-
-		if (waitForAcknowledgement)
+		if (!written)
 		{
-			const std::uint32_t startTime = SystemTiming::get_timestamp_ms();
-			bool acknowledged = false;
-
-			while ((!acknowledged) && get_is_valid() && (!SystemTiming::time_expired_ms(startTime, DEFAULT_CONFIGURATION_TIMEOUT_MS)))
-			{
-				receive_and_decode(50);
-				LOCK_GUARD(Mutex, settingsMutex);
-				acknowledged = (configurationResponseCount > responsesBefore);
-			}
-
-			if (!acknowledged)
-			{
-				LOG_WARNING("[AX141150] No acknowledgement for configuration command 0x" + to_hex({ payload.front() }) + ". Check the PIN if the mode doesn't change.");
-			}
+			return CommandResult::Failed;
 		}
-		return get_is_valid();
+
+		const std::uint32_t startTime = SystemTiming::get_timestamp_ms();
+		std::vector<std::uint8_t> response;
+		bool acknowledged = false;
+		while ((!acknowledged) && is_connection_open() && (!SystemTiming::time_expired_ms(startTime, DEFAULT_CONFIGURATION_TIMEOUT_MS)))
+		{
+			receive_and_decode(ACKNOWLEDGEMENT_POLL_INTERVAL_MS);
+			response = get_last_configuration_response();
+			acknowledged = (!response.empty()) && (payload.front() == response.front());
+		}
+
+		if (!is_connection_open())
+		{
+			return CommandResult::Failed;
+		}
+		if (!acknowledged)
+		{
+			LOG_WARNING("[AX141150] No acknowledgement for configuration command 0x" + to_hex({ payload.front() }) + ". Check the PIN if the mode doesn't change.");
+			return CommandResult::Sent;
+		}
+		return is_rejection(response) ? CommandResult::Rejected : CommandResult::Sent;
 	}
 
 	std::vector<std::uint8_t> AX141150Plugin::build_enter_configuration_payload() const
@@ -819,40 +774,54 @@ namespace isobus
 		payload.push_back(static_cast<std::uint8_t>(ConfigurationCommand::EnterConfigurationMode));
 
 		// PIN digits are sent as ASCII characters, one per byte ("000000" -> 0x30 x 6), as in Axiomatic's AN404 example
-		const std::string currentPin = get_pin();
-		payload.insert(payload.end(), currentPin.begin(), currentPin.end());
+		payload.insert(payload.end(), pin.begin(), pin.end());
 		return payload;
 	}
 
 	bool AX141150Plugin::write_bytes(const std::vector<std::uint8_t> &data)
 	{
-		if (data.empty() || !get_is_valid())
+#ifdef _WIN32
+		DWORD written = 0;
+		return (!data.empty()) &&
+		  (nullptr != handle) &&
+		  (TRUE == WriteFile(static_cast<HANDLE>(handle), data.data(), static_cast<DWORD>(data.size()), &written, nullptr)) &&
+		  (written == data.size());
+#else
+		if (data.empty() || (-1 == fileDescriptor))
 		{
 			return false;
 		}
 
-		LOCK_GUARD(Mutex, writeMutex);
-#ifdef _WIN32
-		DWORD written = 0;
-		return (TRUE == WriteFile(static_cast<HANDLE>(handle), data.data(), static_cast<DWORD>(data.size()), &written, nullptr)) &&
-		  (written == data.size());
-#else
+		const std::uint32_t startTime = SystemTiming::get_timestamp_ms();
 		std::size_t total = 0;
-		while (total < data.size())
+		std::string error;
+		while (error.empty() && (total < data.size()))
 		{
-			const ssize_t result = ::write(fileDescriptor, data.data() + total, data.size() - total);
-			if (result < 0)
+			const std::uint32_t remainingMs = WRITE_TIMEOUT_MS - std::min(SystemTiming::get_time_elapsed_ms(startTime), WRITE_TIMEOUT_MS);
+			struct pollfd pollingFileDescriptor = { fileDescriptor, POLLOUT, 0 };
+			if (poll(&pollingFileDescriptor, 1, static_cast<int>(remainingMs)) > 0)
 			{
-				if (EINTR == errno)
+				const ssize_t result = write_available(fileDescriptor, data.data() + total, data.size() - total);
+				if (result >= 0)
 				{
-					continue;
+					total += static_cast<std::size_t>(result);
 				}
-				set_last_error("write() failed: " + std::string(std::strerror(errno)));
-				return false;
+				else if ((EINTR != errno) && (EAGAIN != errno))
+				{
+					error = std::strerror(errno);
+				}
 			}
-			total += static_cast<std::size_t>(result);
+			if (error.empty() && (total < data.size()) && SystemTiming::time_expired_ms(startTime, WRITE_TIMEOUT_MS))
+			{
+				error = "the converter stopped accepting data";
+			}
 		}
-		return true;
+
+		if (!error.empty())
+		{
+			set_last_error("Writing to the converter failed: " + error);
+		}
+		return error.empty();
 #endif
 	}
 
@@ -862,12 +831,23 @@ namespace isobus
 		std::size_t bytesRead = 0;
 
 #ifdef _WIN32
-		(void)timeoutMs; // The read timeout is fixed by SetCommTimeouts in open_serial_port()
-		DWORD count = 0;
-		if (!ReadFile(static_cast<HANDLE>(handle), chunk, sizeof(chunk), &count, nullptr))
+		// Windows runs one call at a time on this handle, so waiting inside ReadFile would hold up every write
+		const std::uint32_t startTime = SystemTiming::get_timestamp_ms();
+		DWORD commErrors = 0;
+		COMSTAT status;
+		std::memset(&status, 0, sizeof(status));
+		bool portReady = (FALSE != ClearCommError(static_cast<HANDLE>(handle), &commErrors, &status));
+		while (portReady && (0 == status.cbInQue) && (!SystemTiming::time_expired_ms(startTime, timeoutMs)))
 		{
-			set_last_error("ReadFile failed with error " + isobus::to_string(GetLastError()) + ", closing the connection.");
-			close();
+			Sleep(1);
+			portReady = (FALSE != ClearCommError(static_cast<HANDLE>(handle), &commErrors, &status));
+		}
+
+		DWORD count = 0;
+		if ((!portReady) || (!ReadFile(static_cast<HANDLE>(handle), chunk, sizeof(chunk), &count, nullptr)))
+		{
+			set_last_error("Reading the port failed with error " + isobus::to_string(GetLastError()) + ", closing the connection.");
+			close_connection();
 			return false;
 		}
 		bytesRead = count;
@@ -893,14 +873,14 @@ namespace isobus
 			else if ((0 == result) || ((EINTR != errno) && (EAGAIN != errno)))
 			{
 				set_last_error("The connection to the converter was lost, closing it.");
-				close();
+				close_connection();
 				return false;
 			}
 		}
 		else if (0 != (pollingFileDescriptor.revents & (POLLERR | POLLHUP | POLLNVAL)))
 		{
 			set_last_error("The connection to the converter was lost, closing it.");
-			close();
+			close_connection();
 			return false;
 		}
 #endif
@@ -915,20 +895,20 @@ namespace isobus
 		std::vector<std::vector<std::uint8_t>> responses;
 		decode_messages(receiveBuffer, receivedFrames, responses);
 
-		if (receiveBuffer.size() > MAX_RECEIVE_BUFFER_SIZE)
-		{
-			receiveBuffer.clear(); // Shouldn't happen since the decoder always makes progress, but don't grow forever
-		}
-
 		if (!responses.empty())
 		{
 			for (const auto &response : responses)
 			{
 				LOG_DEBUG("[AX141150] Configuration response: " + to_hex(response));
+				if (is_rejection(response))
+				{
+					const bool pinRejected = (static_cast<std::uint8_t>(ConfigurationCommand::EnterConfigurationMode) == response[0]);
+					set_last_error("The converter rejected configuration command 0x" + to_hex({ response[0] }) + " with status 0x" + to_hex({ response[1] }) +
+					               (pinRejected ? ". Check the PIN, the operating mode was not changed." : "."));
+				}
 			}
 			LOCK_GUARD(Mutex, settingsMutex);
 			lastConfigurationResponse = responses.back();
-			configurationResponseCount += responses.size();
 		}
 		return true;
 	}
@@ -944,7 +924,7 @@ namespace isobus
 
 	void AX141150Plugin::fail_open(const std::string &reason)
 	{
-		close();
+		close_connection();
 		set_last_error("Unable to open " + portOrAddress + ", " + reason);
 	}
 }

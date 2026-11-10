@@ -12,14 +12,15 @@
 ///
 /// The driver can reach the converter two ways:
 /// - Through a serial port that the operating system created for the paired device, for example
-///   `/dev/rfcomm0` on Linux, `/dev/tty.CAN2BT` on macOS or `COM5` on Windows.
+///   `/dev/rfcomm0` on Linux, `/dev/cu.CAN2BT` on macOS or `COM5` on Windows.
 /// - On Linux only, directly over an RFCOMM socket by passing the converter's Bluetooth
 ///   address, for example `00:11:22:33:44:55`. The device must already be paired.
 ///
 /// When the driver opens, it enters the converter's configuration mode with the configured PIN,
-/// applies the selected operating mode (and baud rate, if one was set), then leaves configuration mode.
+/// applies the selected operating mode, then leaves configuration mode.
 ///
-/// @author Open-Agriculture contributors
+/// @author David Garrelts
+/// @author Sujan Dumaru
 ///
 /// @copyright 2026 The Open-Agriculture Developers
 //================================================================================================
@@ -31,7 +32,7 @@
 #include "isobus/isobus/can_message_frame.hpp"
 #include "isobus/utility/thread_synchronization.hpp"
 
-#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -55,23 +56,21 @@ namespace isobus
 			Interface ///< The converter's default SAE J1939 receive filtering is active and it takes part in address claiming. Only frames that pass its receive filters are forwarded.
 		};
 
-		/// @brief The PINs stored on the AX141150 that can be changed with change_device_pin()
-		enum class PinType : std::uint8_t
-		{
-			Pairing = 0x20, ///< The PIN used when pairing the converter with a host
-			Configuration = 0x21, ///< The PIN used to enter configuration mode (the one passed to set_pin())
-			RemoteAccess = 0x22 ///< The PIN used by a remote CAN2BT node in bridge-pair setups
-		};
-
-		/// @brief The SPP message types used by this driver
+		/// @brief The SPP message types this driver sends or recognises
 		enum class MessageType : std::uint8_t
 		{
 			CANDataStandardToDevice = 0x12, ///< Host -> CAN2BT, 11-bit identifier frame
 			CANDataExtendedToDevice = 0x13, ///< Host -> CAN2BT, 29-bit identifier frame
 			CANDataStandardFromDevice = 0x21, ///< CAN2BT -> host, 11-bit identifier frame
 			CANDataExtendedFromDevice = 0x31, ///< CAN2BT -> host, 29-bit identifier frame
+			MapWriteResponse = 0x43, ///< CAN2BT -> host, MAP write response (ignored)
+			MapReadResponse = 0x54, ///< CAN2BT -> host, MAP read response (ignored)
+			DownloadFlashResponse = 0x65, ///< CAN2BT -> host, download flash contents response (ignored)
 			ChangeConfiguration = 0x67, ///< Host -> CAN2BT, configuration command
+			DownloadFlashAcknowledgeResponse = 0x75, ///< CAN2BT -> host, download flash contents ACK response (ignored)
 			ChangeConfigurationResponse = 0x76, ///< CAN2BT -> host, acknowledgement of a configuration command
+			LEDStateResponse = 0x87, ///< CAN2BT -> host, LED state response (ignored)
+			RequestPGNResponse = 0x98, ///< CAN2BT -> host, POLL/request PGN response (ignored)
 			MultipleCANFramesFromDevice = 0xFE ///< CAN2BT -> host, up to 6 frames in one message (firmware v3.00+)
 		};
 
@@ -80,8 +79,6 @@ namespace isobus
 		{
 			UseBridgeMode = 0x03, ///< Disable CAN receive filtering
 			UseInterfaceMode = 0x04, ///< Enable the default CAN receive filtering
-			SetCANBaudRate = 0x05, ///< Set the CAN baud rate index (takes effect after a power cycle)
-			SetTxEcho = 0x06, ///< Echo frames sent from the host back to the host
 			EnterConfigurationMode = 0xC0, ///< Followed by the 6 PIN digits
 			ExitConfigurationMode = 0xC1 ///< Leave configuration mode
 		};
@@ -89,17 +86,23 @@ namespace isobus
 		static constexpr const char *DEFAULT_PIN = "000000"; ///< The factory default for all PINs on the AX141150
 		static constexpr std::size_t PIN_LENGTH = 6; ///< PINs on the AX141150 are always 6 digits
 		static constexpr std::uint8_t DEFAULT_RFCOMM_CHANNEL = 1; ///< The RFCOMM channel used for SPP when connecting by Bluetooth address
-		static constexpr std::uint8_t BAUD_RATE_UNCHANGED = 0xFF; ///< Baud rate index value meaning "don't change the baud rate on open"
 		static constexpr std::uint32_t DEFAULT_CONFIGURATION_TIMEOUT_MS = 500; ///< How long open() waits for each configuration acknowledgement
 
 		/// @brief Constructor for the AX141150 driver
 		/// @param[in] portOrAddress A serial port (`/dev/rfcomm0`, `COM5`, ...) or, on Linux, a Bluetooth address (`00:11:22:33:44:55`)
 		/// @param[in] mode The operating mode to put the converter in when the driver opens
-		/// @param[in] pin The 6 digit configuration PIN of the converter, used to enter configuration mode
+		/// @param[in] pin The 6 digit configuration PIN of the converter, used to enter configuration mode. If it isn't 6 digits, the default PIN is used.
 		explicit AX141150Plugin(const std::string &portOrAddress, Mode mode = Mode::Bridge, const std::string &pin = DEFAULT_PIN);
 
 		/// @brief The destructor for AX141150Plugin
 		virtual ~AX141150Plugin();
+
+		/// @brief The copy constructor is deleted, the driver owns a connection
+		AX141150Plugin(const AX141150Plugin &) = delete;
+
+		/// @brief The copy assignment is deleted, the driver owns a connection
+		/// @returns The assigned driver
+		AX141150Plugin &operator=(const AX141150Plugin &) = delete;
 
 		/// @brief Returns the displayable name of the plugin
 		/// @returns "Axiomatic AX141150"
@@ -112,7 +115,9 @@ namespace isobus
 		/// @brief Closes the connection to the converter
 		void close() override;
 
-		/// @brief Opens the connection to the converter and applies the configured PIN, mode and baud rate
+		/// @brief Opens the connection to the converter and applies the operating mode
+		/// @details If the converter rejects the PIN or the mode, the connection stays open with the mode the converter
+		/// already had, and get_last_error() tells what was rejected.
 		void open() override;
 
 		/// @brief Returns a frame from the hardware (synchronous), or `false` if no frame can be read.
@@ -128,52 +133,6 @@ namespace isobus
 		/// @brief Returns the last error that occurred, or an empty string
 		/// @returns A description of the last error
 		std::string get_last_error() const override;
-
-		/// @brief Sets the configuration PIN the driver uses to enter configuration mode.
-		/// @note This does not change the PIN stored on the converter, use change_device_pin() for that.
-		/// @param[in] pin A 6 digit PIN, for example "000000"
-		/// @returns `true` if the PIN was valid and stored, otherwise `false`
-		bool set_pin(const std::string &pin);
-
-		/// @brief Returns the configuration PIN the driver uses to enter configuration mode
-		/// @returns The configured PIN
-		std::string get_pin() const;
-
-		/// @brief Sets the operating mode. If the driver is open, the mode is applied to the converter right away,
-		/// otherwise it is applied the next time the driver opens.
-		/// @param[in] mode The mode to use
-		/// @returns `true` if the mode was stored (and, if open, the commands were sent), otherwise `false`
-		bool set_mode(Mode mode);
-
-		/// @brief Returns the operating mode the driver applies to the converter
-		/// @returns The configured mode
-		Mode get_mode() const;
-
-		/// @brief Sets the CAN baud rate index to write to the converter when the driver opens.
-		/// @details The AX141150 user manual lists the index as 1 = 10k, 2 = 20k, 3 = 50k, 4 = 100k, 5 = 125k,
-		/// 6 = 250k, 7 = 500k, 9 = 1M, but also repeats the older AX141100 table (0 = 50k ... 3 = 250k ... 5 = 1M).
-		/// Check the table for your firmware before using this. The converter must be power cycled before a new
-		/// baud rate takes effect. The default (BAUD_RATE_UNCHANGED) leaves the converter's baud rate alone.
-		/// @param[in] index The raw baud rate index, or BAUD_RATE_UNCHANGED
-		/// @returns `true` if the index was stored
-		bool set_baud_rate_index(std::uint8_t index);
-
-		/// @brief Returns the configured baud rate index
-		/// @returns The baud rate index, or BAUD_RATE_UNCHANGED
-		std::uint8_t get_baud_rate_index() const;
-
-		/// @brief Sets the RFCOMM channel used when connecting directly by Bluetooth address (Linux only)
-		/// @param[in] channel The RFCOMM channel, 1 to 30
-		/// @returns `true` if the channel was stored, `false` if the driver is open or the channel is out of range
-		bool set_rfcomm_channel(std::uint8_t channel);
-
-		/// @brief Changes one of the PINs stored on the converter. The driver must be open.
-		/// @details If the configuration PIN is changed, the driver also starts using the new PIN.
-		/// @param[in] type Which PIN to change
-		/// @param[in] oldPin The current 6 digit PIN stored on the converter
-		/// @param[in] newPin The new 6 digit PIN
-		/// @returns `true` if the commands were sent, otherwise `false`
-		bool change_device_pin(PinType type, const std::string &oldPin, const std::string &newPin);
 
 		/// @brief Returns the payload of the most recent configuration acknowledgement (0x76) received
 		/// @returns The raw acknowledgement payload, empty if none has been received
@@ -217,6 +176,21 @@ namespace isobus
 		                            std::vector<std::vector<std::uint8_t>> &configurationResponses);
 
 	private:
+		/// @brief What became of a configuration command
+		enum class CommandResult : std::uint8_t
+		{
+			Sent, ///< Sent, and not rejected as far as the driver knows
+			Rejected, ///< The converter answered with an error status
+			Failed ///< Not sent, or the connection was lost
+		};
+
+		/// @brief Returns if the handle to the converter is open, which it already is while open() configures the converter
+		/// @returns `true` if the handle is open
+		bool is_connection_open() const;
+
+		/// @brief Closes the handle. The caller must hold receiveMutex.
+		void close_connection();
+
 		/// @brief Opens a serial port to the converter
 		/// @returns `true` if successful
 		bool open_serial_port();
@@ -227,27 +201,25 @@ namespace isobus
 		bool open_rfcomm_socket();
 #endif
 
-		/// @brief Sends the configuration sequence for the current mode and baud rate
-		/// @param[in] waitForAcknowledgements Wait for each acknowledgement. Only safe when nothing else is reading.
-		/// @returns `true` if all commands were sent
-		bool apply_configuration(bool waitForAcknowledgements);
+		/// @brief Sends the configuration sequence for the operating mode and waits for each acknowledgement. The caller must hold receiveMutex.
+		/// @returns Whether the commands were sent and accepted
+		CommandResult apply_configuration();
 
-		/// @brief Sends one configuration command
+		/// @brief Sends one configuration command and waits for its acknowledgement. The caller must hold receiveMutex.
 		/// @param[in] payload The configuration payload (command byte and arguments)
-		/// @param[in] waitForAcknowledgement Wait for the acknowledgement
-		/// @returns `true` if the command was sent
-		bool send_configuration_command(const std::vector<std::uint8_t> &payload, bool waitForAcknowledgement);
+		/// @returns Whether the command was sent and accepted
+		CommandResult send_configuration_command(const std::vector<std::uint8_t> &payload);
 
 		/// @brief Builds the "enter configuration mode" payload with the configured PIN
 		/// @returns The payload
 		std::vector<std::uint8_t> build_enter_configuration_payload() const;
 
-		/// @brief Writes raw bytes to the converter
+		/// @brief Writes raw bytes to the converter. The caller must hold connectionMutex.
 		/// @param[in] data The bytes to write
 		/// @returns `true` if all bytes were written
 		bool write_bytes(const std::vector<std::uint8_t> &data);
 
-		/// @brief Reads available bytes into the receive buffer and decodes them
+		/// @brief Reads available bytes into the receive buffer and decodes them. The caller must hold receiveMutex.
 		/// @param[in] timeoutMs How long to wait for data
 		/// @returns `true` if any bytes were read
 		bool receive_and_decode(std::uint32_t timeoutMs);
@@ -256,15 +228,13 @@ namespace isobus
 		/// @param[in] error The error description
 		void set_last_error(const std::string &error);
 
-		/// @brief Closes the connection and records why
+		/// @brief Closes the connection and records why. The caller must hold receiveMutex.
 		/// @param[in] reason The reason opening failed
 		void fail_open(const std::string &reason);
 
 		std::string portOrAddress; ///< The serial port or Bluetooth address of the converter
-		std::string pin; ///< The configuration PIN
-		Mode mode; ///< The operating mode to apply
-		std::uint8_t baudRateIndex = BAUD_RATE_UNCHANGED; ///< The baud rate index to apply on open
-		std::uint8_t rfcommChannel = DEFAULT_RFCOMM_CHANNEL; ///< The RFCOMM channel for direct connections
+		const std::string pin; ///< The configuration PIN
+		const Mode mode; ///< The operating mode to apply
 
 #ifdef _WIN32
 		void *handle = nullptr; ///< The Windows serial port handle
@@ -275,11 +245,12 @@ namespace isobus
 		std::vector<std::uint8_t> receiveBuffer; ///< Bytes received but not yet decoded
 		std::deque<CANMessageFrame> receivedFrames; ///< Decoded frames not yet returned by read_frame
 		std::vector<std::uint8_t> lastConfigurationResponse; ///< Payload of the last acknowledgement
-		std::size_t configurationResponseCount = 0; ///< Number of acknowledgements received since opening
 		std::string lastError; ///< The last error
 
-		mutable Mutex settingsMutex; ///< Protects the PIN, mode, baud rate, error and acknowledgement fields
-		Mutex writeMutex; ///< Serialises writes to the converter
+		std::atomic_bool connected = { false }; ///< Set once open() has configured the converter, cleared when the connection closes
+		Mutex receiveMutex; ///< Protects the receive buffer and the decoded frames. Held by whoever opens, closes or reads, and taken before the other two
+		mutable Mutex settingsMutex; ///< Protects the error and acknowledgement fields
+		mutable Mutex connectionMutex; ///< Protects the handle, so it isn't closed while another thread is writing
 	};
 }
 

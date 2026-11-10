@@ -52,6 +52,7 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=WindowsKvaserCANlib` for Kvaser devices using Kvaser's CANlib, which is installed with the Kvaser driver (Windows)
 - :code:`-DCAN_DRIVER=CANsub` for the CSS Electronics CANsub over USB or Ethernet (Windows and Linux)
 - :code:`-DCAN_DRIVER=ProemionCANlink` for Proemion CANlink WiFi-CAN devices over TCP (Windows and Linux)
+- :code:`-DCAN_DRIVER=AX141150` for the Axiomatic AX141150 Bluetooth CAN converter (Linux, Windows and Mac OS)
 
 Or specify multiple using a semicolon separated list: :code:`-DCAN_DRIVER="<driver1>;<driver2>"`
 
