@@ -361,9 +361,21 @@ namespace isobus
 			CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster),
 			                                                                                          store_rx_message,
 			                                                                                          this);
+			CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember),
+			                                                                                          store_rx_message,
+			                                                                                          this);
 		}
 
-		// A shut down working set can still be parsing its object pool, and its thread must not outlive it
+		// Fallback for an owner that did not call join_parsing_threads(): a parsing thread must not outlive the server
+		join_parsing_threads();
+	}
+
+	void VirtualTerminalServer::join_parsing_threads()
+	{
+		for (const auto &workingSet : managedWorkingSetList)
+		{
+			workingSet->join_parsing_thread();
+		}
 		for (const auto &shutDown : pendingShutdowns)
 		{
 			shutDown.first->join_parsing_thread();
@@ -378,6 +390,9 @@ namespace isobus
 			                                                                                       store_rx_message,
 			                                                                                       this);
 			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster),
+			                                                                                       store_rx_message,
+			                                                                                       this);
+			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember),
 			                                                                                       store_rx_message,
 			                                                                                       this);
 			initialized = true;
@@ -431,10 +446,7 @@ namespace isobus
 
 	void VirtualTerminalServer::screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor)
 	{
-		(void)item;
-		(void)path;
-		(void)requestor;
-		LOG_ERROR("[VT Server]: The Screen Capture command is not implemented");
+		send_capture_screen_response(item, path, static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::ScreenCaptureNotEnabled), 0xFFFF, requestor);
 	}
 
 	std::uint8_t VirtualTerminalServer::get_user_layout_softkeymask_bg_color() const
@@ -464,7 +476,7 @@ namespace isobus
 	{
 	}
 
-	void VirtualTerminalServer::on_rx_messages_pending()
+	void VirtualTerminalServer::on_update_needed()
 	{
 	}
 
@@ -664,6 +676,7 @@ namespace isobus
 			else
 			{
 				workingSet->set_working_set_maintenance_message_timestamp_ms(rxMessageArrivalTimestamp_ms);
+				workingSet->set_working_set_version(clientVersion);
 			}
 		}
 
@@ -687,6 +700,7 @@ namespace isobus
 				// This CF is trying to initiate communication with us.
 				auto newWorkingSet = std::make_shared<VirtualTerminalServerManagedWorkingSet>(message.get_source_control_function());
 				newWorkingSet->set_working_set_maintenance_message_timestamp_ms(rxMessageArrivalTimestamp_ms);
+				newWorkingSet->set_working_set_version(clientVersion);
 				managedWorkingSetList.emplace_back(newWorkingSet);
 
 				LOG_INFO("[VT Server]: Client %u initiated working set maintenance messages with version %u", newWorkingSet->get_control_function()->get_address(), clientVersion);
@@ -702,6 +716,10 @@ namespace isobus
 	{
 		const auto source = message.get_source_control_function();
 
+		// A new Working Set Master message replaces the old definition, and its member messages follow it (ISO 11783-7 10.2 a and d)
+		forget_working_set_members(source);
+		remove_working_set_member(source->get_NAME());
+
 		// A managed working set master also sends this when another node requests it, which is not a restart
 		if ((nullptr == get_managed_working_set(source)) &&
 		    (announcedWorkingSetMasters.end() == std::find(announcedWorkingSetMasters.begin(), announcedWorkingSetMasters.end(), source)))
@@ -710,9 +728,81 @@ namespace isobus
 		}
 	}
 
+	void VirtualTerminalServer::process_working_set_member_message(const CANMessage &message)
+	{
+		const auto master = message.get_source_control_function();
+		const NAME member(message.get_uint64_at(0));
+		auto members = std::find_if(workingSetMembers.begin(), workingSetMembers.end(), [&master](const std::pair<std::shared_ptr<ControlFunction>, std::vector<NAME>> &candidate) {
+			return candidate.first == master;
+		});
+
+		// A control function is a member of one working set only (ISO 11783-7 10.2 d)
+		remove_working_set_member(member, master);
+
+		if (workingSetMembers.end() == members)
+		{
+			workingSetMembers.emplace_back(master, std::vector<NAME>());
+			members = workingSetMembers.end() - 1;
+		}
+
+		// The Working Set Master message counts the members in one byte
+		if ((members->second.size() < MAX_WORKING_SET_MEMBERS) &&
+		    (members->second.end() == std::find(members->second.begin(), members->second.end(), member)))
+		{
+			members->second.push_back(member);
+		}
+	}
+
+	void VirtualTerminalServer::forget_working_set_members(const std::shared_ptr<ControlFunction> &master)
+	{
+		workingSetMembers.erase(std::remove_if(workingSetMembers.begin(), workingSetMembers.end(), [&master](const std::pair<std::shared_ptr<ControlFunction>, std::vector<NAME>> &candidate) {
+			                        return candidate.first == master;
+		                        }),
+		                        workingSetMembers.end());
+	}
+
+	void VirtualTerminalServer::remove_working_set_member(const NAME &member, const std::shared_ptr<ControlFunction> &exceptMaster)
+	{
+		for (auto &members : workingSetMembers)
+		{
+			if (members.first != exceptMaster)
+			{
+				members.second.erase(std::remove(members.second.begin(), members.second.end(), member), members.second.end());
+			}
+		}
+	}
+
+	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_response_destination(const std::shared_ptr<ControlFunction> &source) const
+	{
+		std::shared_ptr<ControlFunction> retVal = source;
+
+		for (const auto &members : workingSetMembers)
+		{
+			if ((members.first != source) &&
+			    (nullptr != members.first) &&
+			    members.first->get_address_valid() &&
+			    (members.second.end() != std::find(members.second.begin(), members.second.end(), source->get_NAME())))
+			{
+				// The working set version is only known once its master sends maintenance messages, 0xFF is version 2 or prior
+				const auto workingSet = get_managed_working_set(members.first);
+				const bool isWorkingSetVersion4OrLater = (nullptr != workingSet) &&
+				  (4 <= workingSet->get_working_set_version()) &&
+				  (0xFF != workingSet->get_working_set_version());
+
+				if (!isWorkingSetVersion4OrLater || (get_vt_version_byte(get_version()) < 4))
+				{
+					retVal = members.first;
+				}
+				break;
+			}
+		}
+		return retVal;
+	}
+
 	void VirtualTerminalServer::shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason)
 	{
 		deactivate_working_set(workingSet);
+		forget_working_set_members(workingSet->get_control_function());
 		managedWorkingSetIopLoadStateMap.erase(workingSet);
 		managedWorkingSetList.erase(std::remove(managedWorkingSetList.begin(), managedWorkingSetList.end(), workingSet), managedWorkingSetList.end());
 
@@ -943,7 +1033,7 @@ namespace isobus
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
-				                                               message.get_source_control_function(),
+				                                               get_response_destination(message.get_source_control_function()),
 				                                               get_priority());
 				retVal = true;
 			}
@@ -965,7 +1055,7 @@ namespace isobus
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
-				                                               message.get_source_control_function(),
+				                                               get_response_destination(message.get_source_control_function()),
 				                                               get_priority());
 				retVal = true;
 			}
@@ -986,7 +1076,7 @@ namespace isobus
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
-				                                               message.get_source_control_function(),
+				                                               get_response_destination(message.get_source_control_function()),
 				                                               get_priority());
 				retVal = true;
 			}
@@ -1007,7 +1097,7 @@ namespace isobus
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
-				                                               message.get_source_control_function(),
+				                                               get_response_destination(message.get_source_control_function()),
 				                                               get_priority());
 				retVal = true;
 			}
@@ -1040,7 +1130,7 @@ namespace isobus
 				                                               buffer.data(),
 				                                               static_cast<std::uint32_t>(buffer.size()),
 				                                               serverInternalControlFunction,
-				                                               message.get_source_control_function(),
+				                                               get_response_destination(message.get_source_control_function()),
 				                                               get_priority());
 				retVal = true;
 			}
@@ -1048,7 +1138,7 @@ namespace isobus
 
 			case Function::GetWindowMaskDataMessage:
 			{
-				send_get_window_mask_data_response(message.get_source_control_function());
+				send_get_window_mask_data_response(get_response_destination(message.get_source_control_function()));
 				retVal = true;
 			}
 			break;
@@ -1156,7 +1246,7 @@ namespace isobus
 						managedWorkingSet->set_iop_size(static_cast<std::uint32_t>(loadedVersion.size()));
 						managedWorkingSet->add_iop_raw_data(loadedVersion);
 						managedWorkingSet->set_was_object_pool_loaded_from_non_volatile_memory(true, isExtended, {});
-						managedWorkingSet->start_parsing_thread();
+						managedWorkingSet->start_parsing_thread([this]() { on_update_needed(); });
 						LOG_DEBUG("[VT Server]: Starting parsing thread for loaded pool data.");
 					}
 					else
@@ -1195,36 +1285,9 @@ namespace isobus
 						LOG_WARNING("[VT Server]: Client %u store version with a label that has characters a label can't use", managedWorkingSet->get_control_function()->get_address());
 					}
 
-					if (0 == errorBitfield)
+					if ((0 == errorBitfield) && (!store_object_pool(*managedWorkingSet, versionLabel, clientNAME)))
 					{
-						std::ostringstream nameString;
-						nameString << std::hex << std::setfill('0') << std::setw(16) << managedWorkingSet->get_control_function()->get_NAME().get_full_name();
-						bool allPoolsSaved = true;
-
-						// A Store replaces the version with the same label, and save_version() appends, so the label is emptied first.
-						// The result is not checked, as nothing may be stored under the label yet
-						delete_version(versionLabel, clientNAME);
-
-						for (std::size_t i = 0; i < managedWorkingSet->get_number_iop_files(); i++)
-						{
-							bool didSave = save_version(managedWorkingSet->get_iop_raw_data(i), versionLabel, clientNAME);
-
-							if (didSave)
-							{
-								LOG_INFO("[VT Server]: Object pool " + isobus::to_string(i) + " for NAME " + nameString.str() + " was stored.");
-							}
-							else
-							{
-								LOG_ERROR("[VT Server]: Object pool " + isobus::to_string(i) + " for NAME " + nameString.str() + " could not be stored.");
-								allPoolsSaved = false;
-								break;
-							}
-						}
-
-						if (!allPoolsSaved)
-						{
-							errorBitfield = get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::AnyOtherError));
-						}
+						errorBitfield = get_bit(static_cast<std::uint8_t>(StoreVersionErrorBit::AnyOtherError));
 					}
 
 					std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
@@ -1320,7 +1383,7 @@ namespace isobus
 				}
 				else if (managedWorkingSet->get_any_object_pools())
 				{
-					managedWorkingSet->start_parsing_thread();
+					managedWorkingSet->start_parsing_thread([this]() { on_update_needed(); });
 				}
 				else
 				{
@@ -2847,7 +2910,7 @@ namespace isobus
 
 			if (notify)
 			{
-				server->on_rx_messages_pending();
+				server->on_update_needed();
 			}
 		}
 	}
@@ -2907,6 +2970,10 @@ namespace isobus
 			if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster) == message.get_identifier().get_parameter_group_number())
 			{
 				parentServer->process_working_set_master_message(message);
+			}
+			else if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember) == message.get_identifier().get_parameter_group_number())
+			{
+				parentServer->process_working_set_member_message(message);
 			}
 			else if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == message.get_identifier().get_parameter_group_number())
 			{
@@ -3772,6 +3839,34 @@ namespace isobus
 		return retVal;
 	}
 
+	bool VirtualTerminalServer::store_object_pool(VirtualTerminalServerManagedWorkingSet &workingSet, const std::vector<std::uint8_t> &versionLabel, NAME clientNAME)
+	{
+		std::ostringstream nameString;
+		nameString << std::hex << std::setfill('0') << std::setw(16) << clientNAME.get_full_name();
+
+		// The transfers are only complete once the parsing thread has been joined, which trims their padding
+		if (is_object_pool_parse_unanswered(workingSet))
+		{
+			LOG_WARNING("[VT Server]: Object pool for NAME " + nameString.str() + " can not be stored while it is being parsed.");
+			return false;
+		}
+
+		// A Store replaces the version with the same label, and save_version() appends, so the label is emptied first.
+		// The result is not checked, as nothing may be stored under the label yet
+		delete_version(versionLabel, clientNAME);
+
+		for (std::size_t i = 0; i < workingSet.get_number_iop_files(); i++)
+		{
+			if (!save_version(workingSet.get_iop_raw_data(i), versionLabel, clientNAME))
+			{
+				LOG_ERROR("[VT Server]: Object pool " + isobus::to_string(i) + " for NAME " + nameString.str() + " could not be stored.");
+				return false;
+			}
+			LOG_INFO("[VT Server]: Object pool " + isobus::to_string(i) + " for NAME " + nameString.str() + " was stored.");
+		}
+		return true;
+	}
+
 	bool VirtualTerminalServer::send_end_of_object_pool_response(bool success,
 	                                                             std::uint16_t parentIDOfFaultingObject,
 	                                                             std::uint16_t faultingObjectID,
@@ -4062,13 +4157,17 @@ namespace isobus
 	bool VirtualTerminalServer::send_capture_screen_response(std::uint8_t item, std::uint8_t path, std::uint8_t errorCode, std::uint16_t imageId, std::shared_ptr<ControlFunction> requestor) const
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
+		// The manufacturer defines these bytes for a proprietary item or path
+		const bool isProprietary = (static_cast<std::uint8_t>(ScreenCaptureItem::ManufacturerProprietary_240) <= item) ||
+		  (static_cast<std::uint8_t>(ScreenCapturePath::ManufacturerProprietary_240) <= path);
+		const std::uint16_t imageField = ((0 == errorCode) || isProprietary) ? imageId : 0xFFFF;
 
 		buffer[0] = static_cast<std::uint8_t>(Function::ScreenCapture);
 		buffer[1] = item;
 		buffer[2] = path;
 		buffer[3] = errorCode;
-		buffer[4] = get_low_byte(imageId);
-		buffer[5] = get_high_byte(imageId);
+		buffer[4] = get_low_byte(imageField);
+		buffer[5] = get_high_byte(imageField);
 		buffer[6] = 0xFF;
 		buffer[7] = 0xFF;
 		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
