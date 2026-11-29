@@ -21,6 +21,7 @@
 #include <atomic>
 #include <deque>
 #include <utility>
+#include <vector>
 
 namespace isobus
 {
@@ -31,9 +32,9 @@ namespace isobus
 	/// The data for these masks is contained in object definitions that are loaded into a VT via the ISO 11783 CAN bus, or from non-volatile memory.
 	/// See ISO 11783-6 for the complete definition of this interface, and the objects involved.
 	/// Received commands are queued and processed in update(), so every function you override and every event dispatcher
-	/// is called on the thread that calls update(), except on_rx_messages_pending(). Call process_macro(), the send functions
+	/// is called on the thread that calls update(), except on_update_needed(). Call process_macro(), the send functions
 	/// and functions that read or change a working set, like set_object_focus() and set_object_open_for_input(), from that thread as well.
-	/// A command is answered only when update() processes it, so call update() often, or wake it up from on_rx_messages_pending().
+	/// A command is answered only when update() processes it, so call update() often, or wake it up from on_update_needed().
 	class VirtualTerminalServer : public VirtualTerminalBase
 	{
 	public:
@@ -49,9 +50,15 @@ namespace isobus
 		VirtualTerminalServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse);
 
 		/// @brief Destructor for the VirtualTerminalServer
-		/// @details Stop the CAN hardware interface before destroying the server, so no received message is being queued
-		/// and on_rx_messages_pending() is not running while it is destroyed. CANHardwareInterface::stop() waits for its thread to finish.
+		/// @details Before destroying the server, stop the CAN hardware interface, stop calling update(), then call join_parsing_threads(),
+		/// so no received message is being queued and on_update_needed() is not running while it is destroyed.
+		/// CANHardwareInterface::stop() waits for its thread to finish. The destructor joins the parsing threads too, only as a fallback.
 		~VirtualTerminalServer();
+
+		/// @brief Waits until every object pool parsing thread has ended, including those of working sets that have shut down
+		/// @details Call it before destroying the server, see ~VirtualTerminalServer(). The parsing threads call on_update_needed(),
+		/// which must not run once destruction has begun, even in a derived class's destructor.
+		void join_parsing_threads();
 
 		/// @brief Initializes the interface, which registers it with the network manager.
 		void initialize();
@@ -205,9 +212,19 @@ namespace isobus
 		/// @returns The number of y pixels (height) of your data key mask render area
 		virtual std::uint16_t get_data_mask_area_size_y_pixels() const = 0;
 
-		/// @brief The interface calls this function when it wants you to discontinue/suspend a working set
-		/// @param[in] workingSetWithError The working set to suspend
-		virtual void suspend_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSetWithError) = 0;
+		/// @brief This function is called from update() when an End of Object Pool message was answered with an error
+		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
+		/// It is not called for a pool deleted by a Delete Object Pool command.
+		/// @param[in] workingSet The working set that is suspended
+		/// @param[in] errorCodes Byte 2 of the response: bit 0 = errors in the object pool, bit 1 = the VT ran out of memory, bit 4 = any other error
+		/// @param[in] parentIDOfFaultingObject The parent object ID of the faulty object, or NULL_OBJECT_ID
+		/// @param[in] faultingObjectID The faulty object's ID, or NULL_OBJECT_ID
+		/// @param[in] objectPoolErrorCodes Byte 7 of the response, a bitfield of ObjectPoolErrorBit
+		virtual void suspend_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+		                                 std::uint8_t errorCodes,
+		                                 std::uint16_t parentIDOfFaultingObject,
+		                                 std::uint16_t faultingObjectID,
+		                                 std::uint8_t objectPoolErrorCodes) = 0;
 
 		/// @brief This function is called when the interface needs to know the wide chars you support
 		/// @param[in] codePlane The code plane to inquire about
@@ -223,6 +240,8 @@ namespace isobus
 		                                                             std::vector<std::uint8_t> &wideCharRangeArray) = 0;
 
 		/// @brief This function is called when the interface needs to know what versions of object pools are available for a client.
+		/// @details Return them in the order they were stored, the last stored one last. A version command with a blank label refers
+		/// to the last stored version (ISO 11783-6:2018, E.4 to E.8), and the server takes the last label of this list for it.
 		/// @param[in] clientNAME The client requesting the object pool versions
 		/// @returns A vector of object pool versions available for the client
 		virtual std::vector<std::array<std::uint8_t, 7>> get_versions(NAME clientNAME) = 0;
@@ -230,6 +249,7 @@ namespace isobus
 		/// @brief This function is called when the interface needs to know what extended (32 byte label) versions of object pools are available for a client.
 		/// @details Only the versions stored with a 32 byte label belong here, the 7 byte ones are returned by get_versions().
 		/// Return an empty vector if this VT does not support extended versions (VT version 4 and older).
+		/// As for get_versions(), return them in the order they were stored, the last stored one last.
 		/// @param[in] clientNAME The client requesting the object pool versions
 		/// @returns A vector of extended object pool versions available for the client
 		virtual std::vector<std::array<std::uint8_t, 32>> get_extended_versions(NAME clientNAME) = 0;
@@ -348,6 +368,7 @@ namespace isobus
 		virtual void identify_vt();
 
 		/// @brief This function is called when the Screen capture command is received
+		/// @details The default implementation answers that Screen Capture is not enabled.
 		/// @param[in] item Item requested from the Screen Capture command
 		/// @param[in] path Path requested from the Screen Capture command
 		/// @param[in] requestor The control function requesting screen capture
@@ -408,11 +429,14 @@ namespace isobus
 		/// @param[in] source The control function that sent the command
 		virtual void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source);
 
-		/// @brief Called when a received message is queued while no other received message was waiting for update()
-		/// @details This is the only function of this class that is called on the thread that receives CAN messages.
-		/// Override it to wake the thread that calls update(), for example by posting an event to it, so commands are answered
-		/// without waiting for the next periodic update(). It must return quickly and must not call into the server.
-		virtual void on_rx_messages_pending();
+		/// @brief Called when update() has new work: a received message was queued while none was waiting, or an object pool finished parsing
+		/// @details This is the only function of this class that is called outside the thread that calls update(): on the thread that
+		/// receives CAN messages and on each thread that parses an object pool, so it can run on several threads at once. Override it to wake
+		/// the thread that calls update(), for example by posting an event to it, so commands and parsed object pools are answered without
+		/// waiting for the next periodic update(). It must return quickly, must not call into the server, and must not wait for anything the
+		/// thread that calls update() can hold, because update() waits for the parsing threads to end. See ~VirtualTerminalServer()
+		/// for the order to shut down in.
+		virtual void on_update_needed();
 
 		//-------------- Callbacks/Event driven interface ---------------------
 
@@ -749,7 +773,7 @@ namespace isobus
 		enum class ScreenCaptureItem
 		{
 			ScreenImage = 0,
-			ManufacturerProprietary_240,
+			ManufacturerProprietary_240 = 240,
 			ManufacturerProprietary_241,
 			ManufacturerProprietary_242,
 			ManufacturerProprietary_243,
@@ -771,7 +795,7 @@ namespace isobus
 		enum class ScreenCapturePath
 		{
 			VT_StorageOrRemovableMedia = 1,
-			ManufacturerProprietary_240,
+			ManufacturerProprietary_240 = 240,
 			ManufacturerProprietary_241,
 			ManufacturerProprietary_242,
 			ManufacturerProprietary_243,
@@ -1014,6 +1038,29 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_enable_disable_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, bool value, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Stores the transfers of a working set's object pool as a version, for Store Version and Extended Store Version
+		/// @param[in] workingSet The working set whose object pool is stored
+		/// @param[in] versionLabel The version label to store the object pool under
+		/// @param[in] clientNAME The NAME of the working set master
+		/// @returns true if all transfers were stored, false if the pool is still being parsed or a transfer could not be stored
+		bool store_object_pool(VirtualTerminalServerManagedWorkingSet &workingSet, const std::vector<std::uint8_t> &versionLabel, NAME clientNAME);
+
+		/// @brief The error response to an End of Object Pool command, which is passed to suspend_working_set() when errorCodes is not 0
+		struct EndOfObjectPoolFailure
+		{
+			std::uint8_t errorCodes; ///< Byte 2 of the response
+			std::uint16_t parentIDOfFaultingObject; ///< Bytes 3 and 4 of the response
+			std::uint16_t faultingObjectID; ///< Bytes 5 and 6 of the response
+			std::uint8_t objectPoolErrorCodes; ///< Byte 7 of the response
+		};
+
+		/// @brief A working set whose object pool was deleted, which update() passes to object_pool_deleted()
+		struct PendingObjectPoolDeletion
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set whose pool was deleted
+			EndOfObjectPoolFailure failure; ///< The error response sent because of this deletion, if any
+		};
+
 		/// @brief This message is sent by the VT to a Working Set Master to acknowledge the End of Object Pool message.
 		/// @details When the VT replies with an error of any type
 		/// the VT should delete the object pool from volatile memory storage and inform the operator
@@ -1026,13 +1073,15 @@ namespace isobus
 		/// @param[in] objectPoolErrorCodes A bitfield of ObjectPoolErrorBit describing the issues with the pool
 		/// @param[in] destination The control function to send the message to
 		/// @param[in] ranOutOfMemory When true, only "VT ran out of memory during transfer" is reported, instead of errors in the object pool
+		/// @param[out] failure When not nullptr, receives the response, so that it can be reported once the application has been told about the pool
 		/// @returns true if the message was sent, otherwise false
 		bool send_end_of_object_pool_response(bool success,
 		                                      std::uint16_t parentIDOfFaultingObject,
 		                                      std::uint16_t faultingObjectID,
 		                                      std::uint8_t objectPoolErrorCodes,
 		                                      std::shared_ptr<ControlFunction> destination,
-		                                      bool ranOutOfMemory = false) const;
+		                                      bool ranOutOfMemory = false,
+		                                      EndOfObjectPoolFailure *failure = nullptr) const;
 
 		/// @brief Sends a response to the execute macro or extended macro command
 		/// @param[in] objectID The object ID for the macro
@@ -1136,7 +1185,7 @@ namespace isobus
 		/// @param[in] item Item requested from the Screen Capture command
 		/// @param[in] path Path requested from the Screen Capture command
 		/// @param[in] errorCode Error codes
-		/// @param[in] imageId Error codes
+		/// @param[in] imageId Image identification number, sent as FFFF on error unless the item or path is proprietary
 		/// @param[in] requestor The control function which requested the screen capture
 		/// @returns true if the message was sent, otherwise false
 		bool send_capture_screen_response(std::uint8_t item, std::uint8_t path, std::uint8_t errorCode, std::uint16_t imageId, std::shared_ptr<ControlFunction> requestor) const;
@@ -1150,6 +1199,7 @@ namespace isobus
 		void update();
 
 		static constexpr std::uint8_t VERSION_LABEL_LENGTH = 7; ///< The length of a standard object pool version label
+		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
@@ -1167,7 +1217,7 @@ namespace isobus
 		std::uint16_t activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's soft key mask
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The address of the active working set's master
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
-		std::uint8_t currentCommandFunctionCode = 0; ///< The current command function code being processed
+		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command being executed, 0xFF if none
 		std::uint8_t pointingEventTransactionNumber = 0; ///< The TAN of the next Pointing Event message, VT version 6 and later
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
@@ -1349,6 +1399,13 @@ namespace isobus
 		/// @returns True if enabled, otherwise false
 		bool get_is_auxiliary_input_enabled_locked(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet, std::uint16_t inputObjectID) const;
 
+		/// @brief Finds the version a blank version label refers to: the last stored one (ISO 11783-6:2018, E.4 to E.8)
+		/// @details That is the last label that get_versions() or get_extended_versions() returns.
+		/// @param[in] clientNAME The client the version belongs to
+		/// @param[in] labelLength The label length of the command, VERSION_LABEL_LENGTH or EXTENDED_VERSION_LABEL_LENGTH
+		/// @returns The version label, or an empty vector if the client has no stored version of that label length
+		std::vector<std::uint8_t> get_last_stored_version_label(NAME clientNAME, std::uint8_t labelLength);
+
 		/// @brief Sends a response to a load version or extended load version command
 		/// @param[in] function The command being answered, LoadVersionCommand or ExtendedLoadVersionCommand
 		/// @param[in] errorCodes A set of error bits to report to the client. These will be reported from the managed working set's parsing results.
@@ -1396,9 +1453,31 @@ namespace isobus
 		void process_working_set_maintenance_message(const CANMessage &message);
 
 		/// @brief Remembers a Working Set Master message from a control function this server does not manage,
-		/// which a version 2 or prior client has to send before it can be managed
+		/// which a version 2 or prior client has to send before it can be managed.
+		/// It also forgets the members the master announced before, as the member messages after it define the set again (ISO 11783-7 10.2 a and d).
 		/// @param[in] message The Working Set Master message
 		void process_working_set_master_message(const CANMessage &message);
+
+		/// @brief Remembers a member of the working set whose master sent this Working Set Member message.
+		/// A control function is a member of one working set only, so it is removed from any other master's list (ISO 11783-7 10.2 d).
+		/// @param[in] message The Working Set Member message, which carries the NAME of the member
+		void process_working_set_member_message(const CANMessage &message);
+
+		/// @brief Forgets the members a working set master announced, as its next Working Set Master message defines the set again
+		/// @param[in] master The working set master
+		void forget_working_set_members(const std::shared_ptr<ControlFunction> &master);
+
+		/// @brief Removes a NAME from the member lists of the working set masters
+		/// @param[in] member The NAME to remove
+		/// @param[in] exceptMaster A master whose list is left as it is, or nullptr for none
+		void remove_working_set_member(const NAME &member, const std::shared_ptr<ControlFunction> &exceptMaster = nullptr);
+
+		/// @brief Picks the control function to send the response to a command to (ISO 11783-6 Table 1).
+		/// A working set member gets the response itself only if both the working set and this VT are version 4 or later,
+		/// otherwise it goes to its working set master.
+		/// @param[in] source The control function that sent the command
+		/// @returns The control function to send the response to
+		std::shared_ptr<ControlFunction> get_response_destination(const std::shared_ptr<ControlFunction> &source) const;
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
@@ -1414,8 +1493,14 @@ namespace isobus
 		/// @details Waiting here instead of joining the parsing thread right away keeps a long parse from blocking update()
 		void report_shut_down_working_sets();
 
+		/// @brief Passes a failed End of Object Pool response to suspend_working_set(), when there was one
+		/// @param[in] workingSet The working set that the response was sent to
+		/// @param[in] failure The response, which is ignored unless it reported an error
+		void report_suspension(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const EndOfObjectPoolFailure &failure);
+
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, UnexpectedShutdownReason>> pendingShutdowns; ///< Shut down working sets that the application has not been told about yet
-		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> pendingObjectPoolDeletions; ///< Working sets whose object pool was deleted, which update() passes to object_pool_deleted()
+		std::vector<PendingObjectPoolDeletion> pendingObjectPoolDeletions; ///< Object pool deletions that update() has not passed to object_pool_deleted() yet
+		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<NAME>>> workingSetMembers; ///< The members each working set master announced with Working Set Member messages
 		std::vector<std::shared_ptr<ControlFunction>> announcedWorkingSetMasters; ///< Unmanaged control functions that sent a Working Set Master message, see process_working_set_master_message()
 		std::vector<AuxiliaryFunctionState> auxiliaryFunctionStates; ///< The assignment of each known Auxiliary Function
 		std::vector<AuxiliaryInputState> auxiliaryInputStates; ///< The enable state of each Auxiliary Input in use
