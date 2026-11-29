@@ -102,4 +102,6 @@ target_compile_definitions(
 )
 
 include(GoogleTest)
-gtest_discover_tests(unit_tests name_tests identifier_tests)
+# Listing the tests takes longer than the default 5 seconds on a slow runner
+gtest_discover_tests(unit_tests name_tests identifier_tests DISCOVERY_TIMEOUT
+                     60)
