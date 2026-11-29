@@ -3615,6 +3615,22 @@ namespace isobus
 	{
 		const Function function = workingSet.get_was_object_pool_loaded_with_extended_version_label() ? Function::ExtendedLoadVersionCommand : Function::LoadVersionCommand;
 
+		if (0 != errorCodes)
+		{
+			// Only a version that loads without errors counts as transferred (ISO 11783-6:2018 E.6). Nothing of a rejected one stays,
+			// so the next transfer of the pool isn't parsed together with it or merged into its objects (4.6.6.2 step 9).
+			LOG_ERROR("[VT Server]: Client %u restored object pool is deleted, because it was rejected", workingSet.get_control_function()->get_address());
+			for (const auto &managedWorkingSet : managedWorkingSetList)
+			{
+				if (managedWorkingSet.get() == &workingSet)
+				{
+					deactivate_working_set(managedWorkingSet);
+					managedWorkingSetIopLoadStateMap.erase(managedWorkingSet);
+					break;
+				}
+			}
+			workingSet.clear_object_pool_data({});
+		}
 		send_load_version_response(function, errorCodes, workingSet.get_control_function());
 		workingSet.set_was_object_pool_loaded_from_non_volatile_memory(false, false, {});
 	}

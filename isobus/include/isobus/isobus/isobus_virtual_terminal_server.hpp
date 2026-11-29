@@ -1137,6 +1137,8 @@ namespace isobus
 		bool send_load_version_response(Function function, std::uint8_t errorCodes, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the (extended) load version response for an object pool restored from non-volatile memory, and clears its restored flag
+		/// @details When the response reports an error, the restored pool is deleted first and the working set is deactivated,
+		/// so the working set can transfer its pool instead (ISO 11783-6:2018 4.6.6.2, E.6)
 		/// @param[in] workingSet The working set whose restored object pool finished parsing
 		/// @param[in] errorCodes A set of error bits to report to the client
 		void send_restored_object_pool_response(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint8_t errorCodes);
