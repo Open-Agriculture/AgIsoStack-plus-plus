@@ -1430,7 +1430,7 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		EXPECT_TRUE(testPlugin.read_frame(testFrame));
 
 		EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
-		EXPECT_EQ(0x18E8FFAA, testFrame.identifier);
+		EXPECT_EQ(0x18E8ABAA, testFrame.identifier); // Directed to the requester
 		EXPECT_EQ(0x00, testFrame.data[0]); // Positive Ack
 		EXPECT_EQ(0xFF, testFrame.data[1]);
 		EXPECT_EQ(0xFF, testFrame.data[2]);
@@ -1491,7 +1491,7 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		}
 
 		EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
-		EXPECT_EQ(0x18E8FFAA, testFrame.identifier);
+		EXPECT_EQ(0x18E8ABAA, testFrame.identifier); // Directed to the requester
 		EXPECT_EQ(0x00, testFrame.data[0]); // Positive Ack
 		EXPECT_EQ(0xFF, testFrame.data[1]);
 		EXPECT_EQ(0xFF, testFrame.data[2]);
