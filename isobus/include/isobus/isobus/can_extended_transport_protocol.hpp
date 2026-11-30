@@ -140,8 +140,8 @@ namespace isobus
 			std::atomic<StateMachineState> state{ StateMachineState::None }; ///< The state machine state for this session, read by update() while the thread that started a transmit sets it
 
 			std::uint32_t lastAcknowledgedPacketNumber = 0; ///< The last acknowledged packet number by the receiver
-			std::uint32_t sequenceNumberOffset = 0; ///< The offset of the sequence number relative to the packet number
-			std::uint8_t lastSequenceNumber = 0; ///< The last processed sequence number for this set of packets
+			std::atomic<std::uint32_t> sequenceNumberOffset = { 0 }; ///< The offset of the sequence number relative to the packet number, read by other threads to report progress
+			std::atomic<std::uint8_t> lastSequenceNumber = { 0 }; ///< The last processed sequence number for this set of packets, read by other threads to report progress
 			std::uint8_t dataPacketOffsetPacketCount = 0; ///< The number of packets that will be sent with the current DPO
 			std::uint8_t clearToSendPacketCountLimit = 0xFF; ///< The max packets that can be sent per DPO as indicated by the CTS message
 		};

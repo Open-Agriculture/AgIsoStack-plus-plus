@@ -21,6 +21,9 @@
 
 namespace isobus
 {
+	/// @brief The function code in the first byte of an Object Pool Transfer message
+	constexpr std::uint8_t OBJECT_POOL_TRANSFER_FUNCTION = 0x11;
+
 	/// @brief Parses an object pool into an object tree of its own, which holds only the objects of this run
 	class VirtualTerminalServerManagedWorkingSet::ObjectPoolParser : public VirtualTerminalWorkingSetBase
 	{
@@ -238,7 +241,6 @@ namespace isobus
 
 	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state()
 	{
-		const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
 		return processingState;
 	}
 
@@ -379,17 +381,18 @@ namespace isobus
 			return 0.0f;
 		}
 
-		// if IOP transfer is not completed check if there is an ongoing IOP transfer to us
-		auto sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+		const auto controlFunction = get_control_function();
 		auto currentTransferredIopSize = transferredIopSize;
-		for (const auto &session : sessions)
+		if (nullptr != controlFunction)
 		{
-			if (session->get_source()->get_address() == get_control_function()->get_address() &&
-			    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == session->get_parameter_group_number()) &&
-			    (session->get_data().size() >= 1) &&
-			    (session->get_data().get_byte(0) == 0x11)) // ObjectPoolTransferMessage
+			for (const auto &session : CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(controlFunction->get_can_port()))
 			{
-				currentTransferredIopSize += session->get_total_bytes_transferred();
+				if ((controlFunction == session->get_source()) &&
+				    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == session->get_parameter_group_number()) &&
+				    (OBJECT_POOL_TRANSFER_FUNCTION == session->get_first_data_byte()))
+				{
+					currentTransferredIopSize += session->get_total_bytes_transferred();
+				}
 			}
 		}
 
@@ -402,7 +405,6 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_processing_state(ObjectPoolProcessingThreadState value)
 	{
-		const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
 		processingState = value;
 	}
 
@@ -457,7 +459,7 @@ namespace isobus
 
 	bool VirtualTerminalServerManagedWorkingSet::is_object_pool_transfer_in_progress() const
 	{
-		return iop_load_percentage() != 0.0f;
+		return (ObjectPoolProcessingThreadState::Joined != processingState) && (0.0f != iop_load_percentage());
 	}
 
 } // namespace isobus

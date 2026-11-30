@@ -154,7 +154,7 @@ namespace isobus
 		private:
 			std::atomic<StateMachineState> state{ StateMachineState::None }; ///< The state machine state for this session, read by update() while the thread that started a transmit sets it
 
-			std::uint8_t lastSequenceNumber = 0; ///< The last processed sequence number for this set of packets
+			std::atomic<std::uint8_t> lastSequenceNumber = { 0 }; ///< The last processed sequence number for this set of packets, read by other threads to report progress
 			std::uint8_t lastAcknowledgedPacketNumber = 0; ///< The last acknowledged packet number by the receiver
 			std::uint8_t clearToSendPacketCount = 0; ///< The number of packets to be sent in response to one CTS
 			std::uint8_t clearToSendPacketCountMax = 0xFF; ///< The max packets that can be sent per CTS as indicated by the RTS message

@@ -482,6 +482,11 @@ namespace isobus
 					}
 				}
 
+				if (0 == currentDataIndex)
+				{
+					session->set_first_data_byte(message.get_data().data()[1]);
+				}
+
 				session->set_last_sequency_number(sequenceNumber);
 				if (session->get_number_of_remaining_packets() == 0)
 				{
