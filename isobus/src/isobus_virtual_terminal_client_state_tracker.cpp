@@ -274,7 +274,7 @@ namespace isobus
 		{
 			parent->process_message_from_connected_server(message);
 		}
-		else if (message.is_destination(parent->server) && (!message.is_broadcast()) && message.is_parameter_group_number(CANLibParameterGroupNumber::ECUtoVirtualTerminal))
+		else if (message.is_source(parent->client) && message.is_destination(parent->server) && (!message.is_broadcast()) && message.is_parameter_group_number(CANLibParameterGroupNumber::ECUtoVirtualTerminal))
 		{
 			parent->process_message_to_connected_server(message);
 		}
@@ -368,23 +368,16 @@ namespace isobus
 
 			case static_cast<std::uint8_t>(VirtualTerminalClient::Function::ChangeAttributeCommand):
 			{
-				auto errorCode = message.get_uint8_at(4);
-				if (0 == errorCode)
+				const auto pending = pendingChangeAttributeCommands.find(message.get_destination_control_function());
+				if (pendingChangeAttributeCommands.end() != pending)
 				{
 					std::uint16_t objectId = message.get_uint16_at(1);
 					std::uint8_t attribute = message.get_uint8_at(3);
-					std::uint8_t error = message.get_uint8_at(4);
-
-					if (pendingChangeAttributeCommands.find(message.get_destination_control_function()) != pendingChangeAttributeCommands.end())
+					if ((0 == message.get_uint8_at(4)) && (pending->second.objectId == objectId) && (pending->second.attribute == attribute))
 					{
-						const auto &pendingCommand = pendingChangeAttributeCommands.at(message.get_source_control_function());
-						if ((pendingCommand.objectId == objectId) && (pendingCommand.attribute == attribute) && (0 == error))
-						{
-							std::uint32_t value = message.get_uint32_at(5);
-							attributeStates[objectId][attribute] = value;
-						}
-						pendingChangeAttributeCommands.erase(message.get_destination_control_function());
+						attributeStates[objectId][attribute] = pending->second.value;
 					}
+					pendingChangeAttributeCommands.erase(pending);
 				}
 			}
 			break;

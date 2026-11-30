@@ -58,6 +58,12 @@ protected:
 		receive_to_ecu(vt, destination, { 0xAD, static_cast<std::uint8_t>(maskId & 0xFF), static_cast<std::uint8_t>(maskId >> 8), 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
 	}
 
+	void send_change_attribute(std::shared_ptr<ControlFunction> client, std::shared_ptr<ControlFunction> vt, std::uint8_t value)
+	{
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(5, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), vt, client, { 0xAF, 0xE8, 0x03, 0x01, value, 0x00, 0x00, 0x00 }));
+		CANNetworkManager::CANNetwork.update();
+	}
+
 	std::unique_ptr<VirtualTerminalClientStateTracker> tracker;
 };
 
@@ -177,4 +183,23 @@ TEST_F(VirtualTerminalClientStateTrackerTest, ShrinkingMaxMaskHistoryTrimsOldest
 
 	ASSERT_EQ(1, tracker->get_mask_history().size());
 	EXPECT_EQ(1002, tracker->get_mask_history().front());
+}
+
+TEST_F(VirtualTerminalClientStateTrackerTest, ChangeAttributeResponseAppliesCommandedValue)
+{
+	// The tracker only sees messages addressed to internal control functions, so the VT is internal too
+	auto client = test_helpers::claim_internal_control_function(0x61, 0, time_source);
+	auto vt = test_helpers::claim_internal_control_function(0x62, 0, time_source);
+	start_tracker(client);
+	receive_status(vt, 0x61, 1000);
+	tracker->add_tracked_attribute(1000, 1, static_cast<std::uint32_t>(0));
+
+	send_change_attribute(client, vt, 42);
+	receive_to_ecu(vt, client, { 0xAF, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(42, tracker->get_attribute(1000, 1));
+
+	send_change_attribute(client, vt, 43);
+	receive_to_ecu(vt, client, { 0xAF, 0xE8, 0x03, 0x01, 0x04, 0xFF, 0xFF, 0xFF });
+	receive_to_ecu(vt, client, { 0xAF, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(42, tracker->get_attribute(1000, 1));
 }
