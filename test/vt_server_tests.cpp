@@ -1049,9 +1049,9 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolWithNoObjectPoolIsAnsweredWi
 	CANMessageFrame response = {};
 	ASSERT_TRUE(send_and_poll({ 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response));
 	EXPECT_EQ(0x01, response.data[1]); // Error in object pool
-	EXPECT_EQ(0x04, response.data[6]); // Any other error
+	EXPECT_EQ(0x0C, response.data[6]); // Any other error, object pool was deleted
 	EXPECT_TRUE(server->parsedWorkingSets.empty());
-	expect_single_suspension(0x01, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x04);
+	expect_single_suspension(0x01, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x0C);
 }
 
 TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsAnErrorWhenTheObjectPoolHasNoWorkingSetObject)

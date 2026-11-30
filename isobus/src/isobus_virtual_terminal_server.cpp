@@ -1279,7 +1279,7 @@ namespace isobus
 				{
 					LOG_WARNING("[VT Server]: End of object pool message rejected - no object pools are loaded for the source control function");
 					remove_object_pool(managedWorkingSet);
-					send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), message.get_source_control_function(), false, &pendingObjectPoolDeletions.back().failure);
+					send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)), message.get_source_control_function(), false, &pendingObjectPoolDeletions.back().failure);
 				}
 			}
 			break;
