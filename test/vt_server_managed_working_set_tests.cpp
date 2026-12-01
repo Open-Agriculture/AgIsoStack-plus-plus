@@ -1,7 +1,15 @@
 #include <gtest/gtest.h>
 
+#include "isobus/hardware_integration/can_hardware_interface.hpp"
+#include "isobus/hardware_integration/virtual_can_plugin.hpp"
+#include "isobus/isobus/can_general_parameter_group_numbers.hpp"
+#include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_base.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
+
+#include "helpers/control_function_helpers.hpp"
+#include "helpers/messaging_helpers.hpp"
+#include "helpers/test_fixture.hpp"
 
 using namespace isobus;
 
@@ -437,4 +445,133 @@ TEST(VirtualTerminalServerTest, LookingUpAnUnknownObjectDoesNotAddItToTheObjectT
 
 	EXPECT_EQ(nullptr, workingSet.get_object_by_id(0x1234));
 	EXPECT_TRUE(workingSet.get_object_tree().empty());
+}
+
+TEST(VirtualTerminalServerTest, ObjectPoolLoadIsNotInProgressOnceTheParsingThreadIsJoined)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet(test_helpers::create_mock_control_function(0x80));
+	std::vector<std::uint8_t> segment = {
+		0x34, 0x12, static_cast<std::uint8_t>(VirtualTerminalObjectType::Container), 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00
+	};
+
+	workingSet.set_iop_size(20);
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+
+	workingSet.add_iop_raw_data(segment);
+	EXPECT_FLOAT_EQ(50.0f, workingSet.iop_load_percentage());
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+
+	workingSet.start_parsing_thread();
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+
+	workingSet.join_parsing_thread();
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+}
+
+TEST(VirtualTerminalServerTest, LoadProgressWithoutAControlFunctionCountsTheReceivedBytes)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	workingSet.set_iop_size(20);
+	workingSet.add_iop_raw_data(std::vector<std::uint8_t>(10, 0x00));
+	EXPECT_FLOAT_EQ(50.0f, workingSet.iop_load_percentage());
+}
+
+class VirtualTerminalServerLoadProgressTest : public AgIsoStackTestFixture
+{
+protected:
+	static constexpr std::uint8_t OBJECT_POOL_TRANSFER_FUNCTION = 0x11;
+	static constexpr std::uint8_t EXTENDED_LOAD_VERSION_FUNCTION = 0xD5;
+
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		CANHardwareInterface::set_number_of_can_channels(1);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::start(false);
+
+		server = test_helpers::claim_internal_control_function(0x31, 0, time_source);
+		client = test_helpers::force_claim_partnered_control_function(0x32, 0);
+	}
+
+	void receive(std::uint32_t parameterGroupNumber, std::initializer_list<std::uint8_t> data)
+	{
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(7, parameterGroupNumber, server, client, data));
+		CANNetworkManager::CANNetwork.update();
+	}
+
+	void receive_tp_request_to_send(std::uint16_t size)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		        { 0x10, static_cast<std::uint8_t>(size & 0xFF), static_cast<std::uint8_t>(size >> 8), static_cast<std::uint8_t>((size + 6) / 7), 0xFF, 0x00, 0xE7, 0x00 });
+	}
+
+	void receive_tp_data_packet(std::uint8_t sequenceNumber, std::uint8_t firstByte)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolDataTransfer),
+		        { sequenceNumber, firstByte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void receive_etp_request_to_send(std::uint32_t size)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement),
+		        { 20, static_cast<std::uint8_t>(size & 0xFF), static_cast<std::uint8_t>((size >> 8) & 0xFF), static_cast<std::uint8_t>((size >> 16) & 0xFF), static_cast<std::uint8_t>(size >> 24), 0x00, 0xE7, 0x00 });
+	}
+
+	void receive_etp_first_data_packet(std::uint8_t firstByte)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement),
+		        { 22, 1, 0, 0, 0, 0x00, 0xE7, 0x00 });
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolDataTransfer),
+		        { 1, firstByte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void receive_etp_abort()
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement),
+		        { 255, 0x03, 0xFF, 0xFF, 0xFF, 0x00, 0xE7, 0x00 });
+	}
+
+	std::shared_ptr<InternalControlFunction> server;
+	std::shared_ptr<PartneredControlFunction> client;
+};
+
+TEST_F(VirtualTerminalServerLoadProgressTest, ObjectPoolLoadProgressCountsOnlyObjectPoolTransferSessions)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet(client);
+	workingSet.set_iop_size(1000);
+
+	receive_tp_request_to_send(14);
+	receive_tp_data_packet(1, OBJECT_POOL_TRANSFER_FUNCTION);
+	EXPECT_LT(0.0f, workingSet.iop_load_percentage());
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+	receive_tp_data_packet(2, 0xFF);
+
+	receive_tp_request_to_send(33);
+	receive_tp_data_packet(1, EXTENDED_LOAD_VERSION_FUNCTION);
+	EXPECT_FLOAT_EQ(0.0f, workingSet.iop_load_percentage());
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+	for (std::uint8_t sequenceNumber = 2; sequenceNumber <= 5; sequenceNumber++)
+	{
+		receive_tp_data_packet(sequenceNumber, 0xFF);
+	}
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0).empty());
+}
+
+TEST_F(VirtualTerminalServerLoadProgressTest, ObjectPoolLoadProgressCountsOnlyObjectPoolTransferEtpSessions)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet(client);
+	workingSet.set_iop_size(100000);
+
+	receive_etp_request_to_send(1786);
+	receive_etp_first_data_packet(OBJECT_POOL_TRANSFER_FUNCTION);
+	EXPECT_LT(0.0f, workingSet.iop_load_percentage());
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+	receive_etp_abort();
+
+	receive_etp_request_to_send(1786);
+	receive_etp_first_data_packet(EXTENDED_LOAD_VERSION_FUNCTION);
+	EXPECT_FLOAT_EQ(0.0f, workingSet.iop_load_percentage());
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+	receive_etp_abort();
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0).empty());
 }
