@@ -3625,6 +3625,19 @@ protected:
 		EXPECT_TRUE(read_vt_frames().empty());
 	}
 
+	// Alarm Mask 50, String Variable 60 ("AB"), String Variable 61 (a WideString of 3 characters), Font Attributes 70
+	void add_command_check_objects()
+	{
+		send_pool_update({ 0x32, 0x00, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::StringVariable), 0x02, 0x00, 'A', 'B', 0x3D, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::StringVariable), 0x08, 0x00, 0xFF, 0xFE, 'x', 0x00, 'y', 0x00, 'z', 0x00, 0x46, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::FontAttributes), 0x00, 0x00, 0x00, 0x00, 0x00 });
+		ASSERT_TRUE(pool_update_succeeded());
+		EXPECT_TRUE(read_vt_frames().empty());
+	}
+
+	std::string string_variable_value(std::uint16_t objectID) const
+	{
+		return std::static_pointer_cast<StringVariable>(workingSet->get_object_by_id(objectID))->get_value();
+	}
+
 	const std::vector<std::uint8_t> inputNumber20 = { 0x14, 0x00, 0x09, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x1E, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x01, 0x00 };
 
 	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
@@ -3934,6 +3947,202 @@ TEST_F(VirtualTerminalServerOpenInputTest, CommandsAreOnlyProcessedInUpdate)
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA8 }), functions_of(framesAfter));
 	EXPECT_EQ(7U, input_number_value());
 	EXPECT_GT(repaints, 0U);
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangePriorityChangesTheAlarmMask)
+{
+	add_command_check_objects();
+	ASSERT_EQ(AlarmMask::Priority::High, std::static_pointer_cast<AlarmMask>(workingSet->get_object_by_id(50))->get_mask_priority());
+
+	const auto frames = send({ 0xB0, 0x32, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF }); // Alarm Mask 50 to low priority
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB0 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(AlarmMask::Priority::Low, std::static_pointer_cast<AlarmMask>(workingSet->get_object_by_id(50))->get_mask_priority());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWithTheFocusOptionRemovesTheFocus)
+{
+	workingSet->set_object_focus(11);
+	std::uint32_t focusEvents = 0;
+	std::uint16_t lastFocusedObject = 11;
+	server->get_on_focus_object_event_dispatcher().add_listener([&focusEvents, &lastFocusedObject](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t objectID, bool) {
+		focusEvents++;
+		lastFocusedObject = objectID;
+	});
+
+	const auto frames = send({ 0xA2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0xFF, frames[0].data[1]);
+	EXPECT_EQ(0xFF, frames[0].data[2]);
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_focus());
+	EXPECT_EQ(1U, focusEvents);
+	EXPECT_EQ(NULL_OBJECT_ID, lastFocusedObject);
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWhileAnInputIsOpenIsRefused)
+{
+	open_input(20);
+
+	const auto frames = send({ 0xA2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x08, frames[0].data[4]); // Another field is being modified
+	EXPECT_EQ(20, workingSet->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWithTheOpenOptionIsRefused)
+{
+	workingSet->set_object_focus(11);
+
+	const auto frames = send({ 0xA2, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x20, frames[0].data[4]); // Invalid option value
+	EXPECT_EQ(11, workingSet->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueLongerThanTheObjectIsRefused)
+{
+	add_command_check_objects();
+
+	const auto frames = send({ 0xB3, 0x3C, 0x00, 0x03, 0x00, 'X', 'Y', 'Z' }); // 3 bytes into String Variable 60, which holds 2
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB3 }), functions_of(frames));
+	EXPECT_EQ(0x04, frames[0].data[5]); // String too long
+	EXPECT_EQ("AB", string_variable_value(60));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueShorterThanTheObjectIsPaddedWithSpaces)
+{
+	add_command_check_objects();
+
+	const auto frames = send({ 0xB3, 0x3C, 0x00, 0x01, 0x00, 'X', 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB3 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[5]);
+	EXPECT_EQ("X ", string_variable_value(60));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueShorterWideStringIsPaddedWithUtf16Spaces)
+{
+	add_command_check_objects();
+
+	receive_tp_from_client(internalECU, client, { 0xB3, 0x3D, 0x00, 0x04, 0x00, 0xFF, 0xFE, 'A', 0x00 });
+	const auto frames = read_vt_frames();
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB3 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[5]);
+	EXPECT_EQ(std::string("\xFF\xFE"
+	                      "A\0 \0 \0",
+	                      8),
+	          string_variable_value(61));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueOddLengthWideStringDropsTheLastByte)
+{
+	add_command_check_objects();
+
+	const auto frames = send({ 0xB3, 0x3D, 0x00, 0x03, 0x00, 0xFF, 0xFE, 0x41 });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB3 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[5]);
+	EXPECT_EQ(std::string("\xFF\xFE \0 \0 \0", 8), string_variable_value(61));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeFontAttributesRefusesAReservedType)
+{
+	add_command_check_objects();
+
+	const auto frames = send({ 0xAA, 0x46, 0x00, 0x00, 0x00, 0x03, 0x00, 0xFF }); // Font type 3 is reserved
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x08, frames[0].data[3]); // Invalid type
+	EXPECT_EQ(FontAttributes::FontType::ISO8859_1, std::static_pointer_cast<FontAttributes>(workingSet->get_object_by_id(70))->get_type());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeFontAttributesAcceptsAProportionalHeightOnlyWithTheProportionalStyle)
+{
+	add_command_check_objects();
+	auto font = std::static_pointer_cast<FontAttributes>(workingSet->get_object_by_id(70));
+
+	auto frames = send({ 0xAA, 0x46, 0x00, 0x00, 20, 0x00, 0x00, 0xFF }); // A pixel height without the proportional style
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x04, frames[0].data[3]); // Invalid size
+	EXPECT_EQ(FontAttributes::FontSize::Size6x8, font->get_size());
+
+	frames = send({ 0xAA, 0x46, 0x00, 0x00, 20, 0x00, 0x80, 0xFF });
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(20, static_cast<std::uint8_t>(font->get_size()));
+	EXPECT_EQ(0x80, font->get_style());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeFontAttributesRefusesAProportionalHeightAboveTheLargestFont)
+{
+	add_command_check_objects();
+	auto font = std::static_pointer_cast<FontAttributes>(workingSet->get_object_by_id(70));
+
+	auto frames = send({ 0xAA, 0x46, 0x00, 0x00, 192, 0x00, 0x80, 0xFF }); // The 128x192 font is the largest this VT reports
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(192, static_cast<std::uint8_t>(font->get_size()));
+
+	frames = send({ 0xAA, 0x46, 0x00, 0x00, 193, 0x00, 0x80, 0xFF });
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x04, frames[0].data[3]); // Invalid size
+	EXPECT_EQ(192, static_cast<std::uint8_t>(font->get_size()));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeFontAttributesRefusesAProprietaryType)
+{
+	add_command_check_objects();
+
+	const auto frames = send({ 0xAA, 0x46, 0x00, 0x00, 0x00, 240, 0x00, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x08, frames[0].data[3]); // Invalid type
+	EXPECT_EQ(FontAttributes::FontType::ISO8859_1, std::static_pointer_cast<FontAttributes>(workingSet->get_object_by_id(70))->get_type());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeAttributeRefusesAProportionalHeightAboveTheLargestFont)
+{
+	add_command_check_objects();
+	auto font = std::static_pointer_cast<FontAttributes>(workingSet->get_object_by_id(70));
+
+	auto frames = send({ 0xAA, 0x46, 0x00, 0x00, 20, 0x00, 0x80, 0xFF }); // Makes the font proportional, 20 pixels tall
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAA }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[3]);
+
+	frames = send({ 0xAF, 0x46, 0x00, 0x02, 0xC0, 0x00, 0x00, 0x00 }); // Size 192 is the largest this VT reports
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAF }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(192, static_cast<std::uint8_t>(font->get_size()));
+
+	frames = send({ 0xAF, 0x46, 0x00, 0x02, 0xC1, 0x00, 0x00, 0x00 });
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAF }), functions_of(frames));
+	EXPECT_EQ(0x04, frames[0].data[4]); // Invalid value
+	EXPECT_EQ(192, static_cast<std::uint8_t>(font->get_size()));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeAttributeChecksOnlyTheFontSizeAndStyleAgainstThisVT)
+{
+	add_command_check_objects();
+	auto font = std::static_pointer_cast<FontAttributes>(workingSet->get_object_by_id(70));
+	font->set_size(static_cast<FontAttributes::FontSize>(193)); // A pool can load a proportional font taller than this VT's largest
+	font->set_style(0x80);
+
+	auto frames = send({ 0xAF, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00 }); // Font colour
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAF }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(1, font->get_colour());
+
+	frames = send({ 0xAF, 0x46, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 }); // The read-only type
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xAF }), functions_of(frames));
+	EXPECT_EQ(0x02, frames[0].data[4]); // Invalid attribute ID
 }
 
 TEST_F(VirtualTerminalServerMessagingTest, OutputMeterAndInputBooleanStaySquare)
