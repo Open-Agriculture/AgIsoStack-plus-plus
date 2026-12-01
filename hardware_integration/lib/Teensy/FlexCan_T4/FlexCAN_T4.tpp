@@ -1103,6 +1103,7 @@ FCTP_FUNC uint64_t FCTP_OPT::events() {
           //Serial.print("DBG NORM: "); Serial.println(frame.mb);
           writeTxMailbox(i, frame);
           txBuffer.pop_front();
+          break; /* one frame per call: frame was read once, so without this it was sent once per free mailbox and the frames behind it were dropped (#988) */
         }
       }
     }
