@@ -1685,6 +1685,10 @@ namespace isobus
 
 				if (message.get_data_length() >= static_cast<std::uint32_t>(numberOfBytesInString + 5))
 				{
+					const bool isWideString = (numberOfBytesInString >= 2) && (WIDE_STRING_BOM_FIRST_BYTE == data[5]) && (WIDE_STRING_BOM_SECOND_BYTE == data[6]);
+					// A WideString is UTF-16LE: an odd last byte is dropped, so it doesn't count towards the length
+					const std::size_t effectiveLength = numberOfBytesInString - ((isWideString && (1 == (numberOfBytesInString % 2))) ? 1 : 0);
+
 					if ((nullptr != stringObject) && is_value_in_use_by_open_input(managedWorkingSet, objectIdToChange, true))
 					{
 						send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::ValueInUse)), message.get_source_control_function());
@@ -1727,7 +1731,7 @@ namespace isobus
 							send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::InvalidObjectID)), message.get_source_control_function());
 							LOG_WARNING("[VT Server]: Client %u change string value command for object %u failed because the object ID was for an object that isn't a string.", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
 						}
-						else if (numberOfBytesInString > currentValue.length())
+						else if (effectiveLength > currentValue.length())
 						{
 							send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::StringTooLong)), message.get_source_control_function());
 							LOG_WARNING("[VT Server]: Client %u change string value command for object %u failed because %u bytes is longer than the object's %u.", managedWorkingSet->get_control_function()->get_address(), objectIdToChange, numberOfBytesInString, static_cast<std::uint32_t>(currentValue.length()));
@@ -1735,16 +1739,13 @@ namespace isobus
 						else
 						{
 							std::string newStringValue(data.begin() + 5, data.begin() + 5 + numberOfBytesInString);
-							const bool isWideString = (newStringValue.length() >= 2) &&
-							  (WIDE_STRING_BOM_FIRST_BYTE == static_cast<std::uint8_t>(newStringValue[0])) &&
-							  (WIDE_STRING_BOM_SECOND_BYTE == static_cast<std::uint8_t>(newStringValue[1]));
 
 							if (isWideString && (1 == (newStringValue.length() % 2)))
 							{
 								newStringValue.pop_back();
 							}
 
-							// A WideString is UTF-16LE: an odd last byte is dropped, and each padding space is 0x20 0x00
+							// Each WideString padding space is 0x20 0x00
 							while (newStringValue.length() < currentValue.length())
 							{
 								newStringValue.push_back((isWideString && (1 == (newStringValue.length() % 2))) ? '\0' : ' ');
@@ -2340,6 +2341,7 @@ namespace isobus
 							send_change_priority_response(objectID, 0, newPriority, message.get_source_control_function());
 							LOG_DEBUG("[VT Server]: Client %u change priority command: New Priority %u", managedWorkingSet->get_control_function()->get_address(), newPriority);
 							process_macro(targetObject, EventID::OnChangePriority, VirtualTerminalObjectType::AlarmMask, managedWorkingSet);
+							onRepaintEventDispatcher.call(managedWorkingSet);
 						}
 						else
 						{

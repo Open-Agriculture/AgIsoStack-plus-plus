@@ -3961,6 +3961,17 @@ TEST_F(VirtualTerminalServerOpenInputTest, ChangePriorityChangesTheAlarmMask)
 	EXPECT_EQ(AlarmMask::Priority::Low, std::static_pointer_cast<AlarmMask>(workingSet->get_object_by_id(50))->get_mask_priority());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, ChangePriorityRepaints)
+{
+	add_command_check_objects();
+	std::uint32_t repaints = 0;
+	server->get_on_repaint_event_dispatcher().add_listener([&repaints](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+
+	send({ 0xB0, 0x32, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	EXPECT_EQ(1U, repaints);
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWithTheFocusOptionRemovesTheFocus)
 {
 	workingSet->set_object_focus(11);
@@ -4051,6 +4062,21 @@ TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueOddLengthWideStringD
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB3 }), functions_of(frames));
 	EXPECT_EQ(0x00, frames[0].data[5]);
 	EXPECT_EQ(std::string("\xFF\xFE \0 \0 \0", 8), string_variable_value(61));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueOddLengthWideStringThatFitsOnceTheLastByteIsDroppedIsAccepted)
+{
+	add_command_check_objects();
+
+	receive_tp_from_client(internalECU, client, { 0xB3, 0x3D, 0x00, 0x09, 0x00, 0xFF, 0xFE, 'a', 0x00, 'b', 0x00, 'c', 0x00, 0x41 }); // 9 bytes into String Variable 61, which holds 8
+	const auto frames = read_vt_frames();
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB3 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[5]);
+	EXPECT_EQ(std::string("\xFF\xFE"
+	                      "a\0b\0c\0",
+	                      8),
+	          string_variable_value(61));
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, ChangeFontAttributesRefusesAReservedType)
