@@ -19,6 +19,15 @@
 
 namespace isobus
 {
+	/// @brief Converts NTCAN timestamp ticks to microseconds without overflowing on fast timestamp clocks
+	/// @param[in] ticks The timestamp in ticks
+	/// @param[in] frequency The timestamp clock frequency in Hz
+	/// @returns The timestamp in microseconds
+	static std::uint64_t ticks_to_microseconds(std::uint64_t ticks, std::uint64_t frequency)
+	{
+		return (ticks / frequency) * 1000000 + ((ticks % frequency) * 1000000) / frequency;
+	}
+
 	NTCANPlugin::NTCANPlugin(int channel, int baudrate) :
 	  net(channel),
 	  baudrate(baudrate),
@@ -48,11 +57,12 @@ namespace isobus
 		if (NTCAN_NO_HANDLE != handle)
 		{
 			LOG_ERROR("[NTCAN]: Attempting to open a connection that is already open");
+			return;
 		}
 		std::uint32_t mode = 0;
 		std::int32_t txQueueSize = 256;
 		std::int32_t rxQueueSize = 256;
-		std::int32_t txTimeOut = 1000;
+		std::int32_t txTimeOut = 100;
 		std::int32_t rxTimeOut = 1000;
 
 		openResult = canOpen(net, mode, txQueueSize, rxQueueSize, txTimeOut, rxTimeOut, &handle);
@@ -100,10 +110,8 @@ namespace isobus
 			}
 			if (NTCAN_SUCCESS == openResult)
 			{
-				auto now = std::chrono::system_clock::now();
-				auto unix = now.time_since_epoch();
-				long long millis = std::chrono::duration_cast<std::chrono::microseconds>(unix).count();
-				timestampOffset = millis - timestamp;
+				const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch());
+				timestampOffset = static_cast<std::uint64_t>(now.count()) - ticks_to_microseconds(timestamp, timestampFreq);
 			}
 		}
 
@@ -182,24 +190,28 @@ namespace isobus
 			NTCAN_FORMATEVENT_PARAMS par = { 0 };
 			par.timestamp = msgCanMessage.timestamp;
 			par.timestamp_freq = timestampFreq;
+			EVMSG event{ 0 };
+			event.evid = msgCanMessage.id;
+			event.len = msgCanMessage.len;
+			std::memcpy(event.evdata.c, msgCanMessage.data, sizeof(event.evdata.c));
 			char eventText[128] = { 0 };
-			// canReadT() returns events in a CMSG_T, whose leading fields have the EVMSG layout
-			if (NTCAN_SUCCESS == canFormatEvent(reinterpret_cast<EVMSG *>(&msgCanMessage), &par, eventText, sizeof(eventText)))
+			if (NTCAN_SUCCESS == canFormatEvent(&event, &par, eventText, sizeof(eventText)))
 			{
 				eventText[sizeof(eventText) - 1] = '\0';
 				LOG_WARNING("[NTCAN EVT]: %s", eventText);
 			}
 		}
-		else
+		// CAN FD and remote frames don't fit a CANMessageFrame, and for classic data frames NTCAN_LEN_TO_DATASIZE() is at most 8
+		else if (0 == (msgCanMessage.len & (NTCAN_FD | NTCAN_RTR)))
 		{
 			canFrame.dataLength = NTCAN_LEN_TO_DATASIZE(msgCanMessage.len);
 			std::memcpy(canFrame.data, msgCanMessage.data, canFrame.dataLength);
 			canFrame.identifier = NTCAN_ID(msgCanMessage.id);
 			canFrame.isExtendedFrame = NTCAN_IS_EFF(msgCanMessage.id) ? 1 : 0;
-			canFrame.timestamp_us = msgCanMessage.timestamp * 1000000 / timestampFreq + timestampOffset;
+			canFrame.timestamp_us = ticks_to_microseconds(msgCanMessage.timestamp, timestampFreq) + timestampOffset;
 			if (msgCanMessage.msg_lost > 0)
 			{
-				numLostMsgs += msgCanMessage.msg_lost;
+				LOG_WARNING("[NTCAN]: %u RX frames lost to a queue overrun", static_cast<unsigned int>(msgCanMessage.msg_lost));
 			}
 			retVal = true;
 		}
