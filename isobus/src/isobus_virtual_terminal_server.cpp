@@ -664,9 +664,9 @@ namespace isobus
 		FontAttributes largestFont;
 		largestFont.set_size(FontAttributes::FontSize::Size6x8);
 
-		for (std::uint8_t size = static_cast<std::uint8_t>(FontAttributes::FontSize::Size8x8); size <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192); size++)
+		for (auto size = static_cast<std::uint8_t>(FontAttributes::FontSize::Size8x8); size <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192); size++)
 		{
-			const std::uint8_t firstLargeSize = static_cast<std::uint8_t>(FontAttributes::FontSize::Size32x48);
+			const auto firstLargeSize = static_cast<std::uint8_t>(FontAttributes::FontSize::Size32x48);
 			const bool isSupported = (size < firstLargeSize) ? (0 != (get_supported_small_fonts_bitfield() & get_bit(static_cast<std::uint8_t>(size - static_cast<std::uint8_t>(FontAttributes::FontSize::Size8x8))))) : (0 != (get_supported_large_fonts_bitfield() & get_bit(static_cast<std::uint8_t>(size - firstLargeSize))));
 
 			// Heights never decrease as the size grows, so the last supported size is the tallest

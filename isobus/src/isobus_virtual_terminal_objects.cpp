@@ -5995,7 +5995,7 @@ namespace isobus
 
 				case AttributeName::Options:
 				{
-					const std::uint8_t runLengthEncodedBit = static_cast<std::uint8_t>(1 << static_cast<std::uint8_t>(Options::RunLengthEncoded));
+					const auto runLengthEncodedBit = static_cast<std::uint8_t>(1 << static_cast<std::uint8_t>(Options::RunLengthEncoded));
 					set_options(static_cast<std::uint8_t>((optionsBitfield & runLengthEncodedBit) | (static_cast<std::uint8_t>(rawAttributeData) & ~runLengthEncodedBit)));
 					retVal = true;
 				}
@@ -6457,7 +6457,7 @@ namespace isobus
 
 	bool FontAttributes::get_is_valid_size(std::uint8_t size, std::uint8_t style)
 	{
-		const std::uint8_t proportionalBit = static_cast<std::uint8_t>(1U << static_cast<std::uint8_t>(FontStyleBits::ProportionalFontRendering));
+		const auto proportionalBit = static_cast<std::uint8_t>(1U << static_cast<std::uint8_t>(FontStyleBits::ProportionalFontRendering));
 		return (0 != (style & proportionalBit)) ? (size >= MIN_PROPORTIONAL_FONT_HEIGHT) : (size <= static_cast<std::uint8_t>(FontSize::Size128x192));
 	}
 
@@ -8463,20 +8463,14 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		switch (attributeID)
+		if (static_cast<std::uint8_t>(AttributeName::BackgroundColour) == attributeID)
 		{
-			case static_cast<std::uint8_t>(AttributeName::BackgroundColour):
-			{
-				set_background_color(static_cast<std::uint8_t>(rawAttributeData));
-				retVal = true;
-			}
-			break;
-
-			default:
-			{
-				returnedError = AttributeError::InvalidAttributeID;
-			}
-			break;
+			set_background_color(static_cast<std::uint8_t>(rawAttributeData));
+			retVal = true;
+		}
+		else
+		{
+			returnedError = AttributeError::InvalidAttributeID;
 		}
 		return retVal;
 	}
