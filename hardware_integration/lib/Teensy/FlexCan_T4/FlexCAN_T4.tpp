@@ -1010,16 +1010,19 @@ FCTP_FUNC bool FCTP_OPT::struct2queueTx(const CAN_message_t &msg) {
 }
 
 /* Interrupt off while deciding: the TX ISR can load a queued frame into a mailbox we just
-   saw as INACTIVE (#986). Go direct to a mailbox only when the queue is empty, keeping order. */
+   saw as INACTIVE (#986). Go direct to a mailbox only when the queue is empty, keeping order.
+   Don't mix write(mb, ...) and seq frames on one bus without events(): the ISR only
+   refills the mailbox of the front frame. */
 FCTP_FUNC int FCTP_OPT::write(FLEXCAN_MAILBOX mb_num, const CAN_message_t &msg) {
-  if ( mb_num < mailboxOffset() ) return 0; /* FIFO doesn't transmit */
-  if ( mb_num >= FLEXCANb_MAXMB_SIZE(_bus) ) return 0; /* no such mailbox */
+  if ( mb_num < mailboxOffset() || mb_num >= FLEXCANb_MAXMB_SIZE(_bus) ) return 0; /* mailbox not available */
   volatile uint32_t *mbxAddr = &(*(volatile uint32_t*)(_bus + 0x80 + (mb_num * 0x10)));
   /* mailbox type is fixed at config, safe outside the guard */
   if ( !((FLEXCAN_get_code(mbxAddr[0])) >> 3) ) return 0; /* not a transmit mailbox */
   int result;
   bool irqWasOn = NVIC_IS_ENABLED(nvicIrq);
   NVIC_DISABLE_IRQ(nvicIrq);
+  __asm__ volatile("dsb" ::: "memory"); /* disable takes effect before the next instruction */
+  __asm__ volatile("isb" ::: "memory");
   if ( msg.seq ) {
     int first_tx_mb = getFirstTxBox();
     if ( !txBuffer.size() && FLEXCAN_get_code(FLEXCANb_MBn_CS(_bus, first_tx_mb)) == FLEXCAN_MB_CODE_TX_INACTIVE ) {
@@ -1050,6 +1053,8 @@ FCTP_FUNC int FCTP_OPT::write(const CAN_message_t &msg) {
   bool written = false;
   bool irqWasOn = NVIC_IS_ENABLED(nvicIrq);
   NVIC_DISABLE_IRQ(nvicIrq);
+  __asm__ volatile("dsb" ::: "memory");
+  __asm__ volatile("isb" ::: "memory");
   if ( msg.seq ) {
     int first_tx_mb = getFirstTxBox();
     if ( !txBuffer.size() && FLEXCAN_get_code(FLEXCANb_MBn_CS(_bus, first_tx_mb)) == FLEXCAN_MB_CODE_TX_INACTIVE ) {
