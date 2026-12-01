@@ -3215,6 +3215,18 @@ namespace isobus
 		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
 		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
 
+		/// @brief Checks a font type is neither reserved nor proprietary.
+		/// This VT supports no proprietary type (240-255), so they are refused, as the pool parser does
+		/// @param[in] type The font type to check
+		/// @returns true if the font type is neither reserved nor proprietary
+		static bool get_is_valid_type(std::uint8_t type);
+
+		/// @brief Checks a font size against the font style it is used with
+		/// @param[in] size The font size to check
+		/// @param[in] style The font style bitfield the size is used with
+		/// @returns true for a size index of 0 to 14, or a pixel height of 8 or more when style bit 7 (proportional) is set
+		static bool get_is_valid_size(std::uint8_t size, std::uint8_t style);
+
 		/// @brief Returns the font type associated to this font attributes object
 		/// @returns The font type associated to this font attributes object
 		FontType get_type() const;
@@ -3258,11 +3270,11 @@ namespace isobus
 		void set_colour(std::uint8_t value);
 
 		/// @brief Returns the width of the associated font size in pixels
-		/// @returns The width of the associated font size in pixels
+		/// @returns The width of the associated font size in pixels, or 0 for a proportional font, whose character width varies
 		std::uint8_t get_font_width_pixels() const;
 
 		/// @brief Returns the height of the associated font size in pixels
-		/// @returns The height of the associated font size in pixels
+		/// @returns The height of the associated font size in pixels, which for a proportional font is the size attribute itself
 		std::uint8_t get_font_height_pixels() const;
 
 	private:
