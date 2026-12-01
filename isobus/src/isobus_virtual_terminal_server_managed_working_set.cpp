@@ -239,7 +239,7 @@ namespace isobus
 		return (!iopFilesRawData.empty());
 	}
 
-	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state()
+	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state() const
 	{
 		return processingState;
 	}
@@ -382,7 +382,7 @@ namespace isobus
 		}
 
 		const auto controlFunction = get_control_function();
-		auto currentTransferredIopSize = transferredIopSize;
+		std::uint32_t currentTransferredIopSize = transferredIopSize;
 		if (nullptr != controlFunction)
 		{
 			for (const auto &session : CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(controlFunction->get_can_port()))

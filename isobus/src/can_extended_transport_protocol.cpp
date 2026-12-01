@@ -80,7 +80,8 @@ namespace isobus
 
 	std::uint32_t ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::get_last_packet_number() const
 	{
-		return lastSequenceNumber + sequenceNumberOffset;
+		const std::uint32_t offset = sequenceNumberOffset;
+		return offset + lastSequenceNumber;
 	}
 
 	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::set_sequence_number_offset(std::uint32_t value)
@@ -272,8 +273,8 @@ namespace isobus
 			else
 			{
 				session->set_dpo_number_of_packets(numberOfPackets);
-				session->set_sequence_number_offset(packetOffset);
 				session->set_last_sequency_number(0);
+				session->set_sequence_number_offset(packetOffset);
 
 				// If 0 was sent as the packet number, they want us to wait.
 				// Just sit here in this state until we get a non-zero packet count
@@ -916,9 +917,10 @@ namespace isobus
 		                                   CANIdentifier::CANPriority::PriorityLowest7);
 		if (retVal)
 		{
+			const std::uint32_t nextPacketOffset = session->get_last_packet_number();
 			session->set_dpo_number_of_packets(packetsThisSegment);
-			session->set_sequence_number_offset(session->get_last_packet_number());
 			session->set_last_sequency_number(0);
+			session->set_sequence_number_offset(nextPacketOffset);
 		}
 		return retVal;
 	}

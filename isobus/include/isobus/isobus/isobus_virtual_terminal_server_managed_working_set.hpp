@@ -74,7 +74,7 @@ namespace isobus
 		/// @brief Returns the state of object pool processing, useful when parsing the object pool
 		/// on its own thread.
 		/// @returns The state of object pool processing
-		ObjectPoolProcessingThreadState get_object_pool_processing_state();
+		ObjectPoolProcessingThreadState get_object_pool_processing_state() const;
 
 		/// @brief Returns the control function that is the working set master
 		/// @returns The control function that is the working set master

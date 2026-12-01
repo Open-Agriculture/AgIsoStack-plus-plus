@@ -110,7 +110,7 @@ namespace isobus
 
 	void VirtualTerminalWorkingSetBase::add_iop_raw_data(const std::vector<std::uint8_t> &dataToAdd)
 	{
-		transferredIopSize += dataToAdd.size();
+		transferredIopSize += static_cast<std::uint32_t>(dataToAdd.size());
 		iopFilesRawData.push_back(IopDataComponent(dataToAdd));
 	}
 
