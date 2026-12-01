@@ -1009,24 +1009,13 @@ FCTP_FUNC bool FCTP_OPT::struct2queueTx(const CAN_message_t &msg) {
   return -1; /* transmit entry failed, no mailboxes available, queued */
 }
 
-/* Transmit race fix (AgIsoStack++ issue #986): the transmit-complete interrupt also loads
-   mailboxes from txBuffer. Unguarded, write() could read a mailbox as INACTIVE, be interrupted while
-   the ISR loaded the queue's front frame into it, then overwrite (abort) that frame with its own: one
-   frame lost and a newer one sent early (seen on the bus as N, N+65, N+2 during an ETP pool upload).
-   It also went straight to a free mailbox while frames were still queued, ahead of them. Now the bus
-   interrupt is off while write() decides (and is put back as it was: on only if it was on), and a
-   sequential or any-mailbox frame goes straight to a mailbox only while nothing is queued, so frames
-   leave in the order written. A frame for a caller-chosen mailbox keeps the original rule (straight
-   to that mailbox if it is free), only guarded: queueing it behind other mailboxes' frames could leave
-   it waiting for an interrupt its idle mailbox never raises. Call write() from application code, this
-   bus's own callbacks or a lower-priority interrupt, not from an interrupt of higher priority than this
-   bus's (it could run while this bus's interrupt is part-way through the queue; that was so before too). */
+/* Interrupt off while deciding: the TX ISR can load a queued frame into a mailbox we just
+   saw as INACTIVE (#986). Go direct to a mailbox only when the queue is empty, keeping order. */
 FCTP_FUNC int FCTP_OPT::write(FLEXCAN_MAILBOX mb_num, const CAN_message_t &msg) {
   if ( mb_num < mailboxOffset() ) return 0; /* FIFO doesn't transmit */
-  if ( mb_num >= FLEXCANb_MAXMB_SIZE(_bus) ) return 0; /* no such mailbox (was unchecked: address past the mailboxes) */
+  if ( mb_num >= FLEXCANb_MAXMB_SIZE(_bus) ) return 0; /* no such mailbox */
   volatile uint32_t *mbxAddr = &(*(volatile uint32_t*)(_bus + 0x80 + (mb_num * 0x10)));
-  /* mailbox type, not free/busy: set when the mailbox is configured and never changed by the interrupt,
-     so it is safe before the guard. The free/busy check is inside the guard below. */
+  /* mailbox type is fixed at config, safe outside the guard */
   if ( !((FLEXCAN_get_code(mbxAddr[0])) >> 3) ) return 0; /* not a transmit mailbox */
   int result;
   bool irqWasOn = NVIC_IS_ENABLED(nvicIrq);
@@ -1044,7 +1033,7 @@ FCTP_FUNC int FCTP_OPT::write(FLEXCAN_MAILBOX mb_num, const CAN_message_t &msg) 
     }
   }
   else if ( FLEXCAN_get_code(mbxAddr[0]) == FLEXCAN_MB_CODE_TX_INACTIVE ) {
-    writeTxMailbox(mb_num, msg); /* caller-chosen mailbox: original rule, now under the guard */
+    writeTxMailbox(mb_num, msg);
     result = 1;
   }
   else {
