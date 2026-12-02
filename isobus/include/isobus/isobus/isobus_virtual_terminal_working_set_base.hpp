@@ -12,6 +12,7 @@
 
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 
+#include <atomic>
 #include <mutex>
 
 namespace isobus
@@ -92,8 +93,14 @@ namespace isobus
 		static EventID get_event_from_byte(std::uint8_t eventByte);
 
 		/// @brief Sets the object ID associated with a faulting object during pool parsing
+		/// @details get_object_pool_faulting_parent_object_id() then looks for its parent in this object tree.
 		/// @param[in] value The object ID to set as the faulting object
 		void set_object_pool_faulting_object_id(std::uint16_t value);
+
+		/// @brief Sets the faulting object together with its parent, for a pool that was parsed into another object tree
+		/// @param[in] objectID The object ID of the faulting object, or NULL_OBJECT_ID
+		/// @param[in] parentObjectID The object ID of its parent, or NULL_OBJECT_ID
+		void set_object_pool_fault(std::uint16_t objectID, std::uint16_t parentObjectID);
 
 		/// @brief Parses macro references from IOP data and updates the given object.
 		/// Advances iopData and decrements iopLength accordingly.
@@ -123,12 +130,14 @@ namespace isobus
 
 		std::mutex managedWorkingSetMutex; ///< A mutex to protect the interface of the managed working set
 		VTColourTable workingSetColourTable; ///< This working set's colour table
-		std::uint32_t iopSize = 0; ///< Total size of the IOP in bytes
-		std::uint32_t transferredIopSize = 0; ///< Total number of IOP bytes transferred
+		std::atomic<std::uint32_t> iopSize = { 0 }; ///< Total size of the IOP in bytes, read by other threads to report progress
+		std::atomic<std::uint32_t> transferredIopSize = { 0 }; ///< Total number of IOP bytes transferred, read by other threads to report progress
 		std::map<std::uint16_t, std::shared_ptr<VTObject>> vtObjectTree; ///< The C++ object representation (deserialized) of the object pool being managed
 		std::vector<IopDataComponent> iopFilesRawData; ///< Raw IOP data from the client
 		std::uint16_t workingSetID = NULL_OBJECT_ID; ///< Stores the object ID of the working set object itself
 		std::uint16_t faultingObjectID = NULL_OBJECT_ID; ///< Stores the faulting object ID to send to a client when parsing the pool fails
+		std::uint16_t faultingParentObjectID = NULL_OBJECT_ID; ///< Stores the parent of the faulting object, if set_object_pool_fault() set it
+		bool isFaultingParentObjectIDSet = false; ///< Tells if faultingParentObjectID is set, or if the parent has to be looked up in this object tree
 	};
 } // namespace isobus
 #endif // ISOBUS_VIRTUAL_TERMINAL_WORKING_SET_BASE_HPP

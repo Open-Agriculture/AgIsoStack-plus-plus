@@ -367,6 +367,7 @@ namespace isobus
 		virtual void identify_vt();
 
 		/// @brief This function is called when the Screen capture command is received
+		/// @details The default implementation answers that Screen Capture is not enabled.
 		/// @param[in] item Item requested from the Screen Capture command
 		/// @param[in] path Path requested from the Screen Capture command
 		/// @param[in] requestor The control function requesting screen capture
@@ -451,6 +452,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> &get_on_change_active_softkey_mask_event_dispatcher();
 
 		/// @brief Returns the event dispatcher for when an object is focused
+		/// The object ID is NULL_OBJECT_ID when the working set removed the focus.
 		/// When the bool is true the working set asked to open the object for input. If you open it, call
 		/// set_object_open_for_input() on the working set, otherwise the server does not know an input is open.
 		/// @returns The event dispatcher for when an object is focused
@@ -661,7 +663,7 @@ namespace isobus
 		enum class ScreenCaptureItem
 		{
 			ScreenImage = 0,
-			ManufacturerProprietary_240,
+			ManufacturerProprietary_240 = 240,
 			ManufacturerProprietary_241,
 			ManufacturerProprietary_242,
 			ManufacturerProprietary_243,
@@ -683,7 +685,7 @@ namespace isobus
 		enum class ScreenCapturePath
 		{
 			VT_StorageOrRemovableMedia = 1,
-			ManufacturerProprietary_240,
+			ManufacturerProprietary_240 = 240,
 			ManufacturerProprietary_241,
 			ManufacturerProprietary_242,
 			ManufacturerProprietary_243,
@@ -926,6 +928,13 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_enable_disable_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, bool value, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Stores the transfers of a working set's object pool as a version, for Store Version and Extended Store Version
+		/// @param[in] workingSet The working set whose object pool is stored
+		/// @param[in] versionLabel The version label to store the object pool under
+		/// @param[in] clientNAME The NAME of the working set master
+		/// @returns true if all transfers were stored, false if the pool is still being parsed or a transfer could not be stored
+		bool store_object_pool(VirtualTerminalServerManagedWorkingSet &workingSet, const std::vector<std::uint8_t> &versionLabel, NAME clientNAME);
+
 		/// @brief The error response to an End of Object Pool command, which is passed to suspend_working_set() when errorCodes is not 0
 		struct EndOfObjectPoolFailure
 		{
@@ -1031,7 +1040,7 @@ namespace isobus
 		/// @param[in] item Item requested from the Screen Capture command
 		/// @param[in] path Path requested from the Screen Capture command
 		/// @param[in] errorCode Error codes
-		/// @param[in] imageId Error codes
+		/// @param[in] imageId Image identification number, sent as FFFF on error unless the item or path is proprietary
 		/// @param[in] requestor The control function which requested the screen capture
 		/// @returns true if the message was sent, otherwise false
 		bool send_capture_screen_response(std::uint8_t item, std::uint8_t path, std::uint8_t errorCode, std::uint16_t imageId, std::shared_ptr<ControlFunction> requestor) const;
@@ -1063,7 +1072,7 @@ namespace isobus
 		std::uint16_t activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's soft key mask
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The address of the active working set's master
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
-		std::uint8_t currentCommandFunctionCode = 0; ///< The current command function code being processed
+		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command being executed, 0xFF if none
 		std::uint8_t pointingEventTransactionNumber = 0; ///< The TAN of the next Pointing Event message, VT version 6 and later
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
@@ -1172,6 +1181,18 @@ namespace isobus
 		/// @param[in] source The control function that sent the command
 		/// @returns The control function to send the response to
 		std::shared_ptr<ControlFunction> get_response_destination(const std::shared_ptr<ControlFunction> &source) const;
+
+		/// @brief Returns the height of the largest font size this server reports in Get Text Font Data,
+		/// which is also the tallest proportional font it accepts
+		/// @returns The largest supported font height in pixels
+		std::uint8_t get_largest_font_height() const;
+
+		/// @brief Checks a font size and style against this VT's own capabilities.
+		/// A proportional font needs this VT to report proportional support, and can be no taller than its largest font.
+		/// @param[in] fontSize The font size attribute, a pixel height when the style is proportional
+		/// @param[in] fontStyle The font style attribute
+		/// @returns true if this VT can show the font, false if it is proportional and this VT can't
+		bool get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const;
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
