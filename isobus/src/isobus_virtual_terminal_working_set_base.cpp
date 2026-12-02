@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <set>
 
 namespace isobus
 {
@@ -88,9 +89,9 @@ namespace isobus
 	std::uint16_t VirtualTerminalWorkingSetBase::get_object_pool_faulting_parent_object_id()
 	{
 		std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
-		std::uint16_t retVal = NULL_OBJECT_ID;
+		std::uint16_t retVal = faultingParentObjectID;
 
-		if (NULL_OBJECT_ID != faultingObjectID)
+		if ((!isFaultingParentObjectIDSet) && (NULL_OBJECT_ID != faultingObjectID))
 		{
 			for (auto object = vtObjectTree.cbegin(); (vtObjectTree.cend() != object) && (NULL_OBJECT_ID == retVal); object++)
 			{
@@ -99,6 +100,7 @@ namespace isobus
 					if (faultingObjectID == object->second->get_child_id(i))
 					{
 						retVal = object->first;
+						break;
 					}
 				}
 			}
@@ -108,7 +110,7 @@ namespace isobus
 
 	void VirtualTerminalWorkingSetBase::add_iop_raw_data(const std::vector<std::uint8_t> &dataToAdd)
 	{
-		transferredIopSize += dataToAdd.size();
+		transferredIopSize += static_cast<std::uint32_t>(dataToAdd.size());
 		iopFilesRawData.push_back(IopDataComponent(dataToAdd));
 	}
 
@@ -138,8 +140,21 @@ namespace isobus
 
 		if (nullptr != objectToAdd)
 		{
-			vtObjectTree[objectToAdd->get_id()] = objectToAdd;
-			retVal = true;
+			const auto existingObject = vtObjectTree.find(objectToAdd->get_id());
+
+			// A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3). Objects refer to each other by ID,
+			// and the server reads the object with the Working Set's ID as the Working Set
+			if ((vtObjectTree.end() == existingObject) ||
+			    (nullptr == existingObject->second) ||
+			    (existingObject->second->get_object_type() == objectToAdd->get_object_type()))
+			{
+				vtObjectTree[objectToAdd->get_id()] = objectToAdd;
+				retVal = true;
+			}
+			else
+			{
+				LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", objectToAdd->get_id());
+			}
 		}
 		return retVal;
 	}
@@ -199,6 +214,9 @@ namespace isobus
 									// Next, parse language list
 									if (iopLength >= static_cast<std::uint16_t>(numberOfLanguagesToFollow * 2))
 									{
+										// Any two letters are kept, as Table B.2 asks to accept all combinations of a-z and A-Z
+										std::vector<std::string> languageCodes;
+										languageCodes.reserve(numberOfLanguagesToFollow);
 										for (std::uint_fast8_t i = 0; i < numberOfLanguagesToFollow; i++)
 										{
 											std::string langCode;
@@ -207,7 +225,9 @@ namespace isobus
 											iopLength -= 2;
 											iopData += 2;
 											LOG_DEBUG("[WS]: IOP Language parsed: " + langCode);
+											languageCodes.push_back(std::move(langCode));
 										}
+										tempObject->set_language_codes(std::move(languageCodes));
 										retVal = true;
 									}
 									else
@@ -1457,6 +1477,15 @@ namespace isobus
 							const std::uint8_t numberOfMacrosToFollow = iopData[16];
 							iopData += 17;
 							iopLength -= 17;
+							std::uint64_t pixelsPerByte = 1;
+							if (PictureGraphic::Format::Monochrome == tempObject->get_format())
+							{
+								pixelsPerByte = 8;
+							}
+							else if (PictureGraphic::Format::FourBitColour == tempObject->get_format())
+							{
+								pixelsPerByte = 2;
+							}
 
 							if (tempObject->get_option(PictureGraphic::Options::RunLengthEncoded))
 							{
@@ -1471,7 +1500,12 @@ namespace isobus
 								else
 								{
 									pixelDataParsed = true;
-									// Decode the RLE
+									std::uint64_t runLengthTotal = 0;
+									for (std::uint_fast32_t i = 0; i < tempObject->get_number_of_bytes_in_raw_data(); i += 2)
+									{
+										runLengthTotal += iopData[i];
+									}
+									tempObject->reserve_raw_data(runLengthTotal * pixelsPerByte);
 									std::size_t lineAmountLeft = tempObject->get_actual_width();
 									for (std::uint_fast32_t i = 0; i < (tempObject->get_number_of_bytes_in_raw_data() / 2); i++)
 									{
@@ -1542,6 +1576,7 @@ namespace isobus
 								if (iopLength >= tempObject->get_number_of_bytes_in_raw_data())
 								{
 									pixelDataParsed = true;
+									tempObject->reserve_raw_data(tempObject->get_number_of_bytes_in_raw_data() * pixelsPerByte);
 
 									switch (tempObject->get_format())
 									{
@@ -1721,9 +1756,7 @@ namespace isobus
 						tempObject->set_colour(iopData[3]);
 						tempObject->set_size(static_cast<FontAttributes::FontSize>(iopData[4]));
 
-						if ((iopData[5] <= static_cast<std::uint8_t>(FontAttributes::FontType::ISO8859_7)) &&
-						    (iopData[5] != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_1)) &&
-						    (iopData[5] != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_2)))
+						if (FontAttributes::get_is_valid_type(iopData[5]))
 						{
 							tempObject->set_type(static_cast<FontAttributes::FontType>(iopData[5]));
 							tempObject->set_style(iopData[6]);
@@ -1896,7 +1929,29 @@ namespace isobus
 
 						const std::uint8_t numberOfCodePlanesToFollow = iopData[4];
 						tempObject->set_number_of_code_planes(numberOfCodePlanesToFollow);
-						LOG_ERROR("[WS]: Extended input attributes not supported yet (todo)");
+						iopData += 5;
+						iopLength -= 5;
+						retVal = true;
+
+						// Character ranges are skipped because input is not validated against them yet
+						for (std::uint_fast8_t i = 0; (i < numberOfCodePlanesToFollow) && retVal; i++)
+						{
+							if ((iopLength >= 2) && (iopLength >= (2U + (4U * iopData[1]))))
+							{
+								const std::uint32_t codePlaneLength = 2U + (4U * iopData[1]);
+								iopData += codePlaneLength;
+								iopLength -= codePlaneLength;
+							}
+							else
+							{
+								retVal = false;
+							}
+						}
+
+						if (!retVal)
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse extended input attributes code planes");
+						}
 					}
 					else
 					{
@@ -1957,7 +2012,42 @@ namespace isobus
 
 				case VirtualTerminalObjectType::ObjectLabelRefrenceList:
 				{
-					LOG_ERROR("[WS]: Object label reference not supported yet (todo)");
+					constexpr std::uint32_t LABELLED_OBJECT_LENGTH = 7;
+
+					if (iopLength >= 5)
+					{
+						const std::uint16_t numberOfLabelledObjects = get_little_endian_uint16(iopData, 3);
+						iopData += 5;
+						iopLength -= 5;
+
+						if (iopLength >= (LABELLED_OBJECT_LENGTH * numberOfLabelledObjects))
+						{
+							// Labels are only checked, not stored, because nothing displays them yet
+							std::set<std::uint16_t> labelledObjects;
+							retVal = true;
+
+							for (std::uint_fast16_t i = 0; (i < numberOfLabelledObjects) && retVal; i++)
+							{
+								const std::uint16_t labelledObject = get_little_endian_uint16(iopData, 0);
+
+								if (!labelledObjects.insert(labelledObject).second)
+								{
+									LOG_ERROR("[WS]: Object %u is labelled more than once in object label reference list %u", labelledObject, decodedID);
+									retVal = false;
+								}
+								iopData += LABELLED_OBJECT_LENGTH;
+								iopLength -= LABELLED_OBJECT_LENGTH;
+							}
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse object label reference list %u", decodedID);
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse object label reference list object");
+					}
 				}
 				break;
 
@@ -2662,6 +2752,16 @@ namespace isobus
 	{
 		const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
 		faultingObjectID = value;
+		faultingParentObjectID = NULL_OBJECT_ID;
+		isFaultingParentObjectIDSet = false;
+	}
+
+	void VirtualTerminalWorkingSetBase::set_object_pool_fault(std::uint16_t objectID, std::uint16_t parentObjectID)
+	{
+		const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
+		faultingObjectID = objectID;
+		faultingParentObjectID = parentObjectID;
+		isFaultingParentObjectIDSet = true;
 	}
 
 	bool VirtualTerminalWorkingSetBase::parse_object_macro_reference(
