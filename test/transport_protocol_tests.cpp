@@ -2448,3 +2448,105 @@ TEST_F(TransportProtocolTest, ClearToSendForUnsentPacketIsAborted)
 	EXPECT_FALSE(manager.has_session(originator, receiver));
 	EXPECT_EQ(abortReasons, std::vector<std::uint8_t>({ 7 })); // Bad sequence number
 }
+
+TEST_F(TransportProtocolTest, ClearToSendHoldsTheConnection)
+{
+	constexpr std::array<std::uint8_t, 23> dataToSend = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
+
+	auto originator = test_helpers::create_mock_internal_control_function(0x01);
+	auto receiver = test_helpers::create_mock_control_function(0x02);
+
+	std::vector<std::uint8_t> sentPackets;
+	std::vector<std::array<std::uint8_t, 2>> aborts; // reason, role byte
+	auto sendFrameCallback = [&](std::uint32_t parameterGroupNumber,
+	                             CANDataSpan data,
+	                             std::shared_ptr<InternalControlFunction>,
+	                             std::shared_ptr<ControlFunction>,
+	                             CANIdentifier::CANPriority) {
+		if (0xEB00 == parameterGroupNumber)
+		{
+			sentPackets.push_back(data[0]);
+		}
+		else if (0xFF == data[0])
+		{
+			aborts.push_back({ data[1], data[2] });
+		}
+		return true;
+	};
+
+	CANNetworkConfiguration configuration;
+	TransportProtocolManager manager(sendFrameCallback, nullptr, &configuration);
+
+	auto clearToSend = [&](std::uint8_t packets, std::uint8_t nextPacket) {
+		manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 17, packets, nextPacket, 0xFF, 0xFF, 0xEB, 0xFE, 0x00 }));
+		manager.update();
+	};
+
+	auto data = std::unique_ptr<CANMessageData>(new CANMessageDataView(dataToSend.data(), dataToSend.size()));
+	ASSERT_TRUE(manager.protocol_transmit_message(0xFEEB, data, originator, receiver, nullptr, nullptr));
+	manager.update(); // Request to send
+
+	clearToSend(1, 1);
+	EXPECT_EQ(sentPackets, std::vector<std::uint8_t>({ 1 }));
+
+	// A CTS with 0 packets holds the connection; its next packet number (FF) is not a sequence error
+	clearToSend(0, 0xFF);
+	time_source.update_for_ms(500);
+	manager.update();
+	clearToSend(0, 0xFF); // Repeated hold restarts T4
+	time_source.update_for_ms(1000);
+	manager.update();
+	EXPECT_TRUE(aborts.empty());
+	EXPECT_TRUE(manager.has_session(originator, receiver));
+
+	// Resume with the rest
+	clearToSend(3, 2);
+	EXPECT_EQ(sentPackets, std::vector<std::uint8_t>({ 1, 2, 3, 4 }));
+	manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 19, 23, 0, 4, 0xFF, 0xEB, 0xFE, 0x00 }));
+	manager.update();
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	EXPECT_TRUE(aborts.empty());
+}
+
+TEST_F(TransportProtocolTest, ConnectionOnHoldTimesOutAfterT4)
+{
+	constexpr std::array<std::uint8_t, 23> dataToSend = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
+
+	auto originator = test_helpers::create_mock_internal_control_function(0x01);
+	auto receiver = test_helpers::create_mock_control_function(0x02);
+
+	std::vector<std::array<std::uint8_t, 2>> aborts; // reason, role byte
+	auto sendFrameCallback = [&](std::uint32_t parameterGroupNumber,
+	                             CANDataSpan data,
+	                             std::shared_ptr<InternalControlFunction>,
+	                             std::shared_ptr<ControlFunction>,
+	                             CANIdentifier::CANPriority) {
+		if ((0xEC00 == parameterGroupNumber) && (0xFF == data[0]))
+		{
+			aborts.push_back({ data[1], data[2] });
+		}
+		return true;
+	};
+
+	CANNetworkConfiguration configuration;
+	TransportProtocolManager manager(sendFrameCallback, nullptr, &configuration);
+
+	auto data = std::unique_ptr<CANMessageData>(new CANMessageDataView(dataToSend.data(), dataToSend.size()));
+	ASSERT_TRUE(manager.protocol_transmit_message(0xFEEB, data, originator, receiver, nullptr, nullptr));
+	manager.update(); // Request to send
+	manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 17, 1, 1, 0xFF, 0xFF, 0xEB, 0xFE, 0x00 }));
+	manager.update();
+	manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 17, 0, 0xFF, 0xFF, 0xFF, 0xEB, 0xFE, 0x00 }));
+	manager.update();
+
+	time_source.update_for_ms(1000);
+	manager.update();
+	EXPECT_TRUE(aborts.empty()); // Still within T4 (1050 ms)
+
+	time_source.update_for_ms(100);
+	manager.update();
+	ASSERT_EQ(aborts.size(), 1u);
+	EXPECT_EQ(aborts[0][0], 3); // Timeout
+	EXPECT_EQ(aborts[0][1], 0xFC); // Sent by the originator
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+}
