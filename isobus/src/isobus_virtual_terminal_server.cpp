@@ -29,6 +29,12 @@ namespace isobus
 	/// @brief How deep macros may nest. The standard sets no limit, but each level takes about 2 KB of stack.
 	constexpr std::uint8_t MAX_NESTED_MACROS = 16;
 
+	/// @brief First byte of the UTF-16LE byte order mark that starts a WideString
+	constexpr std::uint8_t WIDE_STRING_BOM_FIRST_BYTE = 0xFF;
+
+	/// @brief Second byte of the UTF-16LE byte order mark that starts a WideString
+	constexpr std::uint8_t WIDE_STRING_BOM_SECOND_BYTE = 0xFE;
+
 	/// @brief Extracts the low byte from a 16-bit value.
 	/// @param value The value to extract the low byte from.
 	/// @returns The low byte of the value.
@@ -1530,6 +1536,32 @@ namespace isobus
 		return retVal;
 	}
 
+	std::uint8_t VirtualTerminalServer::get_largest_font_height() const
+	{
+		FontAttributes largestFont;
+		largestFont.set_size(FontAttributes::FontSize::Size6x8);
+
+		for (auto size = static_cast<std::uint8_t>(FontAttributes::FontSize::Size8x8); size <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192); size++)
+		{
+			const auto firstLargeSize = static_cast<std::uint8_t>(FontAttributes::FontSize::Size32x48);
+			const bool isSupported = (size < firstLargeSize) ? (0 != (get_supported_small_fonts_bitfield() & get_bit(static_cast<std::uint8_t>(size - static_cast<std::uint8_t>(FontAttributes::FontSize::Size8x8))))) : (0 != (get_supported_large_fonts_bitfield() & get_bit(static_cast<std::uint8_t>(size - firstLargeSize))));
+
+			// Heights never decrease as the size grows, so the last supported size is the tallest
+			if (isSupported)
+			{
+				largestFont.set_size(static_cast<FontAttributes::FontSize>(size));
+			}
+		}
+		return largestFont.get_font_height_pixels();
+	}
+
+	bool VirtualTerminalServer::get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const
+	{
+		const std::uint8_t proportionalBit = get_bit(static_cast<std::uint8_t>(FontAttributes::FontStyleBits::ProportionalFontRendering));
+		return (0 == (fontStyle & proportionalBit)) ||
+		  ((0 != (get_supported_font_styles_bitfield() & proportionalBit)) && (fontSize <= get_largest_font_height()));
+	}
+
 	void VirtualTerminalServer::shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason)
 	{
 		deactivate_working_set(workingSet);
@@ -1845,6 +1877,12 @@ namespace isobus
 				std::uint16_t lastWideCharInInquiryRange = get_little_endian_uint16(data, 4);
 				auto errorCode = get_supported_wide_chars(codePlane, firstWideCharInInquiryRange, lastWideCharInInquiryRange, numberOfRanges, wideCharRangeArray);
 
+				if (0 != static_cast<std::uint8_t>(errorCode))
+				{
+					numberOfRanges = 0;
+					wideCharRangeArray.clear();
+				}
+
 				std::vector<std::uint8_t> buffer;
 				buffer.push_back(static_cast<std::uint8_t>(Function::GetSupportedWidecharsMessage));
 				buffer.push_back(codePlane);
@@ -2132,7 +2170,9 @@ namespace isobus
 				}
 				else
 				{
-					LOG_WARNING("[VT Server]: End of object pool message ignored - no object pools are loaded for the source control function");
+					LOG_WARNING("[VT Server]: End of object pool message rejected - no object pools are loaded for the source control function");
+					remove_object_pool(managedWorkingSet);
+					send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)), message.get_source_control_function(), false, &pendingObjectPoolDeletions.back().failure);
 				}
 			}
 			break;
@@ -2289,7 +2329,9 @@ namespace isobus
 				auto objectId = get_little_endian_uint16(data, 1);
 				auto targetObject = managedWorkingSet->get_object_by_id(objectId);
 
-				if ((nullptr != targetObject) && (VirtualTerminalObjectType::Container == targetObject->get_object_type()))
+				const bool isContainer = (nullptr != targetObject) && (VirtualTerminalObjectType::Container == targetObject->get_object_type());
+
+				if (isContainer && (data[3] <= 1))
 				{
 					std::static_pointer_cast<Container>(targetObject)->set_hidden(0 == data[3]);
 					send_hide_show_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
@@ -2306,6 +2348,11 @@ namespace isobus
 						LOG_DEBUG("[VT Server]: Client %u show object command %u", managedWorkingSet->get_control_function()->get_address(), objectId);
 						process_macro(targetObject, EventID::OnShow, targetObject->get_object_type(), managedWorkingSet);
 					}
+				}
+				else if (isContainer)
+				{
+					send_hide_show_object_response(objectId, get_bit(static_cast<std::uint8_t>(HideShowObjectErrorBit::CommandError)), (0 != data[3]), managedWorkingSet->get_control_function());
+					LOG_WARNING("[VT Server]: Client %u hide/show object command for %u has an invalid value %u", managedWorkingSet->get_control_function()->get_address(), objectId, data[3]);
 				}
 				else
 				{
@@ -2421,8 +2468,8 @@ namespace isobus
 
 					if (nullptr != lTargetObject)
 					{
-						auto xRelativeChange = static_cast<std::int8_t>(static_cast<std::int16_t>(data[5]) - 127);
-						auto yRelativeChange = static_cast<std::int8_t>(static_cast<std::int16_t>(data[6]) - 127);
+						auto xRelativeChange = static_cast<std::int16_t>(data[5] - 127);
+						auto yRelativeChange = static_cast<std::int16_t>(data[6] - 127);
 						bool anyObjectMatched = parentObject->offset_all_children_with_id(objectID, xRelativeChange, yRelativeChange);
 
 						if (anyObjectMatched)
@@ -2529,6 +2576,10 @@ namespace isobus
 
 				if (message.get_data_length() >= static_cast<std::uint32_t>(numberOfBytesInString + 5))
 				{
+					const bool isWideString = (numberOfBytesInString >= 2) && (WIDE_STRING_BOM_FIRST_BYTE == data[5]) && (WIDE_STRING_BOM_SECOND_BYTE == data[6]);
+					// A WideString is UTF-16LE: an odd last byte is dropped, so it doesn't count towards the length
+					const std::size_t effectiveLength = numberOfBytesInString - ((isWideString && (1 == (numberOfBytesInString % 2))) ? 1 : 0);
+
 					if ((nullptr != stringObject) && is_value_in_use_by_open_input(managedWorkingSet, objectIdToChange, true))
 					{
 						send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::ValueInUse)), message.get_source_control_function());
@@ -2536,72 +2587,87 @@ namespace isobus
 					}
 					else if (nullptr != stringObject)
 					{
-						std::string newStringValue;
-
-						for (std::uint32_t i = 0; i < numberOfBytesInString; i++)
-						{
-							newStringValue.push_back(static_cast<char>(data.at(5 + i)));
-						}
+						std::string currentValue;
+						bool isStringObject = true;
 
 						switch (stringObject->get_object_type())
 						{
 							case VirtualTerminalObjectType::StringVariable:
 							{
-								auto stringVariable = std::static_pointer_cast<StringVariable>(stringObject);
-
-								// The transferred string is allowed to be smaller than the length of the value attribute of the target object
-								// and in this case the VT shall pad the value attribute with space characters.
-								while (newStringValue.length() < stringVariable->get_value().length())
-								{
-									newStringValue.push_back(' ');
-								}
-								stringVariable->set_value(newStringValue);
-								send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
-								LOG_DEBUG("[VT Server]: Client %u change string value command for string variable object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+								currentValue = std::static_pointer_cast<StringVariable>(stringObject)->get_value();
 							}
 							break;
 
 							case VirtualTerminalObjectType::OutputString:
 							{
-								auto outputString = std::static_pointer_cast<OutputString>(stringObject);
-
-								// The transferred string is allowed to be smaller than the length of the value attribute of the target object
-								// and in this case the VT shall pad the value attribute with space characters.
-								while (newStringValue.length() < outputString->get_value().length())
-								{
-									newStringValue.push_back(' ');
-								}
-								outputString->set_value(newStringValue);
-								send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
-								LOG_DEBUG("[VT Server]: Client %u change string value command for output string object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+								currentValue = std::static_pointer_cast<OutputString>(stringObject)->get_value();
 							}
 							break;
 
 							case VirtualTerminalObjectType::InputString:
 							{
-								auto inputString = std::static_pointer_cast<InputString>(stringObject);
-
-								// The transferred string is allowed to be smaller than the length of the value attribute of the target object
-								// and in this case the VT shall pad the value attribute with space characters.
-								while (newStringValue.length() < inputString->get_value().length())
-								{
-									newStringValue.push_back(' ');
-								}
-								inputString->set_value(newStringValue);
-								send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
-								LOG_DEBUG("[VT Server]: Client %u change string value command for input string object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+								currentValue = std::static_pointer_cast<InputString>(stringObject)->get_value();
 							}
 							break;
 
 							default:
 							{
-								send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::InvalidObjectID)), message.get_source_control_function());
-								LOG_WARNING("[VT Server]: Client %u change string value command for object %u failed because the object ID was for an object that isn't a string.", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+								isStringObject = false;
 							}
 							break;
+						}
+
+						if (!isStringObject)
+						{
+							send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::InvalidObjectID)), message.get_source_control_function());
+							LOG_WARNING("[VT Server]: Client %u change string value command for object %u failed because the object ID was for an object that isn't a string.", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+						}
+						else if (effectiveLength > currentValue.length())
+						{
+							send_change_string_value_response(objectIdToChange, get_bit(static_cast<std::uint8_t>(ChangeStringValueErrorBit::StringTooLong)), message.get_source_control_function());
+							LOG_WARNING("[VT Server]: Client %u change string value command for object %u failed because %u bytes is longer than the object's %u.", managedWorkingSet->get_control_function()->get_address(), objectIdToChange, numberOfBytesInString, static_cast<std::uint32_t>(currentValue.length()));
+						}
+						else
+						{
+							std::string newStringValue(data.begin() + 5, data.begin() + 5 + numberOfBytesInString);
+
+							if (isWideString && (1 == (newStringValue.length() % 2)))
+							{
+								newStringValue.pop_back();
+							}
+
+							// Each WideString padding space is 0x20 0x00
+							while (newStringValue.length() < currentValue.length())
+							{
+								newStringValue.push_back((isWideString && (1 == (newStringValue.length() % 2))) ? '\0' : ' ');
+							}
+
+							switch (stringObject->get_object_type())
+							{
+								case VirtualTerminalObjectType::StringVariable:
+								{
+									std::static_pointer_cast<StringVariable>(stringObject)->set_value(newStringValue);
+								}
+								break;
+
+								case VirtualTerminalObjectType::OutputString:
+								{
+									std::static_pointer_cast<OutputString>(stringObject)->set_value(newStringValue);
+								}
+								break;
+
+								case VirtualTerminalObjectType::InputString:
+								{
+									std::static_pointer_cast<InputString>(stringObject)->set_value(newStringValue);
+								}
+								break;
+
+								default:
+									break;
+							}
+							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
+							onRepaintEventDispatcher.call(managedWorkingSet);
+							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
 						}
 					}
 					else
@@ -2728,6 +2794,18 @@ namespace isobus
 				std::uint8_t attributeID = data[3];
 				const auto attributeData = get_little_endian_uint32(data, 4);
 				VTObject::AttributeError errorCode = VTObject::AttributeError::AnyOtherError;
+				bool isFontSupported = true;
+
+				if ((nullptr != targetObject) &&
+				    (VirtualTerminalObjectType::FontAttributes == targetObject->get_object_type()) &&
+				    ((static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize) == attributeID) ||
+				     (static_cast<std::uint8_t>(FontAttributes::AttributeName::FontStyle) == attributeID)))
+				{
+					const auto font = std::static_pointer_cast<FontAttributes>(targetObject);
+					const bool isSizeChange = (static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize) == attributeID);
+					isFontSupported = get_is_font_supported(isSizeChange ? static_cast<std::uint8_t>(attributeData) : static_cast<std::uint8_t>(font->get_size()),
+					                                        isSizeChange ? font->get_style() : static_cast<std::uint8_t>(attributeData));
+				}
 
 				if ((NULL_OBJECT_ID != objectID) && (nullptr != targetObject))
 				{
@@ -2735,6 +2813,11 @@ namespace isobus
 					{
 						LOG_WARNING("[VT Server]: Client %u change attribute command: object %u is open for input", managedWorkingSet->get_control_function()->get_address(), objectID);
 						send_change_attribute_response(objectID, get_bit(static_cast<std::uint8_t>(VTObject::AttributeError::ValueInUse)), data.at(3), message.get_source_control_function());
+					}
+					else if (!isFontSupported)
+					{
+						LOG_WARNING("[VT Server]: Client %u change attribute command: font %u can't use size/style %u", managedWorkingSet->get_control_function()->get_address(), objectID, attributeData);
+						send_change_attribute_response(objectID, get_bit(static_cast<std::uint8_t>(VTObject::AttributeError::InvalidValue)), data.at(3), message.get_source_control_function());
 					}
 					else if (targetObject->set_attribute(attributeID, attributeData, managedWorkingSet->get_object_tree(), errorCode)) // 0 Is always the read-only "type" attribute
 					{
@@ -2929,7 +3012,19 @@ namespace isobus
 				if ((nullptr != targetObject) &&
 				    (VirtualTerminalObjectType::FontAttributes == targetObject->get_object_type()))
 				{
-					if (fontSize <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))
+					std::uint8_t errorBitfield = 0;
+
+					// A proportional font this VT can't show is an invalid size
+					if ((!FontAttributes::get_is_valid_size(fontSize, fontStyle)) || (!get_is_font_supported(fontSize, fontStyle)))
+					{
+						errorBitfield |= get_bit(static_cast<std::uint8_t>(ChangeFontAttributesErrorBit::InvalidSize));
+					}
+					if (!FontAttributes::get_is_valid_type(fontType))
+					{
+						errorBitfield |= get_bit(static_cast<std::uint8_t>(ChangeFontAttributesErrorBit::InvalidType));
+					}
+
+					if (0 == errorBitfield)
 					{
 						auto font = std::static_pointer_cast<FontAttributes>(targetObject);
 						font->set_colour(fontColour);
@@ -2942,8 +3037,8 @@ namespace isobus
 					}
 					else
 					{
-						LOG_WARNING("[VT Server]: Client %u change font attributes command: invalid font size %u. ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), fontSize, objectID);
-						send_change_font_attributes_response(objectID, get_bit(static_cast<std::uint8_t>(ChangeFontAttributesErrorBit::InvalidSize)), message.get_source_control_function());
+						LOG_WARNING("[VT Server]: Client %u change font attributes command for object %u failed, error bits 0x%02X", managedWorkingSet->get_control_function()->get_address(), objectID, errorBitfield);
+						send_change_font_attributes_response(objectID, errorBitfield, message.get_source_control_function());
 					}
 				}
 				else
@@ -3133,9 +3228,11 @@ namespace isobus
 					{
 						if (newPriority <= static_cast<std::uint8_t>(AlarmMaskPriority::Low))
 						{
+							std::static_pointer_cast<AlarmMask>(targetObject)->set_mask_priority(static_cast<AlarmMask::Priority>(newPriority));
 							send_change_priority_response(objectID, 0, newPriority, message.get_source_control_function());
 							LOG_DEBUG("[VT Server]: Client %u change priority command: New Priority %u", managedWorkingSet->get_control_function()->get_address(), newPriority);
 							process_macro(targetObject, EventID::OnChangePriority, VirtualTerminalObjectType::AlarmMask, managedWorkingSet);
+							onRepaintEventDispatcher.call(managedWorkingSet);
 						}
 						else
 						{
@@ -3168,7 +3265,13 @@ namespace isobus
 				bool isEnabled = true;
 				bool canOpenForInput = true;
 
-				if (nullptr != targetObject)
+				if (NULL_OBJECT_ID == objectID)
+				{
+					// NULL removes focus, which only the set-focus option can do
+					isInputObject = true;
+					canOpenForInput = false;
+				}
+				else if (nullptr != targetObject)
 				{
 					switch (targetObject->get_object_type())
 					{
@@ -3231,7 +3334,7 @@ namespace isobus
 				{
 					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::ObjectIsDisabled));
 				}
-				else if (!is_shown_on_active_mask(managedWorkingSet, objectID))
+				else if ((NULL_OBJECT_ID != objectID) && (!is_shown_on_active_mask(managedWorkingSet, objectID)))
 				{
 					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::ObjectIsNotOnTheActiveMaskOrIsInAHiddenContainer));
 				}
@@ -3251,8 +3354,16 @@ namespace isobus
 					managedWorkingSet->set_object_focus(objectID);
 					LOG_DEBUG("[VT Server]: Client %u select input object %u, open for input: %u", managedWorkingSet->get_control_function()->get_address(), objectID, openForInput);
 					onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, openForInput);
-					send_select_input_object_response(objectID, 0, openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
-					process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
+
+					if (NULL_OBJECT_ID == objectID)
+					{
+						send_select_input_object_response(objectID, 0, SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
+					}
+					else
+					{
+						send_select_input_object_response(objectID, 0, openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
+						process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
+					}
 				}
 				else
 				{
@@ -3725,7 +3836,7 @@ namespace isobus
 		if ((nullptr != message.get_source_control_function()) &&
 		    (nullptr != parentServer) &&
 		    ((CAN_DATA_LENGTH <= message.get_data_length()) ||
-		     ((message.get_data_length() > 5) && (static_cast<std::uint8_t>(Function::ChangeStringValueCommand) == message.get_uint8_at(0))))) // Technically this message can be 6 bytes
+		     ((message.get_data_length() > 5) && (static_cast<std::uint8_t>(Function::ChangeStringValueCommand) == message.get_uint8_at(0)) && (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == message.get_identifier().get_parameter_group_number())))) // Technically this message can be 6 bytes
 		{
 			if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster) == message.get_identifier().get_parameter_group_number())
 			{
@@ -3788,7 +3899,7 @@ namespace isobus
 			                                                        CAN_DATA_LENGTH,
 			                                                        source,
 			                                                        destination,
-			                                                        get_priority());
+			                                                        CANIdentifier::CANPriority::PriorityDefault6);
 		}
 		return retVal;
 	}
@@ -4688,13 +4799,14 @@ namespace isobus
 		if (extendedMacro)
 		{
 			buffer[2] = get_high_byte(objectID);
+			buffer[3] = errorBitfield;
 		}
 		else
 		{
-			buffer[2] = 0xFF;
+			buffer[2] = errorBitfield;
+			buffer[3] = 0xFF;
 		}
 
-		buffer[3] = errorBitfield;
 		buffer[4] = 0xFF;
 		buffer[5] = 0xFF;
 		buffer[6] = 0xFF;

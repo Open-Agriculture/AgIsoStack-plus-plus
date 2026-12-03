@@ -453,6 +453,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> &get_on_change_active_softkey_mask_event_dispatcher();
 
 		/// @brief Returns the event dispatcher for when an object is focused
+		/// The object ID is NULL_OBJECT_ID when the working set removed the focus.
 		/// When the bool is true the working set asked to open the object for input. If you open it, call
 		/// set_object_open_for_input() on the working set, otherwise the server does not know an input is open.
 		/// @returns The event dispatcher for when an object is focused
@@ -1478,6 +1479,18 @@ namespace isobus
 		/// @param[in] source The control function that sent the command
 		/// @returns The control function to send the response to
 		std::shared_ptr<ControlFunction> get_response_destination(const std::shared_ptr<ControlFunction> &source) const;
+
+		/// @brief Returns the height of the largest font size this server reports in Get Text Font Data,
+		/// which is also the tallest proportional font it accepts
+		/// @returns The largest supported font height in pixels
+		std::uint8_t get_largest_font_height() const;
+
+		/// @brief Checks a font size and style against this VT's own capabilities.
+		/// A proportional font needs this VT to report proportional support, and can be no taller than its largest font.
+		/// @param[in] fontSize The font size attribute, a pixel height when the style is proportional
+		/// @param[in] fontStyle The font style attribute
+		/// @returns true if this VT can show the font, false if it is proportional and this VT can't
+		bool get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const;
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
