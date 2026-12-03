@@ -2134,3 +2134,43 @@ TEST_F(DiagnosticProtocolTroubleCodeTest, ClearingAllCodesWhileSuspendedSendsDM1
 
 	expect_dm1_with_no_faults();
 }
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, DM1IsSentOnAFixedOneSecondSchedule)
+{
+	// With an update every 9 ms, scheduling each DM1 1 s after the previous one was sent made the period 1008 ms,
+	// so the DM1s fell further behind every second
+	constexpr std::uint32_t UPDATE_PERIOD_MS = 9;
+	const auto dm1_was_sent = [this]() {
+		// Checks the queue first, because read_frame() waits for a frame
+		bool found = false;
+		while (!testPlugin.get_queue_empty())
+		{
+			found = read_frame_with_pgn(0xFECA) || found;
+		}
+		return found;
+	};
+
+	EXPECT_TRUE(protocol->set_diagnostic_trouble_code_active(dtc, true));
+	bool firstDM1Sent = false;
+	for (std::uint32_t i = 0; (i < 1000) && (!firstDM1Sent); i++)
+	{
+		advance_ms(1);
+		firstDM1Sent = dm1_was_sent();
+	}
+	ASSERT_TRUE(firstDM1Sent);
+	const std::uint32_t firstDM1Time = SystemTiming::get_timestamp_ms();
+
+	std::uint32_t numberOfDM1s = 0;
+	while (SystemTiming::get_time_elapsed_ms(firstDM1Time) < 5500)
+	{
+		advance_ms(UPDATE_PERIOD_MS);
+		if (dm1_was_sent())
+		{
+			numberOfDM1s++;
+			const std::uint32_t dueTime = firstDM1Time + (numberOfDM1s * 1000);
+			EXPECT_LE(dueTime, SystemTiming::get_timestamp_ms());
+			EXPECT_GT(dueTime + UPDATE_PERIOD_MS, SystemTiming::get_timestamp_ms());
+		}
+	}
+	EXPECT_EQ(5u, numberOfDM1s);
+}
