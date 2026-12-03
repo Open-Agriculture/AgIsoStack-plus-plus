@@ -1056,6 +1056,7 @@ namespace isobus
 		static constexpr std::uint8_t VERSION_LABEL_LENGTH = 7; ///< The length of a standard object pool version label
 		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
+		static constexpr std::uint32_t STATUS_MESSAGE_INTERVAL_MS = 1000; ///< The VT Status message is sent once per this period (ISO 11783-6 Annex G.2)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events

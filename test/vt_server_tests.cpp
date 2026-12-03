@@ -1111,6 +1111,36 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsNoParentWhenT
 	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(2));
 }
 
+TEST_F(VirtualTerminalServerBusTest, StatusMessageIsSentOnAFixedOneSecondGrid)
+{
+	// Runs update() after the given delay and tells whether it sent a VT Status message
+	const auto status_sent_after_ms = [this](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundStatus = false;
+		time_source.simulate_delay_ms(delay_ms);
+		testPlugin.clear_queue();
+		server->run_update();
+		CANHardwareInterface::update();
+		while (testPlugin.read_frame(frame, 10))
+		{
+			foundStatus |= (0xE6 == get_pdu_format(frame)) && (0xFE == frame.data[0]);
+		}
+		return foundStatus;
+	};
+
+	// After a long pause, the grid starts at the first status message
+	const bool sentAtStart = status_sent_after_ms(5000);
+	// update() runs 10 ms late, which must not move the next status message
+	const bool sentLate = status_sent_after_ms(1010);
+	const bool sentBeforeTheGrid = status_sent_after_ms(980);
+	const bool sentOnTheGrid = status_sent_after_ms(15);
+
+	EXPECT_TRUE(sentAtStart);
+	EXPECT_TRUE(sentLate);
+	EXPECT_FALSE(sentBeforeTheGrid);
+	EXPECT_TRUE(sentOnTheGrid);
+}
+
 TEST_F(VirtualTerminalServerBusTest, FirstSelectableWorkingSetIsSelectedAutomatically)
 {
 	auto selectableClient = test_helpers::force_claim_partnered_control_function(0x82, 0);

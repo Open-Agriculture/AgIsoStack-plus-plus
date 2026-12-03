@@ -4178,10 +4178,20 @@ namespace isobus
 			activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
 		}
 
-		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, 1000)) &&
+		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
-			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+			// Keep a fixed grid, so the period does not grow by the latency of each update() call.
+			// After a pause of more than one period, the grid starts again from now.
+			const std::uint32_t elapsed_ms = isobus::SystemTiming::get_time_elapsed_ms(statusMessageTimestamp_ms);
+			if (elapsed_ms < (2 * STATUS_MESSAGE_INTERVAL_MS))
+			{
+				statusMessageTimestamp_ms += STATUS_MESSAGE_INTERVAL_MS;
+			}
+			else
+			{
+				statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+			}
 		}
 
 		struct ParsedWorkingSet
