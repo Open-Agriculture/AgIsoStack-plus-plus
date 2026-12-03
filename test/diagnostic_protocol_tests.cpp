@@ -1102,7 +1102,11 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 
 		time_source.update_for_ms(5);
 
-		EXPECT_TRUE(testPlugin.read_frame(testFrame));
+		// The periodic DM1 keeps its own 1 s schedule, so one can come before the DM2 response
+		do
+		{
+			ASSERT_TRUE(testPlugin.read_frame(testFrame));
+		} while (0x18FECAAA == testFrame.identifier);
 
 		// Now zero DTCs
 		EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
