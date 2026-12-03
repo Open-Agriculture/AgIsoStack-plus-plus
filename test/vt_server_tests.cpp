@@ -667,7 +667,7 @@ protected:
 	}
 
 	/// @brief Connects the uploader and sends it the pool, returns true when the End of Object Pool response reports no error
-	bool upload_pool(const std::vector<std::uint8_t> &pool, std::shared_ptr<ControlFunction> uploader = nullptr)
+	bool upload_pool(const std::vector<std::uint8_t> &pool, std::shared_ptr<ControlFunction> uploader = nullptr, std::uint8_t workingSetVersion = 3)
 	{
 		CANMessageFrame response = {};
 
@@ -675,7 +675,7 @@ protected:
 		{
 			uploader = client;
 		}
-		receive_from_client(internalECU, uploader, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		receive_from_client(internalECU, uploader, { 0xFF, 0x01, workingSetVersion, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 		receive_tp_from_client(internalECU, uploader, pool);
 		receive_from_client(internalECU, uploader, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 		testPlugin.clear_queue();
@@ -2635,6 +2635,105 @@ public:
 		return add_or_replace_object(object);
 	}
 };
+
+/// @brief A VT server on a virtual bus whose client is the master of a working set with one member
+class VirtualTerminalServerWorkingSetMemberTest : public VirtualTerminalServerBusTest
+{
+protected:
+	/// @brief Loads the master's pool with this working set version, then the master announces the member
+	bool connect_master_and_member(std::uint8_t workingSetVersion)
+	{
+		member = test_helpers::force_claim_partnered_control_function(0x85, 0);
+		const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL, client, workingSetVersion);
+		receive_working_set_master_with_members_from_client(client, 0x02);
+		receive_working_set_member_from_client(client, member);
+		testPlugin.clear_queue();
+		return poolLoaded;
+	}
+
+	/// @brief Runs update() a few times and looks for a NACK of an ECU to VT message, returns the address it was sent to
+	bool read_nack(std::uint8_t &destination)
+	{
+		CANMessageFrame frame = {};
+		bool foundNack = false;
+
+		for (std::uint_fast8_t attempt = 0; (attempt < 10) && (!foundNack); attempt++)
+		{
+			server->run_update();
+			time_source.update_for_ms(5);
+			while ((!foundNack) && testPlugin.read_frame(frame, 10))
+			{
+				foundNack = (0xE8 == get_pdu_format(frame)) && (0x01 == frame.data[0]) && (0x00 == frame.data[5]) && (0xE7 == frame.data[6]);
+			}
+		}
+		destination = static_cast<std::uint8_t>(frame.identifier >> 8);
+		return foundNack;
+	}
+
+	std::shared_ptr<ControlFunction> member; ///< The working set member, at address 0x85
+};
+
+// ISO 11783-6 4.6.2: a member can change attributes in the object pool of its master
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MemberCommandActsOnThePoolOfItsMasterAndIsAnsweredToTheMaster)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xA7, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xA7, response));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x00, response.data[4]);
+	EXPECT_EQ(0x05, server->managedWorkingSetList.front()->get_working_set_object()->get_background_color());
+}
+
+// ISO 11783-6 Table 1, configuration 4
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MemberCommandIsAnsweredToTheMemberWhenBothAreVersion4OrLater)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xA7, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xA7, response));
+	EXPECT_EQ(member->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x00, response.data[4]);
+}
+
+// ISO 11783-6 4.6.2 and C.1, AEF UT CAN test 12690: only the master transfers the object pool
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, ObjectPoolTransferFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	std::vector<std::uint8_t> transfer(0x161, 0xFF);
+	transfer[0] = 0x11;
+	receive_tp_from_client(internalECU, member, transfer);
+
+	std::uint8_t destination = 0;
+	ASSERT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+}
+
+// ISO 11783-6 4.6.2, C.1 and E.1.1: the object pool and version commands are for the master only
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MasterOnlyCommandsFromAMemberAreNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	std::uint8_t destination = 0;
+	receive_from_client(internalECU, member, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, member, { 0xD0, 'M', 'E', 'M', 'B', 'E', 'R', 0x20 });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, member, { 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_TRUE(server->storedVersion.empty());
+}
 
 TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 {

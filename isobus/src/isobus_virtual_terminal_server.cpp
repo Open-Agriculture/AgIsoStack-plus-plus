@@ -632,28 +632,91 @@ namespace isobus
 		}
 	}
 
-	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_response_destination(const std::shared_ptr<ControlFunction> &source) const
+	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const
 	{
-		std::shared_ptr<ControlFunction> retVal = source;
+		std::shared_ptr<ControlFunction> retVal = nullptr;
 
 		for (const auto &members : workingSetMembers)
 		{
-			if ((members.first != source) &&
+			if ((members.first != member) &&
 			    (nullptr != members.first) &&
 			    members.first->get_address_valid() &&
-			    (members.second.end() != std::find(members.second.begin(), members.second.end(), source->get_NAME())))
+			    (members.second.end() != std::find(members.second.begin(), members.second.end(), member->get_NAME())))
 			{
-				// The working set version is only known once its master sends maintenance messages, 0xFF is version 2 or prior
-				const auto workingSet = get_managed_working_set(members.first);
-				const bool isWorkingSetVersion4OrLater = (nullptr != workingSet) &&
-				  (4 <= workingSet->get_working_set_version()) &&
-				  (0xFF != workingSet->get_working_set_version());
-
-				if (!isWorkingSetVersion4OrLater || (get_vt_version_byte(get_version()) < 4))
-				{
-					retVal = members.first;
-				}
+				retVal = members.first;
 				break;
+			}
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::is_working_set_master_only_command(std::uint8_t function)
+	{
+		bool retVal = false;
+
+		switch (static_cast<Function>(function))
+		{
+			// Annex C, object pool transfer
+			case Function::ObjectPoolTransferMessage:
+			case Function::EndOfObjectPoolMessage:
+			// Annex E, non-volatile memory operations
+			case Function::GetVersionsMessage:
+			case Function::StoreVersionCommand:
+			case Function::LoadVersionCommand:
+			case Function::DeleteVersionCommand:
+			case Function::ExtendedGetVersionsMessage:
+			case Function::ExtendedStoreVersionCommand:
+			case Function::ExtendedLoadVersionCommand:
+			case Function::ExtendedDeleteVersionCommand:
+			// Each working set master sends its own maintenance message (ISO 11783-6 4.6.9)
+			case Function::WorkingSetMaintenanceMessage:
+			{
+				retVal = true;
+			}
+			break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	void VirtualTerminalServer::process_working_set_member_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &masterWorkingSet)
+	{
+		if (is_working_set_master_only_command(message.get_uint8_at(0)))
+		{
+			LOG_WARNING("[VT Server]: Working set member %u sent command %u, which only its working set master may send.", message.get_identifier().get_source_address(), message.get_uint8_at(0));
+			send_acknowledgement(AcknowledgementType::Negative, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), serverInternalControlFunction, message.get_source_control_function());
+		}
+		else
+		{
+			// The command handlers answer the sender of the message, so it carries the control function the response goes to
+			const CANMessage asResponseDestination(message.get_type(),
+			                                       message.get_identifier(),
+			                                       message.get_data(),
+			                                       get_response_destination(message.get_source_control_function()),
+			                                       message.get_destination_control_function(),
+			                                       message.get_can_port_index());
+			process_connection_dependent_messages(asResponseDestination, masterWorkingSet);
+		}
+	}
+
+	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_response_destination(const std::shared_ptr<ControlFunction> &source) const
+	{
+		std::shared_ptr<ControlFunction> retVal = source;
+		const auto master = get_working_set_master_of_member(source);
+
+		if (nullptr != master)
+		{
+			// The working set version is only known once its master sends maintenance messages, 0xFF is version 2 or prior
+			const auto workingSet = get_managed_working_set(master);
+			const bool isWorkingSetVersion4OrLater = (nullptr != workingSet) &&
+			  (4 <= workingSet->get_working_set_version()) &&
+			  (0xFF != workingSet->get_working_set_version());
+
+			if (!isWorkingSetVersion4OrLater || (get_vt_version_byte(get_version()) < 4))
+			{
+				retVal = master;
 			}
 		}
 		return retVal;
@@ -2965,8 +3028,23 @@ namespace isobus
 
 				bool responseSent = parentServer->process_stateless_messages(message);
 				bool isManaged = parentServer->check_if_source_is_managed(message);
-				// Broadcasts are not answered, an input unit sends its maintenance before it connects (ISO 11783-6 J.7.10)
+				std::shared_ptr<VirtualTerminalServerManagedWorkingSet> masterWorkingSet = nullptr;
+
 				if (!isManaged && !responseSent && !message.is_broadcast())
+				{
+					const auto master = parentServer->get_working_set_master_of_member(message.get_source_control_function());
+					if (nullptr != master)
+					{
+						masterWorkingSet = parentServer->get_managed_working_set(master);
+					}
+				}
+
+				if (nullptr != masterWorkingSet)
+				{
+					parentServer->process_working_set_member_command(message, masterWorkingSet);
+				}
+				// Broadcasts are not answered, an input unit sends its maintenance before it connects (ISO 11783-6 J.7.10)
+				else if (!isManaged && !responseSent && !message.is_broadcast())
 				{
 					// Whomever this is has probably timed out. Send them a NACK
 					LOG_WARNING("[VT Server]: Received a non-status message from a client at address %u, but they are not connected to this VT.", message.get_identifier().get_source_address());
