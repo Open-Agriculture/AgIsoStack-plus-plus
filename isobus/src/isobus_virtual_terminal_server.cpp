@@ -517,11 +517,11 @@ namespace isobus
 	void VirtualTerminalServer::process_working_set_maintenance_message(const CANMessage &message)
 	{
 		const auto &data = message.get_data();
-		const bool initiating = (0 != (data[1] & 0x01));
 		const std::uint8_t clientVersion = data[2];
-		// VT version 2 and prior clients have no Initiating bit, they send 0xFF there,
-		// so every maintenance message they send looks like an initiating one.
+		// VT version 2 and prior clients have no Initiating bit, byte 2 is reserved for them (ISO 11783-6 G.3).
+		// 0xFF in byte 2 means "not available", so it is never a set Initiating bit.
 		const bool isVersion2OrPriorClient = ((clientVersion < 3) || (0xFF == clientVersion));
+		const bool initiating = (0xFF != data[1]) && (0 != (data[1] & 0x01));
 		auto workingSet = get_managed_working_set(message.get_source_control_function());
 
 		if (nullptr != workingSet)
@@ -540,7 +540,8 @@ namespace isobus
 			}
 		}
 
-		if ((nullptr == workingSet) && initiating)
+		// A version 2 or prior client cannot set the Initiating bit, so any of its maintenance messages may start it
+		if ((nullptr == workingSet) && (initiating || isVersion2OrPriorClient))
 		{
 			auto announcement = std::find(announcedWorkingSetMasters.begin(), announcedWorkingSetMasters.end(), message.get_source_control_function());
 

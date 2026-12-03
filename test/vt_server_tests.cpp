@@ -2532,6 +2532,39 @@ TEST_F(VirtualTerminalServerBusTest, Version2ClientIsOnlyManagedAfterAWorkingSet
 	EXPECT_TRUE(managedAfterRestart);
 }
 
+TEST_F(VirtualTerminalServerBusTest, NotAvailableInitiatingByteDoesNotStartAVersion3Client)
+{
+	// 0xFF in byte 2 is "not available", not a set Initiating bit
+	const bool nacked = is_nacked(internalECU, client, testPlugin, { 0xFF, 0xFF, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const bool managed = is_managed(internalECU, client, testPlugin);
+
+	EXPECT_TRUE(nacked);
+	EXPECT_FALSE(managed);
+}
+
+TEST_F(VirtualTerminalServerBusTest, NotAvailableInitiatingByteDoesNotRestartAVersion3Client)
+{
+	const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0xFF, 0xFF, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->run_update();
+	// Store Version is NACKed when there is no object pool, so no NACK shows the pool was kept
+	const bool storeVersionNacked = is_nacked(internalECU, client, testPlugin, { 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+
+	ASSERT_TRUE(poolLoaded);
+	EXPECT_EQ(0U, server->shutdownReasons.size());
+	EXPECT_FALSE(storeVersionNacked);
+}
+
+TEST_F(VirtualTerminalServerBusTest, Version2ClientIsManagedWithoutBit0InTheReservedByte)
+{
+	// Byte 2 is reserved for version 2 and prior clients, so its value does not matter
+	receive_working_set_master_from_client(client);
+	receive_from_client(internalECU, client, { 0xFF, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const bool managed = is_managed(internalECU, client, testPlugin);
+
+	EXPECT_TRUE(managed);
+}
+
 // ISO 11783-06-003 Test #4a, configuration 1
 TEST_F(VirtualTerminalServerMessagingTest, ResponseToAWorkingSetMemberGoesToTheMasterWhenBothAreVersion3)
 {
