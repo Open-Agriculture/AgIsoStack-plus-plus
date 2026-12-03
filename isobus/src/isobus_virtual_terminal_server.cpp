@@ -2482,6 +2482,32 @@ namespace isobus
 			}
 			break;
 
+			case Function::GetAttributeValueMessage:
+			{
+				// Defined from VT version 4 on, an older VT does not answer it
+				if (get_vt_version_byte(get_version()) >= 4)
+				{
+					auto objectID = get_little_endian_uint16(data, 1);
+					const std::uint8_t attributeID = data[3];
+					auto targetObject = managedWorkingSet->get_object_by_id(objectID);
+					std::uint32_t value = 0;
+
+					if (nullptr == targetObject)
+					{
+						send_get_attribute_value_response(objectID, attributeID, 0, get_bit(static_cast<std::uint8_t>(GetAttributeValueErrorBit::InvalidObjectID)), message.get_source_control_function());
+					}
+					else if (targetObject->get_attribute(attributeID, value))
+					{
+						send_get_attribute_value_response(objectID, attributeID, value, 0, message.get_source_control_function());
+					}
+					else
+					{
+						send_get_attribute_value_response(objectID, attributeID, 0, get_bit(static_cast<std::uint8_t>(GetAttributeValueErrorBit::InvalidAttributeID)), message.get_source_control_function());
+					}
+				}
+			}
+			break;
+
 			case Function::ESCCommand:
 			{
 				auto objectID = abort_input(managedWorkingSet);
@@ -2819,7 +2845,6 @@ namespace isobus
 			// TODO: implement these, until then they are answered as unsupported
 			case Function::LockUnlockMaskCommand:
 			case Function::ChangeObjectLabelCommand:
-			case Function::GetAttributeValueMessage:
 			case Function::SelectColourMapCommand:
 			case Function::GraphicsContextCommand:
 			case Function::AuxiliaryCapabilitiesRequest:
@@ -3995,6 +4020,44 @@ namespace isobus
 		                                                 serverInternalControlFunction,
 		                                                 destination,
 		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::GetAttributeValueMessage),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				attributeID,
+				static_cast<std::uint8_t>(value & 0xFF),
+				static_cast<std::uint8_t>((value >> 8) & 0xFF),
+				static_cast<std::uint8_t>((value >> 16) & 0xFF),
+				static_cast<std::uint8_t>((value >> 24) & 0xFF)
+			};
+
+			if (0 != errorBitfield)
+			{
+				// The error response moves the object ID behind the attribute ID (ISO 11783-6 F.59)
+				buffer[1] = 0xFF;
+				buffer[2] = 0xFF;
+				buffer[4] = get_low_byte(objectID);
+				buffer[5] = get_high_byte(objectID);
+				buffer[6] = errorBitfield;
+				buffer[7] = 0xFF;
+			}
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
 	}
 
 	bool VirtualTerminalServer::send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
