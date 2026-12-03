@@ -1111,6 +1111,18 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsNoParentWhenT
 	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(2));
 }
 
+TEST_F(VirtualTerminalServerBusTest, StatusMessageReportsNoActiveWorkingSetMasterAsNotAvailable)
+{
+	CANMessageFrame statusFrame = {};
+
+	const bool foundStatus = read_status_message(*server, testPlugin, statusFrame);
+
+	ASSERT_TRUE(foundStatus);
+	EXPECT_EQ(0xFF, statusFrame.data[1]);
+	EXPECT_EQ(NULL_OBJECT_ID, statusFrame.data[2] | (statusFrame.data[3] << 8));
+	EXPECT_EQ(NULL_OBJECT_ID, statusFrame.data[4] | (statusFrame.data[5] << 8));
+}
+
 TEST_F(VirtualTerminalServerBusTest, FirstSelectableWorkingSetIsSelectedAutomatically)
 {
 	auto selectableClient = test_helpers::force_claim_partnered_control_function(0x82, 0);
@@ -1129,7 +1141,7 @@ TEST_F(VirtualTerminalServerBusTest, FirstSelectableWorkingSetIsSelectedAutomati
 
 	ASSERT_TRUE(notSelectablePoolAnswered);
 	ASSERT_TRUE(foundStatusAfterNotSelectable);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterNotSelectable.data[1]);
+	EXPECT_EQ(0xFF, statusAfterNotSelectable.data[1]);
 	ASSERT_TRUE(selectablePoolAnswered);
 	ASSERT_TRUE(foundStatusAfterSelectable);
 	EXPECT_EQ(0x82, statusAfterSelectable.data[1]);
@@ -1172,7 +1184,7 @@ TEST_F(VirtualTerminalServerBusTest, ApplicationCanLeaveAnAcceptedWorkingSetInac
 	ASSERT_EQ(1U, server->activeWorkingSetsWhenParsed.size());
 	EXPECT_EQ(nullptr, server->activeWorkingSetsWhenParsed.front());
 	ASSERT_TRUE(foundStatus);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusFrame.data[1]);
+	EXPECT_EQ(0xFF, statusFrame.data[1]);
 }
 
 TEST_F(VirtualTerminalServerBusTest, ExtendingTheActiveObjectPoolDoesNotSelectTheWorkingSetAgain)
@@ -1217,7 +1229,7 @@ TEST_F(VirtualTerminalServerBusTest, DeleteObjectPoolDeletesThePoolAndKeepsTheWo
 	EXPECT_EQ(0x00, deleteResponse.data[1]);
 	EXPECT_EQ(1U, server->objectPoolDeletionRequests);
 	ASSERT_TRUE(foundStatusAfterDelete);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterDelete.data[1]);
+	EXPECT_EQ(0xFF, statusAfterDelete.data[1]);
 	EXPECT_TRUE(activeCleared);
 	EXPECT_TRUE(stillManaged);
 	EXPECT_TRUE(poolDeleted);
@@ -2413,7 +2425,7 @@ TEST_F(VirtualTerminalServerBusTest, ActiveWorkingSetIsClearedWhenItTimesOut)
 	EXPECT_EQ(0x81, statusWhileConnected.data[1]);
 	EXPECT_EQ(1U, server->shutdownReasons.size());
 	ASSERT_TRUE(foundStatusAfterTimeout);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterTimeout.data[1]);
+	EXPECT_EQ(0xFF, statusAfterTimeout.data[1]);
 	EXPECT_EQ(NULL_OBJECT_ID, statusAfterTimeout.data[2] | (statusAfterTimeout.data[3] << 8));
 	EXPECT_EQ(NULL_OBJECT_ID, statusAfterTimeout.data[4] | (statusAfterTimeout.data[5] << 8));
 }
@@ -2437,7 +2449,7 @@ TEST_F(VirtualTerminalServerBusTest, RepeatedInitiatingMessageRestartsTheWorking
 	ASSERT_EQ(1U, server->shutdownReasons.size());
 	EXPECT_EQ(VirtualTerminalServer::UnexpectedShutdownReason::RepeatedInitiatingMessage, server->shutdownReasons.front());
 	ASSERT_TRUE(foundStatusAfterRestart);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterRestart.data[1]);
+	EXPECT_EQ(0xFF, statusAfterRestart.data[1]);
 	EXPECT_TRUE(managedAfterRestart);
 	EXPECT_TRUE(storeVersionNacked);
 }
