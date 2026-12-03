@@ -4035,7 +4035,8 @@ namespace isobus
 		}
 
 		buffer[0] = static_cast<std::uint8_t>(Function::VTStatusMessage);
-		buffer[1] = activeWorkingSetMasterAddress;
+		// With no active working set, byte 2 is 0xFF ("not available"), which ISO 11783-6 G.2 allows
+		buffer[1] = (NULL_CAN_ADDRESS == activeWorkingSetMasterAddress) ? 0xFF : activeWorkingSetMasterAddress;
 		buffer[2] = get_low_byte(activeWorkingSetDataMaskObjectID);
 		buffer[3] = get_high_byte(activeWorkingSetDataMaskObjectID);
 		buffer[4] = get_low_byte(activeWorkingSetSoftkeyMaskObjectID);
