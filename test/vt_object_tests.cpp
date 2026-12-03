@@ -348,6 +348,11 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AlarmMaskTests)
 	EXPECT_FALSE(alarmMask2->set_attribute(static_cast<std::uint8_t>(AlarmMask::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
 
+	EXPECT_FALSE(alarmMask2->set_attribute(static_cast<std::uint8_t>(AlarmMask::AttributeName::Priority), 3, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(alarmMask2->set_attribute(static_cast<std::uint8_t>(AlarmMask::AttributeName::AcousticSignal), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+
 	// Attempt to change the soft key mask to the other one, which is ID 100
 	EXPECT_TRUE(alarmMask2->change_soft_key_mask(100, objects));
 	EXPECT_FALSE(alarmMask2->set_attribute(static_cast<std::uint8_t>(AlarmMask::AttributeName::SoftKeyMask), 300, objects, error));
@@ -497,6 +502,20 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, SoftKeyTests)
 	// Setting the number of attributes should always fail
 	EXPECT_FALSE(softKey->set_attribute(static_cast<std::uint8_t>(Key::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
+
+	// Key code 0 is reserved
+	EXPECT_FALSE(softKey->set_attribute(static_cast<std::uint8_t>(Key::AttributeName::KeyCode), 0, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(softKey->set_attribute(static_cast<std::uint8_t>(Key::AttributeName::KeyCode), 16, objects, error));
+	EXPECT_EQ(16, softKey->get_key_code());
+
+	// Only the attribute's own byte is read
+	EXPECT_TRUE(softKey->set_attribute(static_cast<std::uint8_t>(Key::AttributeName::KeyCode), 0x00000101, objects, error));
+	EXPECT_EQ(1, softKey->get_key_code());
+	EXPECT_FALSE(softKey->set_attribute(static_cast<std::uint8_t>(Key::AttributeName::KeyCode), 0x00000100, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(1, softKey->get_key_code());
+	EXPECT_TRUE(softKey->set_attribute(static_cast<std::uint8_t>(Key::AttributeName::KeyCode), 16, objects, error));
 
 	softKey->set_id(100);
 	objects[softKey->get_id()] = softKey;
@@ -766,8 +785,12 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputBooleanTests)
 	EXPECT_TRUE(inputBoolean->get_value());
 	inputBoolean->set_value(false);
 	EXPECT_FALSE(inputBoolean->get_value());
-	EXPECT_TRUE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::Value), 1, objects, error));
-	EXPECT_TRUE(inputBoolean->get_value());
+
+	// Value and Enabled are read-only attributes
+	EXPECT_FALSE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::Value), 1, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_FALSE(inputBoolean->get_value());
+	inputBoolean->set_value(true);
 
 	// Lets do some tests using a font attributes object as the foreground colour
 	// First, let's make a font attributes object
@@ -789,8 +812,18 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputBooleanTests)
 
 	inputBoolean->set_enabled(true);
 	EXPECT_TRUE(inputBoolean->get_enabled());
-	EXPECT_TRUE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::Enabled), 0, objects, error));
-	EXPECT_FALSE(inputBoolean->get_enabled());
+	EXPECT_FALSE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::Enabled), 0, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_TRUE(inputBoolean->get_enabled());
+	inputBoolean->set_enabled(false);
+
+	EXPECT_FALSE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::ForegroundColour), NULL_OBJECT_ID, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::ForegroundColour), 999, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::VariableReference), 999, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(fontAttribute2->get_id(), inputBoolean->get_foreground_colour_object_id());
 
 	EXPECT_TRUE(inputBoolean->set_attribute(static_cast<std::uint8_t>(InputBoolean::AttributeName::VariableReference), 0xFFFF, objects, error));
 
@@ -872,8 +905,10 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputStringTests)
 	EXPECT_TRUE(inputString->get_enabled());
 	inputString->set_enabled(false);
 	EXPECT_FALSE(inputString->get_enabled());
-	EXPECT_TRUE(inputString->set_attribute(static_cast<std::uint8_t>(InputString::AttributeName::Enabled), 1, objects, error));
-	EXPECT_TRUE(inputString->get_enabled());
+	EXPECT_FALSE(inputString->set_attribute(static_cast<std::uint8_t>(InputString::AttributeName::Enabled), 1, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_FALSE(inputString->get_enabled());
+	inputString->set_enabled(true);
 
 	// Test one of the option bits
 	inputString->set_option(InputString::Options::AutoWrap, true);
@@ -906,6 +941,10 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputStringTests)
 
 	EXPECT_TRUE(inputString->set_attribute(static_cast<std::uint8_t>(InputString::AttributeName::FontAttributes), fontAttribute2->get_id(), objects, error));
 	EXPECT_TRUE(inputString->set_attribute(static_cast<std::uint8_t>(InputString::AttributeName::InputAttributes), inputAttribute->get_id(), objects, error));
+
+	EXPECT_FALSE(inputString->set_attribute(static_cast<std::uint8_t>(InputString::AttributeName::FontAttributes), NULL_OBJECT_ID, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(fontAttribute2->get_id(), inputString->get_font_attributes());
 
 	inputString->set_justification_bitfield(static_cast<std::uint8_t>(InputString::HorizontalJustification::PositionMiddle) | (static_cast<std::uint8_t>(InputString::VerticalJustification::PositionBottom) << 2));
 	EXPECT_EQ(inputString->get_horizontal_justification(), InputString::HorizontalJustification::PositionMiddle);
@@ -1170,9 +1209,10 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputListTests)
 	EXPECT_TRUE(inputList->set_attribute(static_cast<std::uint8_t>(InputList::AttributeName::Height), 50, objects, error));
 	EXPECT_EQ(inputList->get_height(), 50);
 
-	// Test input list value attribute
-	EXPECT_TRUE(inputList->set_attribute(static_cast<std::uint8_t>(InputList::AttributeName::Value), 4, objects, error));
-	EXPECT_EQ(inputList->get_value(), 4);
+	// Value and Options are read-only attributes
+	EXPECT_FALSE(inputList->set_attribute(static_cast<std::uint8_t>(InputList::AttributeName::Value), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(inputList->get_value(), 0);
 
 	// Test input list variable reference attribute
 	EXPECT_TRUE(inputList->set_attribute(static_cast<std::uint8_t>(InputList::AttributeName::VariableReference), 0xFFFF, objects, error));
@@ -1184,7 +1224,10 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputListTests)
 	inputList->set_option(InputList::Options::RealTimeEditing, false);
 	EXPECT_FALSE(inputList->get_option(InputList::Options::RealTimeEditing));
 
-	EXPECT_TRUE(inputList->set_attribute(static_cast<std::uint8_t>(InputList::AttributeName::Options), 1, objects, error));
+	EXPECT_FALSE(inputList->set_attribute(static_cast<std::uint8_t>(InputList::AttributeName::Options), 1, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_FALSE(inputList->get_option(InputList::Options::Enabled));
+	inputList->set_options(1);
 	EXPECT_TRUE(inputList->get_option(InputList::Options::Enabled));
 
 	// Test value
@@ -1599,8 +1642,10 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputListTests)
 	EXPECT_EQ(1234, outputList->get_variable_reference());
 	outputList->set_variable_reference(0xFFFF);
 
-	// Test value attribute
-	EXPECT_TRUE(outputList->set_attribute(static_cast<std::uint8_t>(OutputList::AttributeName::Value), 4, objects, error));
+	// Value is a read-only attribute
+	EXPECT_FALSE(outputList->set_attribute(static_cast<std::uint8_t>(OutputList::AttributeName::Value), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	outputList->set_value(4);
 	EXPECT_EQ(outputList->get_value(), 4);
 
 	std::uint32_t testValue = 0;
@@ -1637,6 +1682,11 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputLineTests)
 	// Setting the number of attributes should always fail
 	EXPECT_FALSE(outputLine->set_attribute(static_cast<std::uint8_t>(OutputLine::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
+
+	EXPECT_FALSE(outputLine->set_attribute(static_cast<std::uint8_t>(OutputLine::AttributeName::LineDirection), 2, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(outputLine->set_attribute(static_cast<std::uint8_t>(OutputLine::AttributeName::LineAttributes), NULL_OBJECT_ID, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
 
 	// Test output line width attribute
 	EXPECT_TRUE(outputLine->set_attribute(static_cast<std::uint8_t>(OutputLine::AttributeName::Width), 50, objects, error));
@@ -1816,6 +1866,15 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputEllipseTests)
 	EXPECT_FALSE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
 
+	EXPECT_FALSE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::EllipseType), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::StartAngle), 181, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::EndAngle), 181, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::StartAngle), 180, objects, error));
+	EXPECT_TRUE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::EndAngle), 180, objects, error));
+
 	// Test output ellipse width attribute
 	EXPECT_TRUE(outputEllipse->set_attribute(static_cast<std::uint8_t>(OutputEllipse::AttributeName::Width), 50, objects, error));
 	EXPECT_EQ(outputEllipse->get_width(), 50);
@@ -1928,6 +1987,9 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputPolygonTests)
 	EXPECT_FALSE(outputPolygon->set_attribute(static_cast<std::uint8_t>(OutputPolygon::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
 
+	EXPECT_FALSE(outputPolygon->set_attribute(static_cast<std::uint8_t>(OutputPolygon::AttributeName::PolygonType), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+
 	// Test output polygon width attribute
 	EXPECT_TRUE(outputPolygon->set_attribute(static_cast<std::uint8_t>(OutputPolygon::AttributeName::Width), 50, objects, error));
 	EXPECT_EQ(outputPolygon->get_width(), 50);
@@ -2039,6 +2101,13 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputMeterTests)
 	// Setting the number of attributes should always fail
 	EXPECT_FALSE(outputMeter->set_attribute(static_cast<std::uint8_t>(OutputMeter::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
+
+	EXPECT_FALSE(outputMeter->set_attribute(static_cast<std::uint8_t>(OutputMeter::AttributeName::StartAngle), 181, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(outputMeter->set_attribute(static_cast<std::uint8_t>(OutputMeter::AttributeName::EndAngle), 181, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(outputMeter->set_attribute(static_cast<std::uint8_t>(OutputMeter::AttributeName::StartAngle), 180, objects, error));
+	EXPECT_TRUE(outputMeter->set_attribute(static_cast<std::uint8_t>(OutputMeter::AttributeName::EndAngle), 180, objects, error));
 
 	// Test output meter width attribute
 	EXPECT_TRUE(outputMeter->set_attribute(static_cast<std::uint8_t>(OutputMeter::AttributeName::Width), 50, objects, error));
@@ -2193,18 +2262,32 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputLinearBarGraphTests)
 
 	outputLinearBarGraph.set_target_value_reference(130);
 	EXPECT_EQ(outputLinearBarGraph.get_target_value_reference(), 130);
+	EXPECT_FALSE(outputLinearBarGraph.set_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::TargetValueVariableReference), 9, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(outputLinearBarGraph.get_target_value_reference(), 130);
+	auto targetVariable = std::make_shared<NumberVariable>();
+	targetVariable->set_id(9);
+	objects[targetVariable->get_id()] = targetVariable;
+	auto notAVariable = std::make_shared<Container>();
+	notAVariable->set_id(10);
+	objects[notAVariable->get_id()] = notAVariable;
+	EXPECT_FALSE(outputLinearBarGraph.set_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::TargetValueVariableReference), notAVariable->get_id(), objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
 	EXPECT_TRUE(outputLinearBarGraph.set_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::TargetValueVariableReference), 9, objects, error));
 	EXPECT_EQ(outputLinearBarGraph.get_target_value_reference(), 9);
+	EXPECT_TRUE(outputLinearBarGraph.set_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::TargetValueVariableReference), NULL_OBJECT_ID, objects, error));
+	EXPECT_EQ(outputLinearBarGraph.get_target_value_reference(), NULL_OBJECT_ID);
 
 	outputLinearBarGraph.set_value(140);
 	EXPECT_EQ(outputLinearBarGraph.get_value(), 140);
-	EXPECT_TRUE(outputLinearBarGraph.set_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::Value), 10, objects, error));
-	EXPECT_EQ(outputLinearBarGraph.get_value(), 10);
+	EXPECT_FALSE(outputLinearBarGraph.set_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::Value), 10, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(outputLinearBarGraph.get_value(), 140);
 
 	std::uint32_t testValue = 0;
 
 	EXPECT_TRUE(outputLinearBarGraph.get_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::Value), testValue));
-	EXPECT_EQ(testValue, 10);
+	EXPECT_EQ(testValue, 140);
 
 	EXPECT_TRUE(outputLinearBarGraph.get_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::Width), testValue));
 	EXPECT_EQ(testValue, 50);
@@ -2252,6 +2335,7 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputLinearBarGraphTests)
 	EXPECT_TRUE(outputLinearBarGraph.get_attribute(static_cast<std::uint8_t>(OutputLinearBarGraph::AttributeName::Type), testValue));
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::OutputLinearBarGraph));
 
+	outputLinearBarGraph.set_target_value_reference(notAVariable->get_id());
 	EXPECT_FALSE(outputLinearBarGraph.get_is_valid(objects));
 }
 
@@ -2315,8 +2399,24 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputArchedBarGraphTests)
 
 	outputArchedBarGraph.set_target_value_reference(130);
 	EXPECT_EQ(outputArchedBarGraph.get_target_value_reference(), 130);
+	auto targetVariable = std::make_shared<NumberVariable>();
+	targetVariable->set_id(7);
+	objects[targetVariable->get_id()] = targetVariable;
+	auto notAVariable = std::make_shared<Container>();
+	notAVariable->set_id(8);
+	objects[notAVariable->get_id()] = notAVariable;
+	EXPECT_FALSE(outputArchedBarGraph.set_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::TargetValueVariableReference), notAVariable->get_id(), objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
 	EXPECT_TRUE(outputArchedBarGraph.set_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::TargetValueVariableReference), 7, objects, error));
 	EXPECT_EQ(outputArchedBarGraph.get_target_value_reference(), 7);
+
+	EXPECT_FALSE(outputArchedBarGraph.set_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::StartAngle), 181, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(outputArchedBarGraph.set_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::EndAngle), 181, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(outputArchedBarGraph.set_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::EndAngle), 180, objects, error));
+	EXPECT_EQ(outputArchedBarGraph.get_end_angle(), 180);
+	outputArchedBarGraph.set_end_angle(10);
 
 	std::uint32_t testValue = 0;
 	EXPECT_TRUE(outputArchedBarGraph.get_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::TargetValueVariableReference), testValue));
@@ -2374,6 +2474,7 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputArchedBarGraphTests)
 	EXPECT_TRUE(outputArchedBarGraph.get_attribute(static_cast<std::uint8_t>(OutputArchedBarGraph::AttributeName::Type), testValue));
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::OutputArchedBarGraph));
 
+	outputArchedBarGraph.set_target_value_reference(notAVariable->get_id());
 	EXPECT_FALSE(outputArchedBarGraph.get_is_valid(objects));
 }
 
@@ -2424,14 +2525,17 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, PictureGraphicTests)
 	EXPECT_TRUE(pictureGraphic.set_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Width), 90, objects, error));
 	EXPECT_EQ(90, pictureGraphic.get_width());
 
-	// Test an option (RLE in this case)
-	EXPECT_TRUE(pictureGraphic.set_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Options), (1 << 2), objects, error));
-	EXPECT_TRUE(pictureGraphic.get_option(PictureGraphic::Options::RunLengthEncoded));
-
+	// A change to the RLE bit is ignored
 	pictureGraphic.set_option(PictureGraphic::Options::RunLengthEncoded, false);
+	EXPECT_TRUE(pictureGraphic.set_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Options), (1 << 2), objects, error));
 	EXPECT_FALSE(pictureGraphic.get_option(PictureGraphic::Options::RunLengthEncoded));
 	pictureGraphic.set_option(PictureGraphic::Options::RunLengthEncoded, true);
 	EXPECT_TRUE(pictureGraphic.get_option(PictureGraphic::Options::RunLengthEncoded));
+
+	EXPECT_TRUE(pictureGraphic.set_attribute(static_cast<std::uint8_t>(PictureGraphic::AttributeName::Options), (1 << 0), objects, error));
+	EXPECT_TRUE(pictureGraphic.get_option(PictureGraphic::Options::RunLengthEncoded));
+	EXPECT_TRUE(pictureGraphic.get_option(PictureGraphic::Options::Transparent));
+	EXPECT_FALSE(pictureGraphic.get_option(PictureGraphic::Options::Flashing));
 
 	EXPECT_NO_THROW(pictureGraphic.add_raw_data(45));
 
@@ -2642,6 +2746,48 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, FontAttributesTests)
 	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
 
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), 20, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	fontAttributes.set_style(1 << static_cast<std::uint8_t>(FontAttributes::FontStyleBits::ProportionalFontRendering));
+	EXPECT_TRUE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), 20, objects, error));
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), 7, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(20, static_cast<std::uint8_t>(fontAttributes.get_size()));
+
+	// A proportional font's height is its size, and its width varies
+	EXPECT_EQ(20, fontAttributes.get_font_height_pixels());
+	EXPECT_EQ(0, fontAttributes.get_font_width_pixels());
+	fontAttributes.set_style(0x80);
+	fontAttributes.set_size(static_cast<FontAttributes::FontSize>(8));
+	EXPECT_EQ(8, fontAttributes.get_font_height_pixels());
+	EXPECT_EQ(0, fontAttributes.get_font_width_pixels());
+	fontAttributes.set_size(static_cast<FontAttributes::FontSize>(20));
+
+	// Only the attribute's own byte is read
+	EXPECT_TRUE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), 0x00000114, objects, error));
+	EXPECT_EQ(20, static_cast<std::uint8_t>(fontAttributes.get_size()));
+	EXPECT_TRUE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 0x00000104, objects, error));
+	EXPECT_EQ(FontAttributes::FontType::ISO8859_4, fontAttributes.get_type());
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 0x00000103, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontStyle), 0x00000180, objects, error));
+	EXPECT_EQ(0x80, fontAttributes.get_style());
+
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontStyle), 0, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(20, static_cast<std::uint8_t>(fontAttributes.get_size()));
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 3, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 6, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 240, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 255, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontType), 4, objects, error));
+	fontAttributes.set_size(FontAttributes::FontSize::Size6x8);
+	fontAttributes.set_style(0);
+
 	EXPECT_TRUE(fontAttributes.set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), 4, objects, error));
 	EXPECT_EQ(FontAttributes::FontSize::Size16x16, fontAttributes.get_size());
 
@@ -2747,6 +2893,9 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, FillAttributesTests)
 	// Setting the number of attributes should always fail
 	EXPECT_FALSE(fillAttributes.set_attribute(static_cast<std::uint8_t>(FillAttributes::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
+
+	EXPECT_FALSE(fillAttributes.set_attribute(static_cast<std::uint8_t>(FillAttributes::AttributeName::FillType), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
 
 	std::uint32_t testValue = 0;
 	EXPECT_TRUE(fillAttributes.get_attribute(static_cast<std::uint8_t>(FillAttributes::AttributeName::FillPattern), testValue));
@@ -2930,7 +3079,9 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, WindowMaskTests)
 	EXPECT_FALSE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::NumberOfAttributes), 4, objects, error));
 	EXPECT_NE(0, static_cast<std::uint8_t>(error));
 
-	EXPECT_TRUE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), 65534, objects, error));
+	EXPECT_FALSE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), 65534, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	windowMask->set_name_object_id(65534);
 	EXPECT_EQ(65534, windowMask->get_name_object_id());
 
 	EXPECT_TRUE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::BackgroundColour), 13, objects, error));
@@ -2973,6 +3124,32 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, WindowMaskTests)
 	auto name = std::make_shared<OutputString>();
 	name->set_id(101);
 	objects[name->get_id()] = name;
+	EXPECT_TRUE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), name->get_id(), objects, error));
+
+	auto wrongNameType = std::make_shared<Container>();
+	wrongNameType->set_id(102);
+	objects[wrongNameType->get_id()] = wrongNameType;
+	EXPECT_FALSE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), wrongNameType->get_id(), objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(name->get_id(), windowMask->get_name_object_id());
+
+	// An Object Pointer is only a valid name if it points to an Output String
+	auto namePointer = std::make_shared<ObjectPointer>();
+	namePointer->set_id(103);
+	objects[namePointer->get_id()] = namePointer;
+	namePointer->set_value(name->get_id());
+	EXPECT_TRUE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), namePointer->get_id(), objects, error));
+	EXPECT_EQ(namePointer->get_id(), windowMask->get_name_object_id());
+
+	namePointer->set_value(wrongNameType->get_id());
+	EXPECT_FALSE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), namePointer->get_id(), objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+
+	namePointer->set_value(0xFFFF);
+	EXPECT_FALSE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), namePointer->get_id(), objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+
+	namePointer->set_value(name->get_id());
 	EXPECT_TRUE(windowMask->set_attribute(static_cast<std::uint8_t>(WindowMask::AttributeName::Name), name->get_id(), objects, error));
 
 	// Should still be invalid because we have no icon
@@ -3196,8 +3373,12 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryInputType2Tests)
 	EXPECT_TRUE(auxiliaryInput->get_function_attribute(AuxiliaryInputType2::FunctionAttribute::AssignmentRestriction));
 	EXPECT_FALSE(auxiliaryInput->get_function_attribute(AuxiliaryInputType2::FunctionAttribute::CriticalControl));
 	EXPECT_EQ(AuxiliaryFunctionType2::FunctionType::AnalougeReturnTo50Percent, auxiliaryInput->get_function_type());
-	EXPECT_TRUE(auxiliaryInput->set_attribute(static_cast<std::uint8_t>(AuxiliaryFunctionType2::AttributeName::FunctionAttributes), 0, objects, error));
-	EXPECT_EQ(AuxiliaryFunctionType2::FunctionType::BooleanLatchingOnOff, auxiliaryInput->get_function_type());
+	EXPECT_FALSE(auxiliaryInput->set_attribute(static_cast<std::uint8_t>(AuxiliaryFunctionType2::AttributeName::FunctionAttributes), 0, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(AuxiliaryFunctionType2::FunctionType::AnalougeReturnTo50Percent, auxiliaryInput->get_function_type());
+	EXPECT_TRUE(auxiliaryInput->get_function_attribute(AuxiliaryInputType2::FunctionAttribute::AssignmentRestriction));
+	auxiliaryInput->set_function_attribute(AuxiliaryInputType2::FunctionAttribute::AssignmentRestriction, false);
+	auxiliaryInput->set_function_type(AuxiliaryFunctionType2::FunctionType::BooleanLatchingOnOff);
 	EXPECT_TRUE(auxiliaryInput->get_attribute(static_cast<std::uint8_t>(AuxiliaryFunctionType2::AttributeName::FunctionAttributes), testValue));
 	EXPECT_EQ(0, testValue);
 
