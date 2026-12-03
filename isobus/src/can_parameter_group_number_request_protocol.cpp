@@ -18,7 +18,6 @@
 
 namespace isobus
 {
-
 	ParameterGroupNumberRequestProtocol::ParameterGroupNumberRequestProtocol(std::shared_ptr<InternalControlFunction> internalControlFunction) :
 	  myControlFunction(internalControlFunction)
 	{
@@ -164,6 +163,8 @@ namespace isobus
 	void ParameterGroupNumberRequestProtocol::process_message(const CANMessage &message)
 	{
 		auto internalControlFunction = myControlFunction.lock();
+		// Keeps this protocol alive while a callback deactivates its control function, which resets the protocol
+		const auto keepAlive = (nullptr != internalControlFunction) ? internalControlFunction->get_pgn_request_protocol().lock() : nullptr;
 		if (((nullptr == message.get_destination_control_function()) &&
 		     (BROADCAST_CAN_ADDRESS == message.get_identifier().get_destination_address())) ||
 		    ((nullptr != internalControlFunction) && (message.get_destination_control_function() == internalControlFunction)))
@@ -172,16 +173,24 @@ namespace isobus
 			{
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::RequestForRepetitionRate):
 				{
-					// Can't send this request to global, and must be 8 bytes. Ignore illegal message formats
-					if ((CAN_DATA_LENGTH == message.get_data_length()) && (nullptr != message.get_destination_control_function()))
+					// Can't send this request to global or from an unknown source, and must be 8 bytes. Ignore illegal message formats
+					if ((CAN_DATA_LENGTH == message.get_data_length()) &&
+					    (nullptr != message.get_destination_control_function()) &&
+					    (nullptr != message.get_source_control_function()))
 					{
 						std::uint32_t requestedPGN = message.get_uint24_at(0);
 						std::uint16_t requestedRate = message.get_uint16_at(3);
-						LOCK_GUARD(Mutex, pgnRequestMutex);
-						for (const auto &repetitionRateCallback : repetitionRateCallbacks)
+						// Called on a copy, unlocked, so that a callback can register or remove callbacks without deadlocking.
+						std::vector<PGNRequestForRepetitionRateCallbackInfo> callbacksCopy;
+						{
+							LOCK_GUARD(Mutex, pgnRequestMutex);
+							callbacksCopy = repetitionRateCallbacks;
+						}
+						for (const auto &repetitionRateCallback : callbacksCopy)
 						{
 							if (((repetitionRateCallback.pgn == requestedPGN) ||
 							     (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any) == repetitionRateCallback.pgn)) &&
+							    is_registered(pgnRequestMutex, repetitionRateCallbacks, repetitionRateCallback) &&
 							    (repetitionRateCallback.callbackFunction(requestedPGN, message.get_source_control_function(), message.get_destination_control_function(), requestedRate, repetitionRateCallback.parent)))
 							{
 								// If the callback was able to process the PGN request, stop processing more.
@@ -196,7 +205,7 @@ namespace isobus
 					}
 					else
 					{
-						LOG_WARNING("[PR]: Received a malformed or broadcast request for repetition rate message. The message will not be processed.");
+						LOG_WARNING("[PR]: Received a malformed, broadcast or unknown-source request for repetition rate message. The message will not be processed.");
 					}
 				}
 				break;
@@ -211,12 +220,17 @@ namespace isobus
 
 						std::uint32_t requestedPGN = message.get_uint24_at(0);
 
-						LOCK_GUARD(Mutex, pgnRequestMutex);
-						for (const auto &pgnRequestCallback : pgnRequestCallbacks)
+						std::vector<PGNRequestCallbackInfo> callbacksCopy;
+						{
+							LOCK_GUARD(Mutex, pgnRequestMutex);
+							callbacksCopy = pgnRequestCallbacks;
+						}
+						for (const auto &pgnRequestCallback : callbacksCopy)
 						{
 							if (((pgnRequestCallback.pgn == requestedPGN) ||
 							     (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any) == pgnRequestCallback.pgn)) &&
-							    (pgnRequestCallback.callbackFunction(requestedPGN, message.get_source_control_function(), shouldAck, ackType, pgnRequestCallback.parent)))
+							    is_registered(pgnRequestMutex, pgnRequestCallbacks, pgnRequestCallback) &&
+							    (pgnRequestCallback.callbackFunction(requestedPGN, message.get_source_control_function(), message.get_destination_control_function(), shouldAck, ackType, pgnRequestCallback.parent)))
 							{
 								// If we're here, the callback was able to process the PGN request.
 								anyCallbackProcessed = true;
@@ -287,7 +301,7 @@ namespace isobus
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        myControlFunction.lock(),
-			                                                        nullptr);
+			                                                        destination);
 		}
 		return retVal;
 	}

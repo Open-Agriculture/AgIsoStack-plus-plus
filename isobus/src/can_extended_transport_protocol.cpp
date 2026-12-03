@@ -30,8 +30,9 @@ namespace isobus
 
 	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::set_state(StateMachineState value)
 	{
-		state = value;
+		// Timestamp first, so a thread that sees the new state doesn't time it out from the old timestamp
 		update_timestamp();
+		state = value;
 	}
 
 	std::uint32_t ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::get_total_bytes_transferred() const
@@ -79,7 +80,8 @@ namespace isobus
 
 	std::uint32_t ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::get_last_packet_number() const
 	{
-		return lastSequenceNumber + sequenceNumberOffset;
+		const std::uint32_t offset = sequenceNumberOffset;
+		return offset + lastSequenceNumber;
 	}
 
 	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::set_sequence_number_offset(std::uint32_t value)
@@ -141,6 +143,15 @@ namespace isobus
 			            parameterGroupNumber);
 			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession);
 		}
+		else if (totalMessageSize > configuration->get_max_extended_transport_protocol_receive_size())
+		{
+			// The whole message would be allocated now, before any data is received
+			LOG_WARNING("[ETP]: Replying with abort to Request To Send (RTS) for 0x%05X, message size (%u) is greater than the maximum (%u).",
+			            parameterGroupNumber,
+			            totalMessageSize,
+			            configuration->get_max_extended_transport_protocol_receive_size());
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AnyOtherError);
+		}
 		else
 		{
 			auto oldSession = get_session(source, destination);
@@ -170,7 +181,7 @@ namespace isobus
 			                                                                     nullptr);
 
 			// Request the maximum number of packets per DPO via the CTS message
-			newSession->set_cts_number_of_packet_limit(configuration->get_number_of_packets_per_dpo_message());
+			newSession->set_cts_number_of_packet_limit(configuration->get_number_of_packets_per_etp_cts_message());
 
 			newSession->set_state(StateMachineState::SendClearToSend);
 			{
@@ -262,8 +273,8 @@ namespace isobus
 			else
 			{
 				session->set_dpo_number_of_packets(numberOfPackets);
-				session->set_sequence_number_offset(packetOffset);
 				session->set_last_sequency_number(0);
+				session->set_sequence_number_offset(packetOffset);
 
 				// If 0 was sent as the packet number, they want us to wait.
 				// Just sit here in this state until we get a non-zero packet count
@@ -472,6 +483,11 @@ namespace isobus
 					}
 				}
 
+				if (0 == currentDataIndex)
+				{
+					session->set_first_data_byte(message.get_data().data()[1]);
+				}
+
 				session->set_last_sequency_number(sequenceNumber);
 				if (session->get_number_of_remaining_packets() == 0)
 				{
@@ -543,7 +559,7 @@ namespace isobus
 	                                                                 void *parentPointer)
 	{
 		// Return false early if we can't send the message
-		if ((nullptr == data) || (data->size() <= 1785) || (data->size() > MAX_PROTOCOL_DATA_LENGTH))
+		if ((nullptr == data) || (data->size() <= 1785) || (data->size() > CANNetworkConfiguration::MAX_EXTENDED_TRANSPORT_PROTOCOL_MESSAGE_SIZE))
 		{
 			// Invalid message length
 			return false;
@@ -878,7 +894,7 @@ namespace isobus
 		}
 		if (packetsThisSegment > configuration->get_number_of_packets_per_dpo_message())
 		{
-			LOG_DEBUG("[TP]: Received Request To Send (RTS) with a CTS packet count of %hu, which is greater than the configured maximum of %hu, using the configured maximum instead.",
+			LOG_DEBUG("[ETP]: Received Clear To Send (CTS) allows %hu packets, which is greater than the configured maximum of %hu per DPO, using the configured maximum instead.",
 			          packetsThisSegment,
 			          configuration->get_number_of_packets_per_dpo_message());
 			packetsThisSegment = configuration->get_number_of_packets_per_dpo_message();
@@ -901,9 +917,10 @@ namespace isobus
 		                                   CANIdentifier::CANPriority::PriorityLowest7);
 		if (retVal)
 		{
+			const std::uint32_t nextPacketOffset = session->get_last_packet_number();
 			session->set_dpo_number_of_packets(packetsThisSegment);
-			session->set_sequence_number_offset(session->get_last_packet_number());
 			session->set_last_sequency_number(0);
+			session->set_sequence_number_offset(nextPacketOffset);
 		}
 		return retVal;
 	}

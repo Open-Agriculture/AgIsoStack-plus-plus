@@ -48,6 +48,7 @@ set(TEST_SRC
     candlelight_bittiming_tests.cpp
     candlelight_io_tests.cpp
     vt_client_tests.cpp
+    vt_client_state_tracker_tests.cpp
     vt_server_tests.cpp
     language_command_interface_tests.cpp
     tc_client_tests.cpp
@@ -64,6 +65,7 @@ set(TEST_SRC
     isobus_data_dictionary_tests.cpp
     can_message_tests.cpp
     to_string_tests.cpp
+    logger_tests.cpp
     heartbeat_tests.cpp
     tc_server_tests.cpp
     helpers/test_time_source.cpp
@@ -74,7 +76,8 @@ set(TEST_SRC
 if(CAN_STACK_DISABLE_THREADS)
   # Most tests run on the VirtualCAN driver, which needs threads. Without
   # threads, build the tests for the single-threaded code paths only.
-  set(TEST_SRC hardware_interface_single_thread_tests.cpp to_string_tests.cpp)
+  set(TEST_SRC hardware_interface_single_thread_tests.cpp to_string_tests.cpp
+               logger_tests.cpp)
   set(TEST_INCLUDE "")
 endif()
 
@@ -100,4 +103,6 @@ target_compile_definitions(
 )
 
 include(GoogleTest)
-gtest_discover_tests(unit_tests name_tests identifier_tests)
+# Listing the tests takes longer than the default 5 seconds on a slow runner
+gtest_discover_tests(unit_tests name_tests identifier_tests DISCOVERY_TIMEOUT
+                     60)

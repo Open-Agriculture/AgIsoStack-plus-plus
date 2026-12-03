@@ -9,6 +9,7 @@
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
+#include "isobus/isobus/isobus_virtual_terminal_base.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 #include "isobus/utility/system_timing.hpp"
 
@@ -67,7 +68,7 @@ public:
 		return VirtualTerminalClient::get_soft_key_scaled_object_ids(pools);
 	}
 
-	std::uint32_t test_wrapper_get_number_bytes_in_object(std::uint8_t *buffer, std::uint32_t bufferLength)
+	std::uint32_t test_wrapper_get_number_bytes_in_object(const std::uint8_t *buffer, std::uint32_t bufferLength)
 	{
 		return VirtualTerminalClient::get_number_bytes_in_object(buffer, bufferLength);
 	}
@@ -1242,6 +1243,50 @@ TEST_F(VirtualTerminalTest, SendChangeStringValueRejectsStringOver65535Character
 	EXPECT_FALSE(clientUnderTest.send_change_string_value(1234, 4, nullptr));
 }
 
+TEST_F(VirtualTerminalTest, SendDrawPolygonWritesEveryPoint)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+	const std::int16_t xOffsets[] = { 10, -20, 300 };
+	const std::int16_t yOffsets[] = { -1, 2, 0 };
+
+	ASSERT_TRUE(clientUnderTest.send_draw_polygon(1234, 3, xOffsets, yOffsets));
+	const std::vector<std::uint8_t> expected = {
+		static_cast<std::uint8_t>(VirtualTerminalClient::Function::GraphicsContextCommand),
+		0xD2,
+		0x04,
+		static_cast<std::uint8_t>(VirtualTerminalBase::GraphicsContextSubCommandID::DrawPolygon),
+		3,
+		// 10, -1
+		0x0A,
+		0x00,
+		0xFF,
+		0xFF,
+		// -20, 2
+		0xEC,
+		0xFF,
+		0x02,
+		0x00,
+		// 300, 0
+		0x2C,
+		0x01,
+		0x00,
+		0x00
+	};
+	EXPECT_EQ(expected, clientUnderTest.test_wrapper_take_queued_command());
+}
+
+TEST_F(VirtualTerminalTest, SendExecuteMacroSendsAOneByteId)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+
+	ASSERT_TRUE(clientUnderTest.send_execute_macro(5));
+	const std::vector<std::uint8_t> expected = { static_cast<std::uint8_t>(VirtualTerminalClient::Function::ExecuteMacroCommand), 5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	EXPECT_EQ(expected, clientUnderTest.test_wrapper_take_queued_command());
+
+	EXPECT_FALSE(clientUnderTest.send_execute_macro(300));
+	EXPECT_TRUE(clientUnderTest.test_wrapper_take_queued_command().empty());
+}
+
 class CapturingLogger : public CANStackLogger
 {
 public:
@@ -1743,6 +1788,42 @@ TEST_F(VirtualTerminalTest, AutoscalingFollowsObjectPointersOnKeys)
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x8, font_size_of(scaled, POINTED_FONT, clientUnderTest));
 }
 
+// An Animation is scaled like the other objects that show children: with the data mask factor on
+// a mask, and with the soft key factor, frames included, on a key.
+TEST_F(VirtualTerminalTest, AutoscalingScalesAnimations)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+
+	constexpr std::uint16_t MASK_FRAME = 230;
+	constexpr std::uint16_t KEY_FRAME = 231;
+	constexpr std::uint16_t MASK_ANIMATION = 240;
+	constexpr std::uint16_t KEY_ANIMATION = 241;
+	std::vector<std::uint8_t> pool;
+	append_font_attributes(pool, 120, VirtualTerminalClient::FontSize::Size8x8);
+	append_output_string(pool, MASK_FRAME, 60, 120);
+	append_output_string(pool, KEY_FRAME, 60, 120);
+	append_animation(pool, MASK_ANIMATION, MASK_FRAME);
+	append_animation(pool, KEY_ANIMATION, KEY_FRAME);
+	append_key(pool, 320, KEY_ANIMATION);
+
+	clientUnderTest.set_object_pool(0, &pool);
+	clientUnderTest.set_object_pool_scaling(0, 200, 60);
+	clientUnderTest.test_wrapper_set_supported_fonts(0xFF, 0xFF);
+	clientUnderTest.test_wrapper_set_screen(480, 90);
+	ASSERT_TRUE(clientUnderTest.test_wrapper_scale_object_pools());
+
+	const std::vector<std::uint8_t> &scaled = clientUnderTest.test_wrapper_get_scaled_pool(0);
+	EXPECT_EQ(120, width_of(scaled, MASK_ANIMATION, clientUnderTest));
+	EXPECT_EQ(144, width_of(scaled, MASK_FRAME, clientUnderTest));
+	EXPECT_EQ(75, width_of(scaled, KEY_ANIMATION, clientUnderTest));
+	EXPECT_EQ(90, width_of(scaled, KEY_FRAME, clientUnderTest));
+
+	// The child list keeps its object IDs
+	const int offset = find_object(scaled, KEY_ANIMATION, clientUnderTest);
+	ASSERT_GE(offset, 0);
+	EXPECT_EQ(KEY_FRAME, scaled[offset + 17] | (scaled[offset + 18] << 8));
+}
+
 // The pools of a working set are uploaded together, so a key in one pool can show a label from
 // another, and a font in the keys' pool can also be used by a mask in another pool. The search
 // for soft key objects has to look across all pools, or the label overflows its key and the
@@ -1853,6 +1934,22 @@ TEST_F(VirtualTerminalTest, SoftKeyScaledObjectIdsFollowContainersOnKeys)
 	EXPECT_EQ((std::vector<std::uint16_t>{ LABEL_FONT, CONTAINER_LABEL, CONTAINER }), ids);
 }
 
+// An Animation on a key is scaled with the soft key factor, so the frames it shows must be too
+TEST_F(VirtualTerminalTest, SoftKeyScaledObjectIdsFollowAnimationsOnKeys)
+{
+	constexpr std::uint16_t LABEL_FONT = 160;
+	constexpr std::uint16_t FRAME = 280;
+	constexpr std::uint16_t ANIMATION = 290;
+	std::vector<std::uint8_t> pool;
+	append_font_attributes(pool, LABEL_FONT, VirtualTerminalClient::FontSize::Size8x8);
+	append_output_string(pool, FRAME, 60, LABEL_FONT);
+	append_animation(pool, ANIMATION, FRAME);
+	append_key(pool, 360, ANIMATION);
+
+	const std::vector<std::uint16_t> ids = DerivedTestVTClient::test_wrapper_get_soft_key_scaled_object_ids({ &pool });
+	EXPECT_EQ((std::vector<std::uint16_t>{ LABEL_FONT, FRAME, ANIMATION }), ids);
+}
+
 TEST_F(VirtualTerminalTest, FullPoolAutoscalingWithPointer)
 {
 	NAME clientNAME(0);
@@ -1952,11 +2049,11 @@ TEST_F(VirtualTerminalTest, ObjectMetadataTests)
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ExtendedInputAttributes));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ObjectPointer));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::Macro));
-	EXPECT_EQ(6, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourMap));
+	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourMap));
 	EXPECT_EQ(34, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::GraphicsContext));
 	EXPECT_EQ(17, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::WindowMask));
 	EXPECT_EQ(10, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::KeyGroup));
-	EXPECT_EQ(12, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ObjectLabelRefrenceList));
+	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ObjectLabelRefrenceList));
 	EXPECT_EQ(13, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ExternalObjectDefinition));
 	EXPECT_EQ(12, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ExternalReferenceNAME));
 	EXPECT_EQ(9, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ExternalObjectPointer));
@@ -2274,7 +2371,8 @@ TEST_F(VirtualTerminalTest, AutoScaledCommandsAreScaledOnTheBus)
 	EXPECT_EQ(ValuePair(144, 24), command_values(commands.front(), 3));
 }
 
-// Autoscaling leaves a Working Set and an Animation alone, so commands on them aren't scaled either
+// Autoscaling leaves a Working Set alone, so commands on it aren't scaled either. An Animation is
+// scaled like the objects around it, so commands on it and its children are too.
 TEST_F(VirtualTerminalTest, AutoScaledCommandsLeaveObjectsTheUploadDoesNotScale)
 {
 	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
@@ -2291,13 +2389,15 @@ TEST_F(VirtualTerminalTest, AutoScaledCommandsLeaveObjectsTheUploadDoesNotScale)
 	ASSERT_TRUE(clientUnderTest.test_wrapper_scale_object_pools());
 
 	EXPECT_FLOAT_EQ(1.0f, clientUnderTest.get_object_scale_factor(1));
-	EXPECT_FLOAT_EQ(1.0f, clientUnderTest.get_object_scale_factor(600));
+	EXPECT_FLOAT_EQ(2.4f, clientUnderTest.get_object_scale_factor(600));
 	EXPECT_FLOAT_EQ(2.4f, clientUnderTest.get_object_scale_factor(400));
 
 	EXPECT_TRUE(clientUnderTest.send_change_child_position(400, 1, 10, 20, true));
 	EXPECT_EQ(ValuePair(10, 20), command_values(clientUnderTest.test_wrapper_take_queued_command(), 5));
 	EXPECT_TRUE(clientUnderTest.send_change_size_command(600, 50, 20, true));
-	EXPECT_EQ(ValuePair(50, 20), command_values(clientUnderTest.test_wrapper_take_queued_command(), 3));
+	EXPECT_EQ(ValuePair(120, 48), command_values(clientUnderTest.test_wrapper_take_queued_command(), 3));
+	EXPECT_TRUE(clientUnderTest.send_change_child_position(400, 600, 10, 20, true));
+	EXPECT_EQ(ValuePair(24, 48), command_values(clientUnderTest.test_wrapper_take_queued_command(), 5));
 }
 
 // Below a factor of 1, a size above 0 stays at least 1 px: 0 hides the object (F.18), and a Change
@@ -2425,13 +2525,13 @@ TEST_F(VirtualTerminalTest, FontRemapping)
 
 	// Small fonts
 	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size6x8));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x8));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x12));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size12x16));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x16));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x24));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size24x32));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size32x32));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x8));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x12));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size12x16));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x16));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x24));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size24x32));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size32x32));
 
 	// Large fonts
 	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size32x48));
@@ -2444,13 +2544,13 @@ TEST_F(VirtualTerminalTest, FontRemapping)
 
 	// Remapping to the available fonts
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size6x8)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x8)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x12, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x12)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x12, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size12x16)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size16x16));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size16x24));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size24x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size24x32));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size24x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size32x32));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x8)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x12)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size12x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size12x16)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size12x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size16x16)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x24, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size16x24)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x24, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size24x32)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size32x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size32x32)));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size32x48, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size32x48));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size32x48, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size48x64));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size64x64, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size64x64));
@@ -2461,14 +2561,14 @@ TEST_F(VirtualTerminalTest, FontRemapping)
 
 	clientUnderTest.test_wrapper_set_supported_fonts(0xAA, 0xAA); // 0xAA = 10101010
 	// Small fonts
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size6x8));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x8));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x12));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size12x16));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x16));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x24));
-	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size24x32));
-	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size32x32));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size6x8));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x8));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size8x12));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size12x16));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x16));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size16x24));
+	EXPECT_EQ(true, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size24x32));
+	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size32x32));
 
 	// Large fonts
 	EXPECT_EQ(false, clientUnderTest.get_font_size_supported(VirtualTerminalClient::FontSize::Size32x48));
@@ -2481,14 +2581,14 @@ TEST_F(VirtualTerminalTest, FontRemapping)
 
 	// Remapping to the available fonts
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size6x8)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x8)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x12)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size12x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size12x16)));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size12x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size16x16));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x24, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size16x24));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x24, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size24x32));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size32x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size32x32));
-	EXPECT_EQ(VirtualTerminalClient::FontSize::Size32x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size32x48));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x8)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x12, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size8x12)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size8x12, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size12x16)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size16x16)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x16, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size16x24)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size24x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size24x32)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size24x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size32x32)));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size24x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font((VirtualTerminalClient::FontSize::Size32x48)));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size48x64, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size48x64));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size48x64, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size64x64));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size64x96, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size64x96));
@@ -2533,11 +2633,11 @@ TEST_F(VirtualTerminalTest, FontFallbackSkipsSeveralUnsupportedFonts)
 {
 	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
 
-	clientUnderTest.test_wrapper_set_supported_fonts(0x01, 0x00); // Only 6x8
+	clientUnderTest.test_wrapper_set_supported_fonts(0x00, 0x00); // Only 6x8, which has no bit
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size32x32));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size128x192));
 
-	clientUnderTest.test_wrapper_set_supported_fonts(0x41, 0x00); // 6x8 and 24x32
+	clientUnderTest.test_wrapper_set_supported_fonts(0x20, 0x00); // 6x8 and 24x32
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size24x32, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size128x192));
 	EXPECT_EQ(VirtualTerminalClient::FontSize::Size6x8, clientUnderTest.test_wrapper_get_font_or_next_smallest_font(VirtualTerminalClient::FontSize::Size16x24));
 }
@@ -2812,9 +2912,10 @@ TEST_F(VirtualTerminalTest, ResizeOutputList)
 	testObject[11] = 1;
 	EXPECT_EQ(14, clientUnderTest.test_wrapper_get_number_bytes_in_object(testObject, sizeof(testObject)));
 
-	// Add a full list of child objects and re-check the length
+	// A full list of child objects runs past the end of this buffer
 	testObject[10] = 255;
-	EXPECT_EQ(524, clientUnderTest.test_wrapper_get_number_bytes_in_object(testObject, sizeof(testObject)));
+	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(testObject, sizeof(testObject)));
+	EXPECT_EQ(524, clientUnderTest.test_wrapper_get_number_bytes_in_object(testObject, 524));
 
 	EXPECT_EQ(true, clientUnderTest.test_wrapper_resize_object(testObject, 0.5f, VirtualTerminalObjectType::OutputList));
 	EXPECT_EQ(testWidth / 2, static_cast<std::uint16_t>(testObject[3]) | (static_cast<std::uint16_t>(testObject[4]) << 8));
@@ -2823,6 +2924,56 @@ TEST_F(VirtualTerminalTest, ResizeOutputList)
 	EXPECT_EQ(true, clientUnderTest.test_wrapper_resize_object(testObject, 2.0f, VirtualTerminalObjectType::OutputList));
 	EXPECT_EQ(testWidth, static_cast<std::uint16_t>(testObject[3]) | (static_cast<std::uint16_t>(testObject[4]) << 8));
 	EXPECT_EQ(testHeight, static_cast<std::uint16_t>(testObject[5]) | (static_cast<std::uint16_t>(testObject[6]) << 8));
+}
+
+// The child list of an Animation starts at byte 17, after the number of objects (15) and of macros (16)
+TEST_F(VirtualTerminalTest, ResizeAnimation)
+{
+	std::vector<std::uint8_t> testObject;
+	append_u16(testObject, 1);
+	testObject.push_back(static_cast<std::uint8_t>(VirtualTerminalObjectType::Animation));
+	append_u16(testObject, 50); // Width
+	append_u16(testObject, 20); // Height
+	append_u16(testObject, 100); // Refresh interval
+	testObject.push_back(0); // Value
+	testObject.push_back(1); // Enabled
+	testObject.push_back(0); // First child index
+	testObject.push_back(1); // Last child index
+	testObject.push_back(0); // Default child index
+	testObject.push_back(0); // Options
+	testObject.push_back(2); // Number of object references
+	testObject.push_back(1); // Number of macros
+	append_u16(testObject, 0x1234);
+	append_u16(testObject, 10); // X
+	append_u16(testObject, static_cast<std::uint16_t>(-20)); // Y
+	append_u16(testObject, 0x5678);
+	append_u16(testObject, 100); // X
+	append_u16(testObject, 20000); // Y, which doubled is more than a position can hold
+	testObject.push_back(1); // Macro event
+	testObject.push_back(7); // Macro ID
+
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+	EXPECT_TRUE(clientUnderTest.test_wrapper_get_is_object_scalable(VirtualTerminalObjectType::Animation));
+	ASSERT_EQ(31u, clientUnderTest.test_wrapper_get_number_bytes_in_object(testObject.data(), static_cast<std::uint32_t>(testObject.size())));
+
+	const std::vector<std::uint8_t> original = testObject;
+	ASSERT_TRUE(clientUnderTest.test_wrapper_resize_object(testObject.data(), 2.0f, VirtualTerminalObjectType::Animation));
+
+	auto value_at = [&testObject](std::size_t offset) {
+		return static_cast<std::uint16_t>(testObject[offset] | (testObject[offset + 1] << 8));
+	};
+	EXPECT_EQ(100, value_at(3));
+	EXPECT_EQ(40, value_at(5));
+	EXPECT_EQ(0x1234, value_at(17));
+	EXPECT_EQ(20, value_at(19));
+	EXPECT_EQ(static_cast<std::uint16_t>(-40), value_at(21));
+	EXPECT_EQ(0x5678, value_at(23));
+	EXPECT_EQ(200, value_at(25));
+	EXPECT_EQ(32767, value_at(27));
+
+	// Nothing else changes: the refresh interval, the indexes, the counts and the macro
+	EXPECT_TRUE(std::equal(original.begin() + 7, original.begin() + 17, testObject.begin() + 7));
+	EXPECT_TRUE(std::equal(original.begin() + 29, original.end(), testObject.begin() + 29));
 }
 
 TEST_F(VirtualTerminalTest, ResizeInputBoolean)
@@ -2932,6 +3083,56 @@ TEST_F(VirtualTerminalTest, NumberBytesInExtendedInputAttributes)
 	// Cut off inside the second code plane's ranges, then inside its header
 	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(testPool, 28));
 	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(testPool, 20));
+}
+
+TEST_F(VirtualTerminalTest, TestNumberBytesInVariableLengthObjects)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+
+	// Colour Map with 2 indexes
+	std::uint8_t colourMap[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap), 0x02, 0x00, 0x00, 0x01 };
+	EXPECT_EQ(7, clientUnderTest.test_wrapper_get_number_bytes_in_object(colourMap, sizeof(colourMap)));
+
+	// Object Label Reference List with 1 labelled object
+	std::uint8_t labels[] = { 0x02, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), 0x01, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF };
+	EXPECT_EQ(12, clientUnderTest.test_wrapper_get_number_bytes_in_object(labels, sizeof(labels)));
+
+	// Auxiliary Input Type 2 with 1 object. It has no input ID, so its object count is at buffer[5], not buffer[6] like Type 1
+	std::uint8_t auxiliaryInput[] = { 0x03, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::AuxiliaryInputType2), 0x00, 0x00, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	EXPECT_EQ(12, clientUnderTest.test_wrapper_get_number_bytes_in_object(auxiliaryInput, sizeof(auxiliaryInput)));
+}
+
+TEST_F(VirtualTerminalTest, TestNumberBytesInTruncatedObjects)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+
+	std::uint8_t header[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::OutputRectangle) };
+	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(header, 2));
+	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(header, sizeof(header)));
+
+	// Input Attributes whose validation string claims 200 bytes, so its macro count is past the end
+	std::uint8_t inputAttributes[] = { 0x02, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::InputAttributes), 0x00, 200, 'A' };
+	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(inputAttributes, sizeof(inputAttributes)));
+
+	// Picture Graphic whose raw data length would wrap the size around to 5
+	std::uint8_t pictureGraphic[17] = { 0x03, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::PictureGraphic) };
+	pictureGraphic[12] = 0xF4;
+	pictureGraphic[13] = 0xFF;
+	pictureGraphic[14] = 0xFF;
+	pictureGraphic[15] = 0xFF;
+	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(pictureGraphic, sizeof(pictureGraphic)));
+}
+
+TEST_F(VirtualTerminalTest, ScalingATruncatedPoolFails)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+	std::vector<std::uint8_t> testPool = test_helpers::read_vt3_test_pool();
+	ASSERT_FALSE(testPool.empty());
+	testPool.pop_back();
+
+	clientUnderTest.set_object_pool(0, &testPool);
+	clientUnderTest.set_object_pool_scaling(0, 240, 240);
+	EXPECT_FALSE(clientUnderTest.test_wrapper_scale_object_pools());
 }
 
 TEST_F(VirtualTerminalTest, TestNumberBytesInInvalidObjects)
@@ -3371,6 +3572,124 @@ TEST_F(VirtualTerminalTest, GetStateReportsTheStateMachineState)
 	clientUnderTest.update();
 	EXPECT_EQ(VirtualTerminalClient::StateMachineState::Failed, clientUnderTest.get_state());
 
+	CANNetworkManager::CANNetwork.deactivate_control_function(vtPartner);
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+}
+
+class VirtualTerminalVersionQueryTest : public VirtualTerminalTest
+  , public ::testing::WithParamInterface<std::uint8_t>
+{
+protected:
+	using State = VirtualTerminalClient::StateMachineState;
+	VirtualCANPlugin serverVT;
+	std::shared_ptr<InternalControlFunction> internalECU;
+	std::shared_ptr<PartneredControlFunction> vtPartner;
+	std::unique_ptr<DerivedTestVTClient> client;
+	const std::vector<std::uint8_t> pool = { 0 };
+
+	void SetUp() override
+	{
+		VirtualTerminalTest::SetUp();
+		serverVT.open();
+		CANHardwareInterface::set_number_of_can_channels(1);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::start(false);
+		internalECU = test_helpers::claim_internal_control_function(0x41, 0, time_source);
+		vtPartner = test_helpers::force_claim_partnered_control_function(0x42, 0);
+		client.reset(new DerivedTestVTClient(vtPartner, internalECU));
+		client->initialize(false);
+		client->set_object_pool(0, &pool, "0123456789abcdef");
+		client->connectedVTVersion = GetParam();
+		client->test_wrapper_refresh_vt_status();
+		serverVT.clear_queue();
+		client->test_wrapper_set_state(State::SendGetVersions);
+		client->update();
+		ASSERT_EQ(State::WaitForGetVersionsResponse, client->state);
+	}
+
+	void TearDown() override
+	{
+		client.reset();
+		CANHardwareInterface::stop();
+		serverVT.close();
+		CANNetworkManager::CANNetwork.deactivate_control_function(vtPartner);
+		CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+		VirtualTerminalTest::TearDown();
+	}
+
+	void reject_query(std::uint8_t query)
+	{
+		client->test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xFD, query, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), client.get());
+	}
+
+	void finish_upload()
+	{
+		client->test_wrapper_set_state(State::WaitForEndOfObjectPoolResponse);
+		client->test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0x12, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0xFF }), client.get());
+		EXPECT_EQ(State::SendStoreVersion, client->state);
+	}
+};
+
+TEST_P(VirtualTerminalVersionQueryTest, UnansweredQueryUploadsObjectPool)
+{
+	time_source.update_for_ms(5);
+	CANMessageFrame frame = {};
+	ASSERT_TRUE(serverVT.read_frame(frame));
+	EXPECT_EQ((GetParam() >= 5 ? 0xD3 : 0xDF), frame.data[0]);
+
+	// Older VT5/6 servers can ignore extended queries; silent standard queries recover too.
+	time_source.simulate_delay_ms(2994);
+	client->test_wrapper_refresh_vt_status();
+	client->update();
+	EXPECT_EQ(State::WaitForGetVersionsResponse, client->state);
+	time_source.simulate_delay_ms(2);
+	client->test_wrapper_refresh_vt_status();
+	client->update();
+	ASSERT_EQ(State::UploadObjectPool, client->state);
+
+	std::vector<std::uint8_t> response = { static_cast<std::uint8_t>(GetParam() >= 5 ? 0xD3 : 0xE0), 1 };
+	const std::string label = "0123456789abcdef";
+	const std::size_t labelLength = GetParam() >= 5 ? 32 : 7;
+	response.insert(response.end(), label.begin(), label.begin() + std::min(label.size(), labelLength));
+	response.resize(2 + labelLength, ' ');
+	client->test_wrapper_process_rx_message(create_vt_to_ecu_message(response), client.get());
+	EXPECT_EQ(State::UploadObjectPool, client->state);
+	finish_upload();
+}
+
+TEST_P(VirtualTerminalVersionQueryTest, UnsupportedQueryUploadsImmediately)
+{
+	reject_query(static_cast<std::uint8_t>(GetParam() >= 5 ? 0xDF : 0xD3));
+	client->update();
+	EXPECT_EQ(State::WaitForGetVersionsResponse, client->state);
+	reject_query(static_cast<std::uint8_t>(GetParam() >= 5 ? 0xD3 : 0xDF));
+	client->update();
+	ASSERT_EQ(State::UploadObjectPool, client->state);
+	finish_upload();
+}
+
+TEST_P(VirtualTerminalVersionQueryTest, LostTerminalStatusDoesNotStartAnUpload)
+{
+	reject_query(static_cast<std::uint8_t>(GetParam() >= 5 ? 0xD3 : 0xDF));
+	time_source.simulate_delay_ms(3001);
+	client->update();
+	EXPECT_EQ(State::Disconnected, client->state);
+}
+
+INSTANTIATE_TEST_SUITE_P(StandardAndExtended, VirtualTerminalVersionQueryTest, ::testing::Values<std::uint8_t>(3, 4, 5, 6));
+
+TEST_F(VirtualTerminalTest, UnsentVersionQueryRetainsTheSendFailure)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	auto internalECU = CANNetworkManager::CANNetwork.create_internal_control_function(NAME(0), 0, 0x41);
+	std::vector<NAMEFilter> vtNameFilters = { NAMEFilter(NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(NAME::Function::VirtualTerminal)) };
+	auto vtPartner = CANNetworkManager::CANNetwork.create_partnered_control_function(0, vtNameFilters);
+	DerivedTestVTClient client(vtPartner, internalECU);
+	client.test_wrapper_set_state(State::SendGetVersions);
+	time_source.simulate_delay_ms(3001);
+	client.test_wrapper_refresh_vt_status();
+	client.update();
+	EXPECT_EQ(State::Failed, client.state);
 	CANNetworkManager::CANNetwork.deactivate_control_function(vtPartner);
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 }
