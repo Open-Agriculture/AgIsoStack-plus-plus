@@ -110,7 +110,7 @@ namespace isobus
 
 	void VirtualTerminalWorkingSetBase::add_iop_raw_data(const std::vector<std::uint8_t> &dataToAdd)
 	{
-		transferredIopSize += dataToAdd.size();
+		transferredIopSize += static_cast<std::uint32_t>(dataToAdd.size());
 		iopFilesRawData.push_back(IopDataComponent(dataToAdd));
 	}
 
@@ -214,6 +214,9 @@ namespace isobus
 									// Next, parse language list
 									if (iopLength >= static_cast<std::uint16_t>(numberOfLanguagesToFollow * 2))
 									{
+										// Any two letters are kept, as Table B.2 asks to accept all combinations of a-z and A-Z
+										std::vector<std::string> languageCodes;
+										languageCodes.reserve(numberOfLanguagesToFollow);
 										for (std::uint_fast8_t i = 0; i < numberOfLanguagesToFollow; i++)
 										{
 											std::string langCode;
@@ -222,7 +225,9 @@ namespace isobus
 											iopLength -= 2;
 											iopData += 2;
 											LOG_DEBUG("[WS]: IOP Language parsed: " + langCode);
+											languageCodes.push_back(std::move(langCode));
 										}
+										tempObject->set_language_codes(std::move(languageCodes));
 										retVal = true;
 									}
 									else
@@ -1751,9 +1756,7 @@ namespace isobus
 						tempObject->set_colour(iopData[3]);
 						tempObject->set_size(static_cast<FontAttributes::FontSize>(iopData[4]));
 
-						if ((iopData[5] <= static_cast<std::uint8_t>(FontAttributes::FontType::ISO8859_7)) &&
-						    (iopData[5] != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_1)) &&
-						    (iopData[5] != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_2)))
+						if (FontAttributes::get_is_valid_type(iopData[5]))
 						{
 							tempObject->set_type(static_cast<FontAttributes::FontType>(iopData[5]));
 							tempObject->set_style(iopData[6]);
