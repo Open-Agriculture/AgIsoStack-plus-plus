@@ -373,6 +373,12 @@ namespace isobus
 		/// @param[in] requestor The control function requesting screen capture
 		virtual void screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor);
 
+		/// @brief Tells if the VT shows one of its own User-Layout Data Masks (ISO 11783-6 4.7.2)
+		/// @details While it does, the VT owns the Data Mask: Select Input Object commands fail with "any other error"
+		/// (4.7.13 a), and a working set whose object pool was accepted is not made the active working set by update().
+		/// @returns true while a User-Layout Data Mask is shown. The default implementation returns false.
+		virtual bool get_is_user_layout_shown() const;
+
 		/// @brief This function returns the Background colour of VT’s User-Layout Data Masks
 		/// Used in the Get Window Mask Data response
 		/// @returns The background color on the datamasks

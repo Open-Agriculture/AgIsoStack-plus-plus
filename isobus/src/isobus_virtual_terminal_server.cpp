@@ -466,6 +466,11 @@ namespace isobus
 		activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSet->get_working_set_object())->get_active_mask();
 	}
 
+	bool VirtualTerminalServer::get_is_user_layout_shown() const
+	{
+		return false;
+	}
+
 	std::uint8_t VirtualTerminalServer::get_user_layout_datamask_bg_color() const
 	{
 		LOG_ERROR("[VT Server]: The Get User Layout Datamask background color is not implemented, returning with black");
@@ -2435,7 +2440,12 @@ namespace isobus
 
 				std::uint8_t errorBitfield = 0;
 
-				if (!isInputObject)
+				// The VT owns a shown User-Layout Data Mask, so no working set selects an input object (ISO 11783-6 4.7.13 a)
+				if (get_is_user_layout_shown())
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::AnyOtherError));
+				}
+				else if (!isInputObject)
 				{
 					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidObjectID));
 				}
@@ -4265,7 +4275,8 @@ namespace isobus
 		// Called after the loop, so the application can change the working set list. Offers first, as a parse callback can delete a pool
 		for (const auto &ws : selectableWorkingSets)
 		{
-			if (NULL_CAN_ADDRESS == activeWorkingSetMasterAddress)
+			// Not while the VT shows its own User-Layout Data Mask (ISO 11783-6 4.7.2)
+			if ((NULL_CAN_ADDRESS == activeWorkingSetMasterAddress) && (!get_is_user_layout_shown()))
 			{
 				select_working_set(ws);
 			}
