@@ -1345,72 +1345,126 @@ namespace isobus
 					{
 						case VirtualTerminalObjectType::InputBoolean:
 						{
-							std::static_pointer_cast<InputBoolean>(lTargetObject)->set_value(get_byte(value, 0));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<InputBoolean>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != targetObject->get_value());
+							targetObject->set_value(get_byte(value, 0));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::InputNumber:
 						{
-							std::static_pointer_cast<InputNumber>(lTargetObject)->set_value(value);
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<InputNumber>(lTargetObject);
+							const bool valueChanged = (value != targetObject->get_value());
+							targetObject->set_value(value);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::InputList:
 						{
-							std::static_pointer_cast<InputList>(lTargetObject)->set_value(get_byte(value, 0));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<InputList>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != targetObject->get_value());
+							targetObject->set_value(get_byte(value, 0));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputNumber:
 						{
-							std::static_pointer_cast<OutputNumber>(lTargetObject)->set_value(value);
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputNumber>(lTargetObject);
+							const bool valueChanged = (value != targetObject->get_value());
+							targetObject->set_value(value);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputList:
 						{
-							std::static_pointer_cast<OutputList>(lTargetObject)->set_value(get_byte(value, 0));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputList>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != targetObject->get_value());
+							targetObject->set_value(get_byte(value, 0));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputMeter:
 						{
-							std::static_pointer_cast<OutputMeter>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputMeter>(lTargetObject);
+							const bool valueChanged = (get_low_16_bits(value) != targetObject->get_value());
+							targetObject->set_value(get_low_16_bits(value));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputLinearBarGraph:
 						{
-							std::static_pointer_cast<OutputLinearBarGraph>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputLinearBarGraph>(lTargetObject);
+							const bool valueChanged = (get_low_16_bits(value) != targetObject->get_value());
+							targetObject->set_value(get_low_16_bits(value));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputArchedBarGraph:
 						{
-							std::static_pointer_cast<OutputArchedBarGraph>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputArchedBarGraph>(lTargetObject);
+							const bool valueChanged = (get_low_16_bits(value) != targetObject->get_value());
+							targetObject->set_value(get_low_16_bits(value));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::NumberVariable:
 						{
-							std::static_pointer_cast<NumberVariable>(lTargetObject)->set_value(value);
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<NumberVariable>(lTargetObject);
+							const bool valueChanged = (value != targetObject->get_value());
+							targetObject->set_value(value);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
@@ -1422,8 +1476,14 @@ namespace isobus
 							// The VT may detect an invalid reference right away and then answers "invalid value" (ISO 11783-6 4.6.11.5)
 							if ((NULL_OBJECT_ID == pointedObjectId) || (nullptr != managedWorkingSet->get_object_by_id(pointedObjectId)))
 							{
-								std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(pointedObjectId);
-								onRepaintEventDispatcher.call(managedWorkingSet);
+								auto targetObject = std::static_pointer_cast<ObjectPointer>(lTargetObject);
+								const bool valueChanged = (pointedObjectId != targetObject->get_value());
+								targetObject->set_value(pointedObjectId);
+
+								if (valueChanged)
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
 								send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 								notify_focus_lost_if_removed(managedWorkingSet);
 							}
@@ -1489,9 +1549,16 @@ namespace isobus
 
 				if (isContainer && (data[3] <= 1))
 				{
-					std::static_pointer_cast<Container>(targetObject)->set_hidden(0 == data[3]);
+					auto container = std::static_pointer_cast<Container>(targetObject);
+					const bool visibilityChanged = ((0 == data[3]) != container->get_hidden());
+					container->set_hidden(0 == data[3]);
 					send_hide_show_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-					onRepaintEventDispatcher.call(managedWorkingSet);
+
+					// Working sets often send the state of their objects cyclically, and a repaint can be costly for the application
+					if (visibilityChanged)
+					{
+						onRepaintEventDispatcher.call(managedWorkingSet);
+					}
 
 					if (0 == data[3])
 					{
