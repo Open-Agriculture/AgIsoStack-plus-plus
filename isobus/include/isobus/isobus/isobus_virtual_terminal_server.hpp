@@ -123,6 +123,8 @@ namespace isobus
 		bool send_select_input_object_message(std::uint16_t objectId, bool isObjectSelected, bool isObjectOpenForInput, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the VT ESC message, when the operator or the VT aborts input
+		/// @details When the operator aborts the input, also run the object's On ESC macros with process_macro() and EventID::OnESC.
+		/// The server does that itself for an input it aborts through abort_input().
 		/// @param[in] objectId Object ID where input was aborted, or NULL_OBJECT_ID if an error bit is set
 		/// @param[in] errorBitfield 0, bit 0 if no input field is open, or bit 4 for any other error
 		/// @param[in] destination The control function to send the message to
@@ -334,6 +336,7 @@ namespace isobus
 		/// and send VT Select Input Object with the object deselected, but not the VT ESC message. If no input is open, send nothing and
 		/// return NULL_OBJECT_ID, the server then deselects the focused object itself.
 		/// @param[in] workingSet The working set that sent the ESC command
+		/// The server runs the On ESC macros of the object returned.
 		/// @returns The object ID of the object whose input was aborted, or NULL_OBJECT_ID if no object was open for input
 		virtual std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) = 0;
 
@@ -1114,6 +1117,11 @@ namespace isobus
 		/// @details The open input is closed through abort_input() and a VT ESC message is sent for the object it returns, otherwise a focused object is deselected.
 		/// @param[in] workingSet The working set that lost its focus
 		void notify_focus_lost(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Runs the On ESC macros of an object whose input abort_input() aborted
+		/// @param[in] workingSet The working set of the object
+		/// @param[in] objectId The object returned by abort_input(), nothing runs for NULL_OBJECT_ID
+		void process_esc_macros(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId);
 
 		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown on the active mask,
 		/// or replaced by the pool parse that just finished
