@@ -284,12 +284,15 @@ namespace isobus
 				// The CTS was sent to us as the originator of a transfer of this PGN
 				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress, ConnectionAbortSenderRole::Originator);
 			}
-			else if (nextPacketNumber > session->get_total_number_of_packets())
+			else if ((nextPacketNumber > session->get_total_number_of_packets()) ||
+			         ((0 != packetsToBeSent) &&
+			          ((0 == nextPacketNumber) || (nextPacketNumber > session->get_last_packet_number() + 1))))
 			{
 				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
 				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
 			}
-			else if (StateMachineState::WaitForClearToSend != session->state)
+			else if ((StateMachineState::WaitForClearToSend != session->state) &&
+			         (StateMachineState::WaitForEndOfMessageAcknowledge != session->state))
 			{
 				// The session exists, but we're not in the right state to receive a CTS, so we must abort
 				LOG_WARNING("[TP]: Received a Clear To Send (CTS) message for 0x%05X, but not expecting one, aborting session.", parameterGroupNumber);
@@ -297,14 +300,21 @@ namespace isobus
 			}
 			else
 			{
-				session->set_acknowledged_packet_number(nextPacketNumber - 1);
-				session->set_cts_number_of_packets(packetsToBeSent);
-
 				// If 0 was sent as the packet number, they want us to wait.
 				// Just sit here in this state until we get a non-zero packet count
 				if (0 != packetsToBeSent)
 				{
+					// The receiver may ask again for packets we already sent (retransmission),
+					// so continue with the packet it asks for instead of the one after our last packet.
+					session->set_last_sequency_number(nextPacketNumber - 1);
+					session->set_acknowledged_packet_number(nextPacketNumber - 1);
+					session->set_cts_number_of_packets(packetsToBeSent);
 					session->set_state(StateMachineState::SendDataTransferPackets);
+				}
+				else
+				{
+					session->set_cts_number_of_packets(0);
+					session->set_state(StateMachineState::WaitForClearToSend);
 				}
 			}
 		}
