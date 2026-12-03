@@ -1719,3 +1719,116 @@ TEST_F(CoreTest, PgnRequestCallbackIsToldWhereTheRequestWasSent)
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 	CANHardwareInterface::set_number_of_can_channels(0);
 }
+
+static std::uint32_t count_frames_with_identifier(VirtualCANPlugin &plugin, std::uint32_t identifier)
+{
+	std::uint32_t count = 0;
+	CANMessageFrame frame;
+	while (!plugin.get_queue_empty())
+	{
+		plugin.read_frame(frame);
+		if (identifier == frame.identifier)
+		{
+			count++;
+		}
+	}
+	return count;
+}
+
+static std::shared_ptr<InternalControlFunction> claim_address_now(std::uint8_t address, test_helpers::TestTimeSource &timeSource)
+{
+	auto internalECU = CANNetworkManager::CANNetwork.create_internal_control_function(test_helpers::find_available_name(0), 0, address);
+	for (std::uint32_t i = 0; (i < 1000) && (!internalECU->get_address_valid()); i++)
+	{
+		timeSource.update_for_ms(1);
+	}
+	EXPECT_EQ(address, internalECU->get_address());
+	return internalECU;
+}
+
+TEST_F(CoreTest, MessagesAfterAnAddressClaimAreHeldBackForTheSilence)
+{
+	// After claiming an address of 128 to 247 a CF sends nothing else for 250 ms (ISO 11783-5)
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x90, time_source);
+	const std::uint32_t claimTime = SystemTiming::get_timestamp_ms();
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+
+	std::uint32_t framesDuringTheSilence = 0;
+	while (SystemTiming::get_time_elapsed_ms(claimTime) < 249)
+	{
+		time_source.update_for_ms(1);
+		framesDuringTheSilence += count_frames_with_identifier(plugin, 0x18FF0090);
+	}
+	EXPECT_EQ(0u, framesDuringTheSilence);
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS);
+	EXPECT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_EQ(1u, count_frames_with_identifier(plugin, 0x18FF0090));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, NoSilenceAfterClaimingAnAddressBelow128)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x51, time_source);
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	time_source.update_for_ms(2);
+	EXPECT_EQ(1u, count_frames_with_identifier(plugin, 0x18FF0051));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, NoSilenceAfterAReclaimOfTheSameAddress)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x91, time_source);
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS);
+	request_address_claim(internalECU);
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_EQ(InternalControlFunction::State::AddressClaimingComplete, internalECU->get_current_state());
+	drain_frames(plugin);
+
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	time_source.update_for_ms(2);
+	EXPECT_EQ(1u, count_frames_with_identifier(plugin, 0x18FF0091));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, HeldBackMessagesOfADeactivatedControlFunctionAreDropped)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x92, time_source);
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	internalECU.reset();
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 10);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x18FF0092));
+
+	CANHardwareInterface::stop();
+}
