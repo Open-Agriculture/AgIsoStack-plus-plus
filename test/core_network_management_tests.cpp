@@ -1719,3 +1719,48 @@ TEST_F(CoreTest, PgnRequestCallbackIsToldWhereTheRequestWasSent)
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 	CANHardwareInterface::set_number_of_can_channels(0);
 }
+
+static void count_received_message(const CANMessage &, void *parent)
+{
+	(*static_cast<std::uint32_t *>(parent))++;
+}
+
+TEST_F(CoreTest, ReceivedMessagesPerUpdateCanBeLimited)
+{
+	constexpr std::uint32_t PROPRIETARY_B_PGN = 0xFF00;
+	std::uint32_t receivedCount = 0;
+	CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(PROPRIETARY_B_PGN, count_received_message, &receivedCount);
+	CANNetworkManager::CANNetwork.update(); // Make sure the network manager is initialized
+
+	CANMessageFrame testFrame = {};
+	testFrame.dataLength = 8;
+	testFrame.channel = 0;
+	testFrame.isExtendedFrame = true;
+	testFrame.identifier = 0x18FF00FE;
+	auto receive_frames = [&testFrame](std::uint32_t count) {
+		for (std::uint32_t i = 0; i < count; i++)
+		{
+			CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+		}
+	};
+
+	// No limit by default: every queued message is processed in one update
+	EXPECT_EQ(0u, CANNetworkManager::CANNetwork.get_configuration().get_max_number_of_received_messages_per_update());
+	receive_frames(50);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(50u, receivedCount);
+
+	// With a limit, the rest stays queued for the next updates
+	CANNetworkManager::CANNetwork.get_configuration().set_max_number_of_received_messages_per_update(32);
+	receivedCount = 0;
+	receive_frames(50);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(32u, receivedCount);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(50u, receivedCount);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(50u, receivedCount);
+
+	CANNetworkManager::CANNetwork.get_configuration().set_max_number_of_received_messages_per_update(0);
+	CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(PROPRIETARY_B_PGN, count_received_message, &receivedCount);
+}

@@ -197,6 +197,86 @@ TEST(HARDWARE_INTERFACE_TESTS, FrameListenerCanCallTheInterface)
 	CANHardwareInterface::set_number_of_can_channels(0);
 }
 
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+/// @brief A driver that receives frames back to back for as long as the test lets it
+class StreamingPlugin : public CANHardwarePlugin
+{
+public:
+	std::string get_name() const override
+	{
+		return "Streaming";
+	}
+	bool get_is_valid() const override
+	{
+		return isOpen;
+	}
+	void close() override
+	{
+		isOpen = false;
+	}
+	void open() override
+	{
+		isOpen = true;
+	}
+	bool read_frame(CANMessageFrame &frame) override
+	{
+		if (!streaming)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			return false;
+		}
+		frame = {};
+		frame.identifier = 0x613;
+		frame.dataLength = 1;
+		return true;
+	}
+	bool write_frame(const CANMessageFrame &) override
+	{
+		return true;
+	}
+	std::string get_last_error() const override
+	{
+		return "";
+	}
+
+	std::atomic_bool streaming = { true };
+
+private:
+	std::atomic_bool isOpen = { false };
+};
+
+TEST(HARDWARE_INTERFACE_TESTS, UpdateReturnsWhileTheDriverKeepsReceiving)
+{
+	constexpr std::size_t QUEUE_CAPACITY = 40;
+	auto device = std::make_shared<StreamingPlugin>();
+	CANHardwareInterface::set_number_of_can_channels(1, QUEUE_CAPACITY);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+	CANHardwareInterface::start(false);
+
+	// Handing on a frame takes longer than receiving the next one, so the receive thread keeps the queue filled
+	auto framesHandedOn = std::make_shared<std::atomic_size_t>(0);
+	CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([framesHandedOn](const CANMessageFrame &) {
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+		(*framesHandedOn)++;
+	});
+
+	auto finished = std::make_shared<std::promise<void>>();
+	std::future<void> result = finished->get_future();
+	std::thread([finished]() {
+		CANHardwareInterface::update();
+		finished->set_value();
+	}).detach();
+	EXPECT_EQ(std::future_status::ready, result.wait_for(std::chrono::seconds(1)));
+	EXPECT_LE(framesHandedOn->load(), QUEUE_CAPACITY);
+
+	// Lets an update() that never returned finish, so the interface can be stopped
+	device->streaming = false;
+	result.wait();
+	CANHardwareInterface::stop();
+	CANHardwareInterface::set_number_of_can_channels(0);
+}
+#endif
+
 TEST(HARDWARE_INTERFACE_TESTS, MessageFrameSentEventListener)
 {
 	auto receiver = std::make_shared<VirtualCANPlugin>();

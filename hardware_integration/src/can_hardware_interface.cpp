@@ -15,6 +15,11 @@
 #include <algorithm>
 #include <limits>
 
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+
 namespace isobus
 {
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
@@ -132,6 +137,13 @@ namespace isobus
 
 	void CANHardwareInterface::CANHardware::receive_thread_function()
 	{
+#ifdef ESP_PLATFORM
+		// FreeRTOS only yields to tasks of the same or higher priority, so during a long burst
+		// (e.g. an ETP object pool upload) this thread would starve lower priority tasks such as
+		// the idle task and trip the task watchdog. Give up a tick after every few frames.
+		constexpr std::size_t FRAMES_PER_SCHEDULER_TICK = 16;
+		std::size_t framesSinceDelay = 0;
+#endif
 		while (receiveThreadRunning)
 		{
 			if ((nullptr != frameHandler) && frameHandler->get_is_valid())
@@ -144,6 +156,14 @@ namespace isobus
 				else
 				{
 					CANHardwareInterface::updateThreadWakeupCondition.notify_all();
+#ifdef ESP_PLATFORM
+					framesSinceDelay++;
+					if (framesSinceDelay >= FRAMES_PER_SCHEDULER_TICK)
+					{
+						framesSinceDelay = 0;
+						vTaskDelay(1);
+					}
+#endif
 				}
 			}
 			else
@@ -440,9 +460,21 @@ namespace isobus
 				}
 #endif
 
-				isobus::CANMessageFrame frame;
-				while (receive_next_frame(i, frame))
+				// Hand on at most one queue's worth per update, so a driver that keeps the queue
+				// filled can't hold off the stack update and the transmit stage
+				std::size_t maxFramesHandedOn = 0;
 				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					if (i < hardwareChannels.size())
+					{
+						maxFramesHandedOn = hardwareChannels[i]->maxFramesReceivedPerUpdate;
+					}
+				}
+				isobus::CANMessageFrame frame;
+				std::size_t framesHandedOn = 0;
+				while ((framesHandedOn < maxFramesHandedOn) && receive_next_frame(i, frame))
+				{
+					framesHandedOn++;
 					frame.channel = i;
 					frameReceivedEventDispatcher.invoke(frame);
 					receive_can_message_frame_from_hardware(frame);
@@ -482,6 +514,11 @@ namespace isobus
 			std::unique_lock<std::mutex> threadLock(updateMutex);
 			updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load())); // Update with at least the periodic interval
 			update();
+#ifdef ESP_PLATFORM
+			// The receive thread wakes this thread for every frame. Leave a tick to lower
+			// priority tasks before the next update, so a long burst doesn't starve them.
+			vTaskDelay(1);
+#endif
 		}
 	}
 

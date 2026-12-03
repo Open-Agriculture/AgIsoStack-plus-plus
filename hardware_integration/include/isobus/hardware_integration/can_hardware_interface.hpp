@@ -172,7 +172,7 @@ namespace isobus
 
 			MPSCQueue<CANMessageFrame> messagesToBeTransmittedQueue; ///< Transmit message queue for a CAN channel, filled from any thread
 			SPSCQueue<CANMessageFrame> receivedMessagesQueue; ///< Receive message queue for a CAN channel
-			const std::size_t maxFramesReceivedPerUpdate; ///< Most frames update() takes from the driver in one call when there are no threads
+			const std::size_t maxFramesReceivedPerUpdate; ///< Most frames update() takes from the driver, and hands on to the stack, in one call
 		};
 
 		/// @brief Singleton instance of the CANHardwareInterface class

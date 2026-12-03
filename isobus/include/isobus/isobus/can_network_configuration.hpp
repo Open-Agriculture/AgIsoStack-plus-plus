@@ -109,6 +109,18 @@ namespace isobus
 		/// @returns The largest message size in bytes
 		std::uint32_t get_max_extended_transport_protocol_receive_size() const;
 
+		/// @brief Sets the max number of received messages the network manager processes per update.
+		/// The default is 0, which means no limit.
+		/// @details Messages over the limit stay queued for the next update. A limit keeps a long burst of
+		/// received frames, like an ETP transfer, from delaying the rest of the update, such as transport
+		/// protocol timing and transmitting, on a slow target.
+		/// @param[in] numberMessages The max number of received messages to process per update, or 0 for no limit
+		void set_max_number_of_received_messages_per_update(std::uint32_t numberMessages);
+
+		/// @brief Returns the max number of received messages the network manager processes per update
+		/// @returns The max number of received messages to process per update, 0 means no limit
+		std::uint32_t get_max_number_of_received_messages_per_update() const;
+
 	private:
 		static constexpr std::uint8_t DEFAULT_BAM_PACKET_DELAY_TIME_MS = 50; ///< The default time between BAM frames, as defined by J1939
 
@@ -119,6 +131,7 @@ namespace isobus
 		std::uint8_t numberOfPacketsPerCTSMessage = 16; ///< The number of packets per CTS message for TP sessions
 		std::uint32_t maxExtendedTransportProtocolReceiveSize = MAX_EXTENDED_TRANSPORT_PROTOCOL_MESSAGE_SIZE; ///< The largest message accepted over ETP
 		std::uint8_t numberOfPacketsPerETPCTSMessage = 16; ///< The number of packets per CTS message for ETP sessions we receive
+		std::uint32_t maxReceivedMessagesPerUpdate = 0; ///< The max number of received messages processed per network manager update, 0 for no limit
 	};
 } // namespace isobus
 
