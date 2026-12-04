@@ -8563,7 +8563,8 @@ namespace isobus
 	{
 		bool retVal = (((NULL_OBJECT_ID == auxiliaryObjectID) || ((nullptr != get_object_by_id(auxiliaryObjectID, objectPool)))) && (pointerType <= 3));
 
-		if (retVal)
+		// A NULL reference is valid and has no object to check
+		if (retVal && (NULL_OBJECT_ID != auxiliaryObjectID))
 		{
 			// Check the referenced object is valid
 			auto object = get_object_by_id(auxiliaryObjectID, objectPool);
