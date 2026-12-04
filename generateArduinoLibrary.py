@@ -99,6 +99,7 @@ filePruneList = [
 "PCANBasic.h",
 "PCBUSB.h",
 "socket_can_interface.hpp",
+"socket_can_device_list.hpp",
 "spi_hardware_plugin.hpp",
 "spi_interface_esp.hpp",
 "spi_transaction_frame.hpp",
