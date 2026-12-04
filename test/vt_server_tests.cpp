@@ -1211,7 +1211,7 @@ TEST_F(VirtualTerminalServerBusTest, NoWorkingSetIsSelectedWhileAUserLayoutDataM
 	EXPECT_TRUE(server->workingSetsOfferedForSelection.empty());
 	EXPECT_EQ(nullptr, server->get_active_working_set());
 	ASSERT_TRUE(foundStatus);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusFrame.data[1]);
+	EXPECT_EQ(0xFF, statusFrame.data[1]); // No active working set (#997)
 }
 
 TEST_F(VirtualTerminalServerBusTest, ExtendingTheActiveObjectPoolDoesNotSelectTheWorkingSetAgain)
