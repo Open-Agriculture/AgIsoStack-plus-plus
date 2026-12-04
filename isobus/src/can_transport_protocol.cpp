@@ -329,7 +329,15 @@ namespace isobus
 					// Connection on hold: wait for the next CTS; every hold CTS restarts T4
 					session->set_cts_number_of_packets(0);
 					session->set_connection_on_hold(true);
-					session->set_state(StateMachineState::WaitForClearToSend);
+					if (session->get_last_packet_number() == session->get_total_number_of_packets())
+					{
+						// All packets were sent: the connection stays open until the EOMA, so keep waiting for it (with T4)
+						session->set_state(StateMachineState::WaitForEndOfMessageAcknowledge);
+					}
+					else
+					{
+						session->set_state(StateMachineState::WaitForClearToSend);
+					}
 				}
 			}
 		}
@@ -915,7 +923,16 @@ namespace isobus
 
 			case StateMachineState::WaitForEndOfMessageAcknowledge:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_connection_on_hold())
+				{
+					// A hold CTS after the last packet: the receiver has to repeat it or send the EOMA within T4
+					if (session->get_time_since_last_update() > T4_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout tx session for 0x%05X (connection on hold, expected EOMA)", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
 					abort_session(session, ConnectionAbortReason::Timeout);
