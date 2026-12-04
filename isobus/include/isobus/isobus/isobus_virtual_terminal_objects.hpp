@@ -2667,8 +2667,9 @@ namespace isobus
 			VariableReference = 11,
 			TargetValueVariableReference = 12,
 			TargetValue = 13,
+			Value = 14, ///< Read-only, only accessible with the Get Attribute Value message
 
-			NumberOfAttributes = 14
+			NumberOfAttributes = 15
 		};
 
 		/// @brief Options that can be applied to the input number
@@ -4567,12 +4568,14 @@ namespace isobus
 		/// @brief Enumerates this object's attributes that have Attribute IDs (AID)
 		enum class AttributeName : std::uint8_t
 		{
+			Type = 0,
 			Width = 1,
 			Height = 2,
 			ScaleType = 3,
 			Options = 4,
+			Value = 5,
 
-			NumberOfAttributes = 5
+			NumberOfAttributes = 6
 		};
 
 		/// @brief Enumerates the option bits in the options bitfield for a Scale graphics object

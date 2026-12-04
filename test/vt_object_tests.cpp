@@ -3551,3 +3551,106 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2Tests)
 	auxiliaryControlDesignator->get_attribute(static_cast<std::uint8_t>(AuxiliaryControlDesignatorType2::AttributeName::PointerType), testValue);
 	EXPECT_EQ(3, testValue);
 }
+
+namespace
+{
+	void expect_attribute_ids(const VTObject &object, const std::vector<std::pair<std::uint8_t, std::uint32_t>> &expected)
+	{
+		for (const auto &entry : expected)
+		{
+			std::uint32_t testValue = 0;
+			EXPECT_TRUE(object.get_attribute(entry.first, testValue)) << "AID " << static_cast<int>(entry.first);
+			EXPECT_EQ(testValue, entry.second) << "AID " << static_cast<int>(entry.first);
+		}
+		std::uint32_t testValue = 0;
+		EXPECT_FALSE(object.get_attribute(static_cast<std::uint8_t>(expected.size()), testValue));
+	}
+} // namespace
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputGraphicAttributeIDsMatchAnnexB)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Output Meter, ISO 11783-6 Table B.35
+	OutputMeter meter;
+	meter.set_width(41);
+	meter.set_needle_colour(2);
+	meter.set_border_colour(3);
+	meter.set_arc_and_tick_colour(4);
+	meter.set_options(0x05);
+	meter.set_number_of_ticks(6);
+	meter.set_start_angle(7);
+	meter.set_end_angle(8);
+	meter.set_min_value(9);
+	meter.set_max_value(100);
+	meter.set_variable_reference(NULL_OBJECT_ID);
+	meter.set_value(50);
+	expect_attribute_ids(meter, { { 0, 17 }, { 1, 41 }, { 2, 2 }, { 3, 3 }, { 4, 4 }, { 5, 0x05 }, { 6, 6 }, { 7, 7 }, { 8, 8 }, { 9, 9 }, { 10, 100 }, { 11, NULL_OBJECT_ID }, { 12, 50 } });
+	EXPECT_FALSE(meter.set_attribute(12, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+
+	// Output Linear Bar Graph, ISO 11783-6 Table B.37
+	OutputLinearBarGraph linear;
+	linear.set_width(40);
+	linear.set_height(20);
+	linear.set_colour(3);
+	linear.set_target_line_colour(4);
+	linear.set_options(0x05);
+	linear.set_number_of_ticks(6);
+	linear.set_min_value(7);
+	linear.set_max_value(100);
+	linear.set_variable_reference(NULL_OBJECT_ID);
+	linear.set_target_value_reference(NULL_OBJECT_ID);
+	linear.set_target_value(25);
+	linear.set_value(50);
+	expect_attribute_ids(linear, { { 0, 18 }, { 1, 40 }, { 2, 20 }, { 3, 3 }, { 4, 4 }, { 5, 0x05 }, { 6, 6 }, { 7, 7 }, { 8, 100 }, { 9, NULL_OBJECT_ID }, { 10, NULL_OBJECT_ID }, { 11, 25 }, { 12, 50 } });
+	error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(linear.set_attribute(12, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+
+	// Output Arched Bar Graph, ISO 11783-6 Table B.39, object 0x4A38 of the AEF test case
+	OutputArchedBarGraph arched;
+	arched.set_width(40);
+	arched.set_height(40);
+	arched.set_colour(6);
+	arched.set_target_line_colour(0);
+	arched.set_options(0x13);
+	arched.set_start_angle(0);
+	arched.set_end_angle(90);
+	arched.set_bar_graph_width(5);
+	arched.set_min_value(0);
+	arched.set_max_value(100);
+	arched.set_variable_reference(NULL_OBJECT_ID);
+	arched.set_value(50);
+	arched.set_target_value_reference(NULL_OBJECT_ID);
+	arched.set_target_value(25);
+	expect_attribute_ids(arched, { { 0, 19 }, { 1, 40 }, { 2, 40 }, { 3, 6 }, { 4, 0 }, { 5, 0x13 }, { 6, 0 }, { 7, 90 }, { 8, 5 }, { 9, 0 }, { 10, 100 }, { 11, NULL_OBJECT_ID }, { 12, NULL_OBJECT_ID }, { 13, 25 }, { 14, 50 } });
+
+	// The value is read-only (bracketed AID), so Change Attribute rejects it
+	error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(arched.set_attribute(14, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+	EXPECT_EQ(arched.get_value(), 50);
+	EXPECT_TRUE(arched.set_attribute(13, 30, objects, error));
+	EXPECT_EQ(arched.get_target_value(), 30);
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicAttributeIDsMatchAnnexB)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Scaled Graphic, ISO 11783-6 Table B.76
+	ScaledGraphicObject scaled;
+	scaled.set_width(100);
+	scaled.set_height(50);
+	scaled.set_scale_type(0x0B);
+	scaled.set_options(0x01);
+	scaled.set_graphic_id(1234);
+	expect_attribute_ids(scaled, { { 0, 48 }, { 1, 100 }, { 2, 50 }, { 3, 0x0B }, { 4, 0x01 }, { 5, 1234 } });
+
+	// The type is read-only (bracketed AID), so Change Attribute rejects it
+	EXPECT_FALSE(scaled.set_attribute(0, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+}

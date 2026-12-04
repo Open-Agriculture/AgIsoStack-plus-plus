@@ -1559,6 +1559,81 @@ TEST_F(VirtualTerminalServerBusTest, ChangePolygonScaleInAShortFrameIsIgnored)
 	EXPECT_EQ(100, server->managedWorkingSetList.front()->get_object_by_id(2)->get_width());
 }
 
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueAnswersWithTheCurrentValue)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame widthResponse = {};
+	CANMessageFrame lineHeightResponse = {};
+
+	const bool connected = upload_pool(POLYGON_AND_LINE_OBJECT_POOL);
+	// Polygon 2 attribute 1 is its width, Line 3 attribute 3 its height
+	const bool widthAnswered = send_and_poll({ 0xB9, 0x02, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, widthResponse);
+	const bool lineHeightAnswered = send_and_poll({ 0xB9, 0x03, 0x00, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }, lineHeightResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(widthAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x02, 0x00, 0x01, 0x64, 0x00, 0x00, 0x00 }), payload_of(widthResponse));
+	ASSERT_TRUE(lineHeightAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x03, 0x00, 0x03, 0x14, 0x00, 0x00, 0x00 }), payload_of(lineHeightResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueReportsAnUnknownObjectOrAttribute)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame unknownObjectResponse = {};
+	CANMessageFrame unknownAttributeResponse = {};
+
+	const bool connected = upload_pool(POLYGON_AND_LINE_OBJECT_POOL);
+	const bool unknownObjectAnswered = send_and_poll({ 0xB9, 0xD0, 0x07, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, unknownObjectResponse);
+	const bool unknownAttributeAnswered = send_and_poll({ 0xB9, 0x02, 0x00, 0x63, 0xFF, 0xFF, 0xFF, 0xFF }, unknownAttributeResponse);
+
+	ASSERT_TRUE(connected);
+	// ISO 11783-6 F.59: object ID field 0xFFFF, the attribute ID, the requested object ID, then the error codes
+	ASSERT_TRUE(unknownObjectAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0xFF, 0xFF, 0x01, 0xD0, 0x07, 0x01, 0xFF }), payload_of(unknownObjectResponse));
+	ASSERT_TRUE(unknownAttributeAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0xFF, 0xFF, 0x63, 0x02, 0x00, 0x02, 0xFF }), payload_of(unknownAttributeResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueAnswersReadOnlyAndTypeAttributes)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	CANMessageFrame archedValueResponse = {};
+	CANMessageFrame scaledTypeResponse = {};
+	CANMessageFrame scaledValueResponse = {};
+
+	// The polygon and line pool plus Output Arched Bar Graph 6 (value 50) and Scaled Graphic 7 (no graphic), on no mask
+	std::vector<std::uint8_t> pool = POLYGON_AND_LINE_OBJECT_POOL;
+	pool.insert(pool.end(), { 0x06, 0x00, 0x13, 0x28, 0x00, 0x28, 0x00, 0x06, 0x00, 0x13, 0x00, 0x5A, 0x05, 0x00, 0x00, 0x00, 0x64, 0x00, 0xFF, 0xFF, 0x32, 0x00, 0xFF, 0xFF, 0x19, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0x07, 0x00, 0x30, 0x64, 0x00, 0x32, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00 });
+
+	const bool connected = upload_pool(pool);
+	// ISO 11783-6 Table B.39: the arched bar graph's value is the read-only attribute 14
+	const bool archedValueAnswered = send_and_poll({ 0xB9, 0x06, 0x00, 0x0E, 0xFF, 0xFF, 0xFF, 0xFF }, archedValueResponse);
+	// Table B.76: the scaled graphic's type is attribute 0, its graphic object attribute 5
+	const bool scaledTypeAnswered = send_and_poll({ 0xB9, 0x07, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, scaledTypeResponse);
+	const bool scaledValueAnswered = send_and_poll({ 0xB9, 0x07, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF }, scaledValueResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(archedValueAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x06, 0x00, 0x0E, 0x32, 0x00, 0x00, 0x00 }), payload_of(archedValueResponse));
+	ASSERT_TRUE(scaledTypeAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x07, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00 }), payload_of(scaledTypeResponse));
+	ASSERT_TRUE(scaledValueAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x07, 0x00, 0x05, 0xFF, 0xFF, 0x00, 0x00 }), payload_of(scaledValueResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueIsNotAnsweredBeforeVersion4)
+{
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(POLYGON_AND_LINE_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB9, 0x02, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	EXPECT_FALSE(answered);
+}
+
 TEST_F(VirtualTerminalServerBusTest, ChangeEndPointChangesTheLineRepaintsAndRunsItsMacro)
 {
 	std::uint32_t repaints = 0;

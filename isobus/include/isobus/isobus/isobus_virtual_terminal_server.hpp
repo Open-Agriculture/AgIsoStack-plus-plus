@@ -594,6 +594,14 @@ namespace isobus
 			AnyOtherError = 4
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a get attribute value response
+		enum class GetAttributeValueErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidAttributeID = 1,
+			AnyOtherError = 4
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in an execute macro response
 		enum class ExecuteMacroResponseErrorBit : std::uint8_t
 		{
@@ -1007,6 +1015,16 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, SelectInputObjectResponse response, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to a get attribute value message
+		/// @details On an error the object ID field is 0xFFFF and the requested object ID follows the attribute ID (ISO 11783-6 F.59)
+		/// @param[in] objectID The object ID from the request
+		/// @param[in] attributeID The attribute ID from the request
+		/// @param[in] value The current value of the attribute, ignored if an error bit is set
+		/// @param[in] errorBitfield An error bitfield, 0 if the value was read
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to the ESC command
 		/// @param[in] objectID The object ID where input was aborted, or NULL_OBJECT_ID if an error bit is set
