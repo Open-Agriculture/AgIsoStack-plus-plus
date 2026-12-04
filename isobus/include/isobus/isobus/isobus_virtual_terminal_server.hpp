@@ -456,8 +456,12 @@ namespace isobus
 
 		/// @brief Returns the event dispatcher for when an object is focused
 		/// The object ID is NULL_OBJECT_ID when the working set removed the focus.
-		/// When the bool is true the working set asked to open the object for input. If you open it, call
-		/// set_object_open_for_input() on the working set, otherwise the server does not know an input is open.
+		/// When the bool is true the working set opened the object for input with the Select Input Object command.
+		/// The server has already marked it with set_object_open_for_input(), so open your input editor for it.
+		/// If your VT has no data input for the object, for example an Input Boolean (ISO 11783-6:2018 F.6),
+		/// clear it with set_object_open_for_input(NULL_OBJECT_ID), and the response reports the object only selected.
+		/// Until abort_input() or the operator closes it, the server answers a disable of it with an error.
+		/// The server sends the Select Input Object response, so send no VT Select Input Object message for it.
 		/// @returns The event dispatcher for when an object is focused
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_focus_object_event_dispatcher();
 

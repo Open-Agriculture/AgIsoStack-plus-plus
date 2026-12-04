@@ -2497,6 +2497,11 @@ namespace isobus
 				{
 					const bool openForInput = (0 == option);
 					managedWorkingSet->set_object_focus(objectID);
+					if (openForInput)
+					{
+						// The response reports the object opened for edit, so an ESC command or a disable of it refer to this input (ISO 11783-6:2018 4.6.17 Table 5)
+						managedWorkingSet->set_object_open_for_input(objectID);
+					}
 					LOG_DEBUG("[VT Server]: Client %u select input object %u, open for input: %u", managedWorkingSet->get_control_function()->get_address(), objectID, openForInput);
 					onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, openForInput);
 
@@ -2506,7 +2511,9 @@ namespace isobus
 					}
 					else
 					{
-						send_select_input_object_response(objectID, 0, openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
+						// The application can leave an object it has no data input for only selected, such as an Input Boolean (F.6)
+						const bool openedForEdit = openForInput && (objectID == managedWorkingSet->get_object_open_for_input());
+						send_select_input_object_response(objectID, 0, openedForEdit ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
 						process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
 					}
 				}
