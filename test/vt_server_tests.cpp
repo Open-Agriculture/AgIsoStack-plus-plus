@@ -2747,6 +2747,49 @@ TEST_F(VirtualTerminalServerWorkingSetMemberTest, MasterOnlyCommandsFromAMemberA
 	EXPECT_TRUE(server->storedVersion.empty());
 }
 
+// ISO 11783-6 4.6.2 and F.44: the object pool belongs to the master, a member can't delete it
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, DeleteObjectPoolFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	receive_from_client(internalECU, member, { 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0xB2, groupFunctionValue);
+	ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+// ISO 11783-6 4.6.9: only a master sends working set maintenance, an initiating one from a member starts no working set
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, InitiatingMaintenanceFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	receive_from_client(internalECU, member, { 0xFF, 0x01, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0xFF, groupFunctionValue);
+	ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_EQ(client, server->managedWorkingSetList.front()->get_control_function());
+}
+
+// ISO 11783-6 Table 1, configuration 4: handlers that used to answer the master answer the originating member
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, ChangeActiveMaskFromAMemberIsAnsweredToTheMemberWhenBothAreVersion4OrLater)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xAD, response));
+	EXPECT_EQ(member->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x02, response.data[3]); // This pool has only the working set object, so mask 1000 is an invalid mask object ID
+}
+
 TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 {
 	ASSERT_TRUE(server->send_esc_message(0x1234, 0, client));

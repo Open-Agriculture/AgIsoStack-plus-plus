@@ -1183,7 +1183,7 @@ namespace isobus
 
 		/// @brief Checks if only a working set master, not a member, may send a command (ISO 11783-6 4.6.2, C.1 and E.1.1)
 		/// @param[in] function The function code of the command
-		/// @returns true for the object pool transfer, non-volatile version and working set maintenance messages
+		/// @returns true for the object pool transfer, Delete Object Pool, non-volatile version and working set maintenance messages
 		static bool is_working_set_master_only_command(std::uint8_t function);
 
 		/// @brief Processes a command from a working set member on the object pool of its master (ISO 11783-6 4.6.2).
