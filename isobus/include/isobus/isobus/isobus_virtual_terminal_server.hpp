@@ -1257,6 +1257,20 @@ namespace isobus
 		/// @brief The first error found in the objects that a mask shows
 		struct ShownObjectError
 		{
+			/// @brief Constructs an empty error, which reports no object
+			ShownObjectError() = default;
+
+			/// @brief Constructs an error, also from a braced list, which C++11 doesn't allow for a struct with member initializers
+			/// @param[in] newErrorCodes A bitfield of ShownMaskErrorBit
+			/// @param[in] newObjectID The missing child or pointer target, or the object with the faulty reference or error
+			/// @param[in] newParentObjectID The parent or Object Pointer that references the object
+			ShownObjectError(std::uint8_t newErrorCodes, std::uint16_t newObjectID, std::uint16_t newParentObjectID) :
+			  errorCodes(newErrorCodes),
+			  objectID(newObjectID),
+			  parentObjectID(newParentObjectID)
+			{
+			}
+
 			std::uint8_t errorCodes = 0; ///< A bitfield of ShownMaskErrorBit
 			std::uint16_t objectID = NULL_OBJECT_ID; ///< The missing child or pointer target, or the object with the faulty reference or error, a missing object is preferred
 			std::uint16_t parentObjectID = NULL_OBJECT_ID; ///< The parent or Object Pointer that references objectID
