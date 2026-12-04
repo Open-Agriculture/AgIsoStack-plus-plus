@@ -213,9 +213,15 @@ namespace isobus
 		/// @returns The number of y pixels (height) of your data key mask render area
 		virtual std::uint16_t get_data_mask_area_size_y_pixels() const = 0;
 
-		/// @brief This function is called from update() when an End of Object Pool message was answered with an error
+		/// @brief This function is called from update() when an End of Object Pool message was answered with an error,
+		/// or when a mask showed a missing object and its pool was deleted (see validate_shown_masks()), also when a runtime update of the pool
+		/// leaves the shown masks of the active working set with a missing object, which the End of Object Pool response reports
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
 		/// It is not called for a pool deleted by a Delete Object Pool command.
+		/// For a mask that showed a missing object, errorCodes has bit 0 set and objectPoolErrorCodes has "unknown object reference" and
+		/// "object pool was deleted from volatile memory" set. For a missing child or Object Pointer target, faultingObjectID is the missing object and
+		/// parentIDOfFaultingObject the object that references it. For a missing variable, attribute object, fill pattern or macro, faultingObjectID is
+		/// the object that references it and parentIDOfFaultingObject the parent of that object.
 		/// @param[in] workingSet The working set that is suspended
 		/// @param[in] errorCodes Byte 2 of the response: bit 0 = errors in the object pool, bit 1 = the VT ran out of memory, bit 4 = any other error
 		/// @param[in] parentIDOfFaultingObject The parent object ID of the faulty object, or NULL_OBJECT_ID
@@ -662,6 +668,16 @@ namespace isobus
 			ObjectPoolWasDeletedFromVolatileMemory = 3
 		};
 
+		/// @brief Enumerates the bit indices of the error codes in the VT Change Active Mask and VT Change Soft Key Mask messages
+		/// (ISO 11783-6:2018, H.14 and H.16)
+		enum class ShownMaskErrorBit : std::uint8_t
+		{
+			MissingObjects = 2,
+			MaskOrChildObjectHasErrors = 3,
+			AnyOtherError = 4,
+			PoolBeingDeleted = 5
+		};
+
 		/// @brief Enumerates the possible values of the Screen Capture command Item Requested field
 		enum class ScreenCaptureItem
 		{
@@ -742,6 +758,23 @@ namespace isobus
 		/// @param[in] workingSet The working set that owns the mask
 		/// @returns The Soft Key Mask, or nullptr if the object is no Data or Alarm Mask or has no Soft Key Mask
 		static std::shared_ptr<VTObject> get_soft_key_mask_of(const std::shared_ptr<VTObject> &mask, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Checks the objects that the active Data or Alarm Mask of a working set and its Soft Key Mask show,
+		/// before they are drawn (ISO 11783-6:2018, 4.6.11.5, H.14 and H.16)
+		/// @details The server calls this for the active working set after a command changed what its masks show:
+		/// Change Active Mask, Change Soft Key Mask, Change Numeric Value of an Object Pointer, Change Attribute and Hide/Show Object,
+		/// also when a macro runs them. Call it yourself when you show a working set whose masks the server has not checked yet.
+		/// Each object the masks show, through children, Object Pointers and chains of them, has to exist. So have the objects they reference by
+		/// attributes and macros: variables, Font, Line, Fill and Input Attributes, the fill pattern of a Fill Attributes object, the graphic of a
+		/// Scaled Graphic and the macros. A NULL reference is not checked. Hidden Containers are skipped,
+		/// and an Object Pointer to the NULL object ID shows nothing. A missing object is reported with the VT Change Active Mask message
+		/// or, for the Soft Key Mask, the VT Change Soft Key Mask message, with "missing objects" and "pool being deleted".
+		/// The object pool is then deleted from volatile memory, and update() calls object_pool_deleted() and suspend_working_set().
+		/// An object of a type its parent can't show, a reference to an object of the wrong type and an object that is not valid otherwise
+		/// only set "mask or child object has errors", and the pool is kept.
+		/// @param[in] workingSet The working set whose active mask is checked
+		/// @returns false if a missing object was found and the object pool was deleted, otherwise true
+		bool validate_shown_masks(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief Returns the priority to use, depending on the VT version
 		/// @returns The priority to use, depending on the VT version
@@ -1221,6 +1254,69 @@ namespace isobus
 		/// @param[in] failure The response, which is ignored unless it reported an error
 		void report_suspension(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const EndOfObjectPoolFailure &failure);
 
+		/// @brief The first error found in the objects that a mask shows
+		struct ShownObjectError
+		{
+			/// @brief Constructs an empty error, which reports no object
+			ShownObjectError() = default;
+
+			/// @brief Constructs an error, also from a braced list, which C++11 doesn't allow for a struct with member initializers
+			/// @param[in] newErrorCodes A bitfield of ShownMaskErrorBit
+			/// @param[in] newObjectID The missing child or pointer target, or the object with the faulty reference or error
+			/// @param[in] newParentObjectID The parent or Object Pointer that references the object
+			ShownObjectError(std::uint8_t newErrorCodes, std::uint16_t newObjectID, std::uint16_t newParentObjectID) :
+			  errorCodes(newErrorCodes),
+			  objectID(newObjectID),
+			  parentObjectID(newParentObjectID)
+			{
+			}
+
+			std::uint8_t errorCodes = 0; ///< A bitfield of ShownMaskErrorBit
+			std::uint16_t objectID = NULL_OBJECT_ID; ///< The missing child or pointer target, or the object with the faulty reference or error, a missing object is preferred
+			std::uint16_t parentObjectID = NULL_OBJECT_ID; ///< The parent or Object Pointer that references objectID
+		};
+
+		/// @brief Checks the objects that a mask shows, see validate_shown_masks()
+		/// @param[in] workingSet The working set that owns the mask
+		/// @param[in] maskObjectID The Data, Alarm or Soft Key Mask, which has to exist
+		/// @returns The error codes, and the object they are about
+		static ShownObjectError find_shown_object_error(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t maskObjectID);
+
+		/// @brief Finds a missing object that the active Data or Alarm Mask of a working set or its Soft Key Mask shows, see validate_shown_masks()
+		/// @param[in] workingSet The working set whose active mask is checked
+		/// @returns The missing object and the object that references it, or no error codes if nothing is missing
+		static ShownObjectError find_missing_shown_object(VirtualTerminalServerManagedWorkingSet &workingSet);
+
+		/// @brief Rejects a runtime update of the object pool of the active working set, after which its masks show a missing object
+		/// @details Answers the End of Object Pool message with the error and deletes the whole object pool (ISO 11783-6:2018 C.2.6).
+		/// The next update() calls object_pool_deleted() and suspend_working_set().
+		/// @param[in] workingSet The working set whose update is rejected
+		/// @param[in] missing The missing object and the object that references it
+		void reject_object_pool_update(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const ShownObjectError &missing);
+
+		/// @brief Sends the VT Change Active Mask message (ISO 11783-6:2018, H.14)
+		/// @param[in] maskObjectID The active mask
+		/// @param[in] error The error codes and the object they are about
+		/// @param[in] destination The working set master
+		/// @returns true if the message was sent, otherwise false
+		bool send_vt_change_active_mask_message(std::uint16_t maskObjectID, const ShownObjectError &error, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends the VT Change Soft Key Mask message (ISO 11783-6:2018, H.16)
+		/// @param[in] maskObjectID The Data or Alarm Mask
+		/// @param[in] softKeyMaskObjectID The Soft Key Mask of that mask
+		/// @param[in] errorCodes A bitfield of ShownMaskErrorBit
+		/// @param[in] destination The working set master
+		/// @returns true if the message was sent, otherwise false
+		bool send_vt_change_soft_key_mask_message(std::uint16_t maskObjectID, std::uint16_t softKeyMaskObjectID, std::uint8_t errorCodes, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Asks for validate_shown_masks() once the current command is done, if the working set is the active one
+		/// @param[in] workingSet The working set whose masks a command changed
+		void request_shown_mask_validation(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Runs validate_shown_masks() for the active working set, if a command asked for it
+		void validate_shown_masks_if_requested();
+
+		bool shownMaskValidationRequested = false; ///< Set by request_shown_mask_validation(), only used on the thread that calls update()
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, UnexpectedShutdownReason>> pendingShutdowns; ///< Shut down working sets that the application has not been told about yet
 		std::vector<PendingObjectPoolDeletion> pendingObjectPoolDeletions; ///< Object pool deletions that update() has not passed to object_pool_deleted() yet
 		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<NAME>>> workingSetMembers; ///< The members each working set master announced with Working Set Member messages

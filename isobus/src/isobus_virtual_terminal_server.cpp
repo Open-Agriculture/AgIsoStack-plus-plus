@@ -16,6 +16,7 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iomanip>
 #include <limits>
@@ -856,6 +857,480 @@ namespace isobus
 		return (NULL_OBJECT_ID == softKeyMaskID) ? nullptr : workingSet->get_object_by_id(softKeyMaskID);
 	}
 
+	/// @brief Checks if an Object Pointer can show an object of this type in a parent of a type
+	/// @details The allowed types depend on the parent of the Object Pointer (ISO 11783-6:2018, 4.6.11.5).
+	/// A Soft Key Mask shows Keys, every other parent the objects that can be drawn.
+	/// @param[in] parentType The type of the object that holds the Object Pointer
+	/// @param[in] targetType The type of the object it points to
+	/// @returns true if the parent can show the object
+	static bool is_allowed_object_pointer_target(VirtualTerminalObjectType parentType, VirtualTerminalObjectType targetType)
+	{
+		bool retVal = false;
+
+		if (VirtualTerminalObjectType::SoftKeyMask == parentType)
+		{
+			retVal = (VirtualTerminalObjectType::Key == targetType);
+		}
+		else
+		{
+			switch (targetType)
+			{
+				case VirtualTerminalObjectType::WorkingSet:
+				case VirtualTerminalObjectType::Container:
+				case VirtualTerminalObjectType::Button:
+				case VirtualTerminalObjectType::InputBoolean:
+				case VirtualTerminalObjectType::InputString:
+				case VirtualTerminalObjectType::InputNumber:
+				case VirtualTerminalObjectType::InputList:
+				case VirtualTerminalObjectType::OutputString:
+				case VirtualTerminalObjectType::OutputNumber:
+				case VirtualTerminalObjectType::OutputList:
+				case VirtualTerminalObjectType::OutputLine:
+				case VirtualTerminalObjectType::OutputRectangle:
+				case VirtualTerminalObjectType::OutputEllipse:
+				case VirtualTerminalObjectType::OutputPolygon:
+				case VirtualTerminalObjectType::OutputMeter:
+				case VirtualTerminalObjectType::OutputLinearBarGraph:
+				case VirtualTerminalObjectType::OutputArchedBarGraph:
+				case VirtualTerminalObjectType::GraphicsContext:
+				case VirtualTerminalObjectType::Animation:
+				case VirtualTerminalObjectType::PictureGraphic:
+				case VirtualTerminalObjectType::ScaledGraphic:
+				case VirtualTerminalObjectType::AuxiliaryFunctionType2:
+				case VirtualTerminalObjectType::AuxiliaryInputType2:
+				case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
+				{
+					retVal = true;
+				}
+				break;
+
+				default:
+					break;
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief An object that another object references by an attribute, and the types it may have
+	struct AttributeReference
+	{
+		std::uint16_t objectID; ///< The referenced object, or the NULL object ID
+		std::array<VirtualTerminalObjectType, 3> allowedTypes; ///< The types the referenced object may have, repeated to fill the array
+	};
+
+	/// @brief Lists the objects that an object references by its attributes and macros (ISO 11783-6:2018, Annex B)
+	/// @details Children and Object Pointers are not listed, they are shown objects. The Soft Key Mask of a Data or Alarm Mask is not listed either.
+	/// @param[in] object The object whose references are listed
+	/// @returns The referenced objects, some of them may be the NULL object ID
+	static std::vector<AttributeReference> get_attribute_references(const VTObject &object)
+	{
+		std::vector<AttributeReference> references;
+		const auto add = [&references](std::uint16_t objectID, VirtualTerminalObjectType type, VirtualTerminalObjectType alternativeType, VirtualTerminalObjectType otherType) {
+			references.push_back({ objectID, { type, alternativeType, otherType } });
+		};
+		const auto addSingle = [&add](std::uint16_t objectID, VirtualTerminalObjectType type) { add(objectID, type, type, type); };
+
+		switch (object.get_object_type())
+		{
+			case VirtualTerminalObjectType::InputBoolean:
+			{
+				const auto &inputBoolean = static_cast<const InputBoolean &>(object);
+				addSingle(inputBoolean.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(inputBoolean.get_foreground_colour_object_id(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputString:
+			{
+				const auto &inputString = static_cast<const InputString &>(object);
+				addSingle(inputString.get_variable_reference(), VirtualTerminalObjectType::StringVariable);
+				addSingle(inputString.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+				add(inputString.get_input_attributes(), VirtualTerminalObjectType::InputAttributes, VirtualTerminalObjectType::ExtendedInputAttributes, VirtualTerminalObjectType::ExtendedInputAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputString:
+			{
+				const auto &outputString = static_cast<const OutputString &>(object);
+				addSingle(outputString.get_variable_reference(), VirtualTerminalObjectType::StringVariable);
+				addSingle(outputString.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputNumber:
+			case VirtualTerminalObjectType::OutputNumber:
+			{
+				const auto &number = static_cast<const NumberVTObject &>(object);
+				addSingle(number.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(number.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputList:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputMeter:
+			{
+				addSingle(static_cast<const VTObjectWithVariableReference &>(object).get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputLinearBarGraph &>(object);
+				addSingle(barGraph.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(barGraph.get_target_value_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputArchedBarGraph &>(object);
+				addSingle(barGraph.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(barGraph.get_target_value_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLine:
+			{
+				addSingle(static_cast<const OutputLine &>(object).get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputRectangle:
+			{
+				const auto &rectangle = static_cast<const OutputRectangle &>(object);
+				addSingle(rectangle.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(rectangle.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputEllipse:
+			{
+				const auto &ellipse = static_cast<const OutputEllipse &>(object);
+				addSingle(ellipse.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(ellipse.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputPolygon:
+			{
+				const auto &polygon = static_cast<const OutputPolygon &>(object);
+				addSingle(polygon.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(polygon.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::FillAttributes:
+			{
+				addSingle(static_cast<const FillAttributes &>(object).get_fill_pattern(), VirtualTerminalObjectType::PictureGraphic);
+			}
+			break;
+
+			case VirtualTerminalObjectType::ScaledGraphic:
+			{
+				add(static_cast<const ScaledGraphicObject &>(object).get_graphic_id(), VirtualTerminalObjectType::PictureGraphic, VirtualTerminalObjectType::GraphicData, VirtualTerminalObjectType::ObjectPointer);
+			}
+			break;
+
+			default:
+				break;
+		}
+
+		for (std::uint8_t i = 0; i < object.get_number_macros(); i++)
+		{
+			addSingle(object.get_macro(i).macroID, VirtualTerminalObjectType::Macro);
+		}
+		return references;
+	}
+
+	VirtualTerminalServer::ShownObjectError VirtualTerminalServer::find_shown_object_error(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t maskObjectID)
+	{
+		/// @brief An object to check, and how it is shown
+		struct ShownObject
+		{
+			std::uint16_t objectID; ///< The object to check
+			std::uint16_t referencingObjectID; ///< The parent or Object Pointer that references it
+			VirtualTerminalObjectType parentType; ///< The type of the parent that shows it, through any Object Pointers
+			bool isPointerTarget; ///< true if an Object Pointer references it, so its type is not checked by the parent
+		};
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const std::uint8_t maskOrChildObjectHasErrorsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MaskOrChildObjectHasErrors));
+		ShownObjectError error;
+		std::vector<ShownObject> stack = { { maskObjectID, NULL_OBJECT_ID, VirtualTerminalObjectType::WorkingSet, false } };
+		std::set<std::uint16_t> visited;
+		const auto &objectTree = workingSet.get_object_tree();
+
+		while ((!stack.empty()) && (0 == (error.errorCodes & missingObjectsBit)))
+		{
+			const ShownObject shown = stack.back();
+			stack.pop_back();
+
+			if ((NULL_OBJECT_ID == shown.objectID) || (!visited.insert(shown.objectID).second))
+			{
+				continue;
+			}
+
+			const auto object = workingSet.get_object_by_id(shown.objectID);
+
+			if (nullptr == object)
+			{
+				// The missing object is reported instead of a faulty one found before it
+				error = { missingObjectsBit, shown.objectID, shown.referencingObjectID };
+				continue;
+			}
+
+			const VirtualTerminalObjectType type = object->get_object_type();
+
+			if (VirtualTerminalObjectType::ExternalObjectPointer == type)
+			{
+				// It shows an object of another working set's pool
+				continue;
+			}
+
+			if (VirtualTerminalObjectType::ObjectPointer == type)
+			{
+				// A chain of Object Pointers is shown by the parent of the first one, and the NULL object ID shows nothing
+				stack.push_back({ std::static_pointer_cast<ObjectPointer>(object)->get_value(), shown.objectID, shown.parentType, true });
+				continue;
+			}
+
+			if (shown.isPointerTarget && (!is_allowed_object_pointer_target(shown.parentType, type)))
+			{
+				if (0 == error.errorCodes)
+				{
+					error = { maskOrChildObjectHasErrorsBit, shown.objectID, shown.referencingObjectID };
+				}
+				continue;
+			}
+
+			// The objects it references by attributes and macros, and those a Fill Attributes object references, have to exist.
+			// The object that holds the reference is reported, with its parent (AEF conformance test 12505).
+			std::vector<std::pair<std::shared_ptr<VTObject>, std::uint16_t>> holders = { { object, shown.referencingObjectID } };
+
+			for (std::size_t i = 0; (i < holders.size()) && (0 == (error.errorCodes & missingObjectsBit)); i++)
+			{
+				const auto holder = holders.at(i);
+
+				for (const auto &reference : get_attribute_references(*holder.first))
+				{
+					const auto target = (NULL_OBJECT_ID == reference.objectID) ? nullptr : workingSet.get_object_by_id(reference.objectID);
+
+					if (NULL_OBJECT_ID == reference.objectID)
+					{
+						// No reference, where the attribute allows it the default is used
+					}
+					else if (nullptr == target)
+					{
+						// The missing object is reported instead of a faulty one found before it
+						error = { missingObjectsBit, holder.first->get_id(), holder.second };
+						break;
+					}
+					else if (reference.allowedTypes.end() == std::find(reference.allowedTypes.begin(), reference.allowedTypes.end(), target->get_object_type()))
+					{
+						// An object of the wrong type can't be used, but the referencing object is still drawn
+						if (0 == error.errorCodes)
+						{
+							error = { maskOrChildObjectHasErrorsBit, holder.first->get_id(), holder.second };
+						}
+					}
+					else if ((VirtualTerminalObjectType::FillAttributes == target->get_object_type()) && visited.insert(reference.objectID).second)
+					{
+						holders.push_back({ target, holder.first->get_id() });
+					}
+				}
+			}
+
+			if (0 != (error.errorCodes & missingObjectsBit))
+			{
+				continue;
+			}
+
+			if ((!object->get_is_valid(objectTree)) && (0 == error.errorCodes))
+			{
+				error = { maskOrChildObjectHasErrorsBit, shown.objectID, shown.referencingObjectID };
+			}
+
+			if ((VirtualTerminalObjectType::Container == type) && std::static_pointer_cast<Container>(object)->get_hidden())
+			{
+				// A hidden Container shows nothing, its children are checked when it is shown
+				continue;
+			}
+
+			for (std::uint16_t i = object->get_number_children(); i > 0; i--)
+			{
+				stack.push_back({ object->get_child_id(static_cast<std::uint16_t>(i - 1)), shown.objectID, type, false });
+			}
+		}
+		return error;
+	}
+
+	VirtualTerminalServer::ShownObjectError VirtualTerminalServer::find_missing_shown_object(VirtualTerminalServerManagedWorkingSet &workingSet)
+	{
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const auto workingSetObject = workingSet.get_working_set_object();
+		ShownObjectError error;
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			const std::uint16_t maskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto mask = workingSet.get_object_by_id(maskObjectID);
+
+			// Like validate_shown_masks(), only a Data or Alarm Mask is checked
+			if ((nullptr != mask) &&
+			    ((VirtualTerminalObjectType::DataMask == mask->get_object_type()) || (VirtualTerminalObjectType::AlarmMask == mask->get_object_type())))
+			{
+				error = find_shown_object_error(workingSet, maskObjectID);
+
+				const std::uint16_t softKeyMaskObjectID = (VirtualTerminalObjectType::DataMask == mask->get_object_type()) ? std::static_pointer_cast<DataMask>(mask)->get_soft_key_mask() : std::static_pointer_cast<AlarmMask>(mask)->get_soft_key_mask();
+				const auto softKeyMask = workingSet.get_object_by_id(softKeyMaskObjectID);
+
+				if ((0 != (error.errorCodes & missingObjectsBit)) || (NULL_OBJECT_ID == softKeyMaskObjectID))
+				{
+					// The mask shows a missing object, or there is no Soft Key Mask
+				}
+				else if (nullptr == softKeyMask)
+				{
+					error = { missingObjectsBit, softKeyMaskObjectID, maskObjectID };
+				}
+				else if (VirtualTerminalObjectType::SoftKeyMask == softKeyMask->get_object_type())
+				{
+					error = find_shown_object_error(workingSet, softKeyMaskObjectID);
+				}
+			}
+		}
+
+		if (0 == (error.errorCodes & missingObjectsBit))
+		{
+			// Other errors leave the pool usable, and are reported when a command changes what the masks show
+			error = {};
+		}
+		return error;
+	}
+
+	void VirtualTerminalServer::reject_object_pool_update(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const ShownObjectError &missing)
+	{
+		LOG_ERROR("[VT Server]: Client %u object pool update leaves its shown masks with missing object %u of parent %u, the object pool is deleted",
+		          workingSet->get_control_function()->get_address(),
+		          missing.objectID,
+		          missing.parentObjectID);
+		remove_object_pool(workingSet);
+		send_end_of_object_pool_response(false,
+		                                 missing.parentObjectID,
+		                                 missing.objectID,
+		                                 get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::UnknownObjectReference)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)),
+		                                 workingSet->get_control_function(),
+		                                 false,
+		                                 &pendingObjectPoolDeletions.back().failure);
+	}
+
+	bool VirtualTerminalServer::validate_shown_masks(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const std::uint8_t poolBeingDeletedBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::PoolBeingDeleted));
+		const auto workingSetObject = (nullptr == workingSet) ? nullptr : workingSet->get_working_set_object();
+		std::uint16_t maskObjectID = NULL_OBJECT_ID;
+		std::shared_ptr<VTObject> mask;
+		ShownObjectError error;
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			maskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			mask = workingSet->get_object_by_id(maskObjectID);
+		}
+
+		// Only a Data or Alarm Mask is shown, Change Active Mask accepts no other object
+		if ((nullptr != mask) &&
+		    ((VirtualTerminalObjectType::DataMask == mask->get_object_type()) || (VirtualTerminalObjectType::AlarmMask == mask->get_object_type())))
+		{
+			error = find_shown_object_error(*workingSet, maskObjectID);
+
+			if (0 != error.errorCodes)
+			{
+				if (0 != (error.errorCodes & missingObjectsBit))
+				{
+					error.errorCodes |= poolBeingDeletedBit;
+				}
+				LOG_ERROR("[VT Server]: Client %u mask %u shows faulty object %u of parent %u, error codes %u",
+				          workingSet->get_control_function()->get_address(),
+				          maskObjectID,
+				          error.objectID,
+				          error.parentObjectID,
+				          error.errorCodes);
+				send_vt_change_active_mask_message(maskObjectID, error, workingSet->get_control_function());
+			}
+
+			const std::uint16_t softKeyMaskObjectID = (VirtualTerminalObjectType::DataMask == mask->get_object_type()) ? std::static_pointer_cast<DataMask>(mask)->get_soft_key_mask() : std::static_pointer_cast<AlarmMask>(mask)->get_soft_key_mask();
+
+			if ((0 == (error.errorCodes & missingObjectsBit)) && (NULL_OBJECT_ID != softKeyMaskObjectID))
+			{
+				const auto softKeyMask = workingSet->get_object_by_id(softKeyMaskObjectID);
+
+				if (nullptr == softKeyMask)
+				{
+					error = { missingObjectsBit, softKeyMaskObjectID, maskObjectID };
+				}
+				else if (VirtualTerminalObjectType::SoftKeyMask != softKeyMask->get_object_type())
+				{
+					error = { get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MaskOrChildObjectHasErrors)), softKeyMaskObjectID, maskObjectID };
+				}
+				else
+				{
+					error = find_shown_object_error(*workingSet, softKeyMaskObjectID);
+				}
+
+				if (0 != error.errorCodes)
+				{
+					if (0 != (error.errorCodes & missingObjectsBit))
+					{
+						error.errorCodes |= poolBeingDeletedBit;
+					}
+					LOG_ERROR("[VT Server]: Client %u soft key mask %u of mask %u shows faulty object %u of parent %u, error codes %u",
+					          workingSet->get_control_function()->get_address(),
+					          softKeyMaskObjectID,
+					          maskObjectID,
+					          error.objectID,
+					          error.parentObjectID,
+					          error.errorCodes);
+					send_vt_change_soft_key_mask_message(maskObjectID, softKeyMaskObjectID, error.errorCodes, workingSet->get_control_function());
+				}
+			}
+		}
+
+		// A missing object would leave the display partly drawn, so the pool is deleted (ISO 11783-6:2018, H.14 and H.16)
+		const bool isPoolDeleted = (0 != (error.errorCodes & poolBeingDeletedBit));
+
+		if (isPoolDeleted)
+		{
+			remove_object_pool(workingSet);
+			pendingObjectPoolDeletions.back().failure = { 0x01,
+				                                            error.parentObjectID,
+				                                            error.objectID,
+				                                            static_cast<std::uint8_t>(get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::UnknownObjectReference)) |
+				                                                                      get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory))) };
+		}
+		return !isPoolDeleted;
+	}
+
+	void VirtualTerminalServer::request_shown_mask_validation(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		if ((nullptr != workingSet) && (workingSet == activeWorkingSet))
+		{
+			shownMaskValidationRequested = true;
+		}
+	}
+
+	void VirtualTerminalServer::validate_shown_masks_if_requested()
+	{
+		if (shownMaskValidationRequested)
+		{
+			shownMaskValidationRequested = false;
+			if (nullptr != activeWorkingSet)
+			{
+				validate_shown_masks(activeWorkingSet);
+			}
+		}
+	}
+
 	CANIdentifier::CANPriority VirtualTerminalServer::get_priority() const
 	{
 		return (VTVersion::Version6 == get_version()) ? CANIdentifier::CANPriority::Priority5 : CANIdentifier::CANPriority::PriorityLowest7;
@@ -1401,6 +1876,10 @@ namespace isobus
 							onRepaintEventDispatcher.call(managedWorkingSet);
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 							notify_focus_lost_if_removed(managedWorkingSet);
+							if (is_shown_on_active_mask(managedWorkingSet, objectId))
+							{
+								request_shown_mask_validation(managedWorkingSet);
+							}
 						}
 						break;
 
@@ -1469,6 +1948,10 @@ namespace isobus
 					}
 					else
 					{
+						if (is_shown_on_active_mask(managedWorkingSet, objectId))
+						{
+							request_shown_mask_validation(managedWorkingSet);
+						}
 						LOG_DEBUG("[VT Server]: Client %u show object command %u", managedWorkingSet->get_control_function()->get_address(), objectId);
 						process_macro(targetObject, EventID::OnShow, targetObject->get_object_type(), managedWorkingSet);
 					}
@@ -1671,6 +2154,7 @@ namespace isobus
 							notify_focus_lost(managedWorkingSet);
 						}
 						send_change_active_mask_response(newActiveMaskObjectId, 0, managedWorkingSet->get_control_function());
+						request_shown_mask_validation(managedWorkingSet);
 						onChangeActiveMaskEventDispatcher.call(managedWorkingSet, workingSetObjectId, newActiveMaskObjectId);
 
 						// The old mask is hidden and the new one shown only when the active mask really changes on the display (ISO 11783-6:2018 4.6.18).
@@ -1966,6 +2450,10 @@ namespace isobus
 					{
 						send_change_attribute_response(objectID, 0, data.at(3), message.get_source_control_function());
 						notify_focus_lost_if_removed(managedWorkingSet);
+						if (is_shown_on_active_mask(managedWorkingSet, objectID))
+						{
+							request_shown_mask_validation(managedWorkingSet);
+						}
 						LOG_DEBUG("[VT Server]: Client %u changed object %u attribute %u to %u", managedWorkingSet->get_control_function()->get_address(), objectID, attributeID, attributeData);
 						onRepaintEventDispatcher.call(managedWorkingSet);
 						process_macro(targetObject, EventID::OnChangeAttribute, targetObject->get_object_type(), managedWorkingSet);
@@ -2258,6 +2746,10 @@ namespace isobus
 									LOG_DEBUG("[VT Server]: Client %u change soft key mask command: alarm mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
 									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, 0, message.get_source_control_function());
 									notify_focus_lost_if_removed(managedWorkingSet);
+									if (maskIsVisible)
+									{
+										request_shown_mask_validation(managedWorkingSet);
+									}
 									onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
 									changeVisibleSoftKeyMask();
 									process_macro(targetMask, EventID::OnChangeSoftKeyMask, VirtualTerminalObjectType::AlarmMask, managedWorkingSet);
@@ -2277,6 +2769,10 @@ namespace isobus
 									LOG_DEBUG("[VT Server]: Client %u change soft key mask command: data mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
 									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, 0, message.get_source_control_function());
 									notify_focus_lost_if_removed(managedWorkingSet);
+									if (maskIsVisible)
+									{
+										request_shown_mask_validation(managedWorkingSet);
+									}
 									onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
 									changeVisibleSoftKeyMask();
 									process_macro(targetMask, EventID::OnChangeSoftKeyMask, VirtualTerminalObjectType::DataMask, managedWorkingSet);
@@ -2830,10 +3326,10 @@ namespace isobus
 			case Function::VTSelectInputObjectMessage:
 			case Function::VTESCMessage:
 			case Function::VTChangeNumericValueMessage:
-			case Function::VTChangeActiveMaskMessage:
+			case Function::VTChangeActiveMaskMessage: // The VT Change Active Mask response of the working set (H.15)
 			case Function::VTChangeStringValueMessage:
 			case Function::VTControlAudioSignalTerminationMessage:
-			case Function::VTChangeSoftKeyMaskMessage:
+			case Function::VTChangeSoftKeyMaskMessage: // The VT Change Soft Key Mask response of the working set (H.17)
 			case Function::VTOnUserLayoutHideShowMessage:
 			case Function::AuxiliaryAssignmentTypeOneCommand:
 			case Function::AuxiliaryAssignmentTypeTwoCommand:
@@ -2962,6 +3458,8 @@ namespace isobus
 		{
 			rxMessageArrivalTimestamp_ms = entry.arrivalTimestamp_ms;
 			process_rx_message(entry.message, this);
+			// After the response and the macros of the command, so the masks are checked as they are shown
+			validate_shown_masks_if_requested();
 		}
 
 		// After the batch, as nothing from these clients was queued after their dropped transfer
@@ -3076,6 +3574,48 @@ namespace isobus
 			                                                        get_priority());
 		}
 		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_vt_change_active_mask_message(std::uint16_t maskObjectID, const ShownObjectError &error, std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::VTChangeActiveMaskMessage),
+			get_low_byte(maskObjectID),
+			get_high_byte(maskObjectID),
+			error.errorCodes,
+			get_low_byte(error.objectID),
+			get_high_byte(error.objectID),
+			get_low_byte(error.parentObjectID),
+			get_high_byte(error.parentObjectID)
+		};
+		return (nullptr != destination) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_vt_change_soft_key_mask_message(std::uint16_t maskObjectID, std::uint16_t softKeyMaskObjectID, std::uint8_t errorCodes, std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::VTChangeSoftKeyMaskMessage),
+			get_low_byte(maskObjectID),
+			get_high_byte(maskObjectID),
+			get_low_byte(softKeyMaskObjectID),
+			get_high_byte(softKeyMaskObjectID),
+			errorCodes,
+			0xFF,
+			0xFF
+		};
+		return (nullptr != destination) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
 	}
 
 	bool VirtualTerminalServer::send_change_attribute_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t attributeID, std::shared_ptr<ControlFunction> destination) const
@@ -4181,6 +4721,8 @@ namespace isobus
 	{
 		const std::uint32_t drainTimestamp_ms = SystemTiming::get_timestamp_ms();
 		process_rx_messages();
+		// A macro run by the application can change the masks too
+		validate_shown_masks_if_requested();
 
 		std::vector<PendingObjectPoolDeletion> deletedObjectPools;
 		deletedObjectPools.swap(pendingObjectPoolDeletions);
@@ -4241,12 +4783,21 @@ namespace isobus
 
 			if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success == processingState))
 			{
+				// A transfer to a pool that already has its working set object updates the pool at runtime (ISO 11783-6:2018 C.2.6)
+				const bool isRuntimeUpdate = (!ws->get_was_object_pool_loaded_from_non_volatile_memory()) && (nullptr != ws->get_working_set_object());
 				ws->join_parsing_thread();
 				bool success = false;
 
 				auto workingSetObject = ws->get_working_set_object();
+				// The masks of the active working set are shown, so the objects they show have to exist after the update.
+				// A missing one is an error in the update, which the End of Object Pool response reports (ISO 11783-6:2018 C.2.6, 4.6.11.5).
+				const ShownObjectError missingShownObject = (isRuntimeUpdate && (ws == activeWorkingSet)) ? find_missing_shown_object(*ws) : ShownObjectError{};
 
-				if (nullptr == workingSetObject)
+				if (0 != missingShownObject.errorCodes)
+				{
+					reject_object_pool_update(ws, missingShownObject);
+				}
+				else if (nullptr == workingSetObject)
 				{
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
@@ -4269,6 +4820,12 @@ namespace isobus
 					else
 					{
 						send_end_of_object_pool_response(true, NULL_OBJECT_ID, NULL_OBJECT_ID, 0, ws->get_control_function());
+					}
+
+					if (isRuntimeUpdate)
+					{
+						// Other errors in what the masks show are reported like after a command that changed them
+						request_shown_mask_validation(ws);
 					}
 
 					// A Load Version can replace the pool of the active working set, so its mask has to be refreshed
