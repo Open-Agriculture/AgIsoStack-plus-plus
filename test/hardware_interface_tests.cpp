@@ -228,7 +228,19 @@ public:
 		frame = {};
 		frame.identifier = 0x613;
 		frame.dataLength = 1;
+		framesRead++;
 		return true;
+	}
+
+	/// @brief Waits until the driver has read the given number of frames, or stopped streaming
+	/// @param[in] count The number of frames to wait for
+	void wait_for_frames_read(std::size_t count) const
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (streaming && (framesRead < count) && (std::chrono::steady_clock::now() < deadline))
+		{
+			std::this_thread::yield();
+		}
 	}
 	bool write_frame(const CANMessageFrame &) override
 	{
@@ -240,6 +252,7 @@ public:
 	}
 
 	std::atomic_bool streaming = { true };
+	std::atomic_size_t framesRead = { 0 }; ///< Every frame read is pushed to the receive queue, so this counts the pushes
 
 private:
 	std::atomic_bool isOpen = { false };
@@ -253,19 +266,22 @@ TEST(HARDWARE_INTERFACE_TESTS, UpdateReturnsWhileTheDriverKeepsReceiving)
 	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
 	CANHardwareInterface::start(false);
 
-	// Handing on a frame takes longer than receiving the next one, so the receive thread keeps the queue filled
+	// The queue holds QUEUE_CAPACITY - 1 frames. Handing on a frame waits until the receive thread has
+	// filled the queue again, so it never runs empty, whatever the scheduler does.
+	constexpr std::size_t QUEUE_FILL = QUEUE_CAPACITY - 1;
 	auto framesHandedOn = std::make_shared<std::atomic_size_t>(0);
-	CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([framesHandedOn](const CANMessageFrame &) {
-		std::this_thread::sleep_for(std::chrono::microseconds(200));
-		(*framesHandedOn)++;
+	CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([framesHandedOn, device](const CANMessageFrame &) {
+		const std::size_t handedOn = ++(*framesHandedOn);
+		device->wait_for_frames_read(handedOn + QUEUE_FILL);
 	});
+	device->wait_for_frames_read(QUEUE_FILL);
 
 	auto finished = std::make_shared<std::promise<bool>>();
 	std::future<bool> result = finished->get_future();
 	std::thread([finished]() {
 		finished->set_value(CANHardwareInterface::update());
 	}).detach();
-	EXPECT_EQ(std::future_status::ready, result.wait_for(std::chrono::seconds(1)));
+	EXPECT_EQ(std::future_status::ready, result.wait_for(std::chrono::seconds(10)));
 	EXPECT_LE(framesHandedOn->load(), QUEUE_CAPACITY);
 
 	// Lets an update() that never returned finish, so the interface can be stopped
