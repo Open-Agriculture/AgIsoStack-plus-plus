@@ -1444,6 +1444,163 @@ TEST_F(VirtualTerminalServerBusTest, ChangeActiveMaskRejectsObjectsOfTheWrongTyp
 	EXPECT_EQ(objectCountBeforeUnknownMask, server->managedWorkingSetList.front()->get_object_tree().size());
 }
 
+/// @brief Builds the object pool of AEF conformance test 12048
+/// @details Working Set 0 is selectable, with Data Mask 3 active. Data Mask 3 shows Container 10 and Button 11, and its Soft Key Mask 4
+/// holds only Object Pointer 8, which points to the missing object 99. Key 9 is on no mask. Data Mask 13 shows Container 15, which holds
+/// Button 19 or, if the container's child is replaced, another object, and its Soft Key Mask 14 holds Key 16.
+/// @param[in] containerChild The child of Container 15
+/// @param[in] containerHidden 1 if Container 15 is hidden, 0 if it is shown
+/// @returns The object pool, starting with the Object Pool Transfer function code
+static std::vector<std::uint8_t> create_mask_validation_pool(std::uint16_t containerChild = 19, std::uint8_t containerHidden = 0)
+{
+	std::vector<std::uint8_t> pool = { 0x11 };
+	const auto add = [&pool](std::initializer_list<std::uint8_t> object) { pool.insert(pool.end(), object); };
+
+	// Working Set 0, Data Mask 3 active, shows Object Pointer 1, which points to NULL
+	add({ 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x01, 0x00, 0x1B, 0xFF, 0xFF });
+	// Data Mask 3 with Soft Key Mask 4 shows Container 10 (empty) and Button 11 (key code 2)
+	add({ 0x03, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x0A, 0x00, 0x0A, 0x00 });
+	add({ 0x0A, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0B, 0x00, 0x06, 0x14, 0x00, 0x14, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00 });
+	// Soft Key Mask 4 holds Object Pointer 8, which points to the missing object 99, and Key 9 (key code 1) is on no mask
+	add({ 0x04, 0x00, 0x04, 0x00, 0x01, 0x00, 0x08, 0x00 });
+	add({ 0x08, 0x00, 0x1B, 0x63, 0x00 });
+	add({ 0x09, 0x00, 0x05, 0x00, 0x01, 0x00, 0x00 });
+	// Data Mask 13 with Soft Key Mask 14 shows Container 15, which holds Button 19 (key code 4) or containerChild
+	add({ 0x0D, 0x00, 0x01, 0x00, 0x0E, 0x00, 0x01, 0x00, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0F, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, containerHidden, 0x01, 0x00, static_cast<std::uint8_t>(containerChild & 0xFF), static_cast<std::uint8_t>(containerChild >> 8), 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x13, 0x00, 0x06, 0x14, 0x00, 0x14, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00 });
+	// Soft Key Mask 14 holds Key 16 (key code 3)
+	add({ 0x0E, 0x00, 0x04, 0x00, 0x01, 0x00, 0x10, 0x00 });
+	add({ 0x10, 0x00, 0x05, 0x00, 0x03, 0x00, 0x00 });
+	return pool;
+}
+
+TEST_F(VirtualTerminalServerBusTest, SoftKeyMaskShowingAMissingObjectIsReportedAndThePoolDeleted)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeSoftKeyMaskMessage = {};
+
+	// AEF conformance test 12048: the pool is accepted, and the missing object is found when the mask is shown
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0xAD, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x07, changeSoftKeyMaskMessage));
+
+	// Missing objects and pool being deleted, sent to the working set master
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x24, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(changeSoftKeyMaskMessage.identifier >> 8));
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	expect_single_suspension(0x01, 8, 99, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, ValidMasksSendNoVTChangeMaskMessages)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t changeSoftKeyMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+
+	receive_from_client(internalECU, client, { 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0x07, changeSoftKeyMaskMessages, nacks);
+	EXPECT_EQ(0U, changeSoftKeyMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_TRUE(server->suspensions.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, DataMaskShowingAMissingChildSendsVTChangeActiveMask)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Container 15 on Data Mask 13 holds the missing object 99
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool(99)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+
+	// Mask 13, missing objects and pool being deleted, object 99 of parent 15
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0x0D, 0x00, 0x24, 0x63, 0x00, 0x0F, 0x00 }), payload_of(changeActiveMaskMessage));
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x01, 15, 99, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingChildOfAHiddenContainerIsReportedWhenTheContainerIsShown)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool(99, 1)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF }, response));
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+
+	ASSERT_TRUE(send_and_poll({ 0xA0, 0x0F, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[4]);
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0x0D, 0x00, 0x24, 0x63, 0x00, 0x0F, 0x00 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ObjectPointerOfTheShownSoftKeyMaskIsCheckedWhenItChanges)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeSoftKeyMaskMessage = {};
+	std::uint32_t changeSoftKeyMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+
+	// Object Pointer 8 of the shown Soft Key Mask 4 to NULL shows nothing, and to Key 9 shows the key
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[3]);
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0xFF }, response));
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x09, 0x00, 0x00, 0x00 }, response));
+	count_responses_and_nacks(0x07, changeSoftKeyMaskMessages, nacks);
+	EXPECT_EQ(0U, changeSoftKeyMaskMessages);
+
+	// A Button can't be shown in a Soft Key Mask: an error, but the pool is kept
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x0B, 0x00, 0x00, 0x00 }, response));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x07, changeSoftKeyMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x08, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+
+	// The missing object 99 deletes the pool
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x63, 0x00, 0x00, 0x00 }, response));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x07, changeSoftKeyMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x24, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, VTChangeMaskResponsesOfTheWorkingSetAreNotAnsweredAsUnsupported)
+{
+	std::uint32_t unsupportedResponses = 0;
+	std::uint32_t nacks = 0;
+
+	server->version = VirtualTerminalBase::VTVersion::Version5;
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+
+	// H.15 and H.17, which the working set sends after the VT Change Active Mask and VT Change Soft Key Mask messages
+	receive_from_client(internalECU, client, { 0x06, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0x07, 0x03, 0x00, 0x04, 0x00, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xFD, unsupportedResponses, nacks);
+	EXPECT_EQ(0U, unsupportedResponses);
+	EXPECT_EQ(0U, nacks);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
 TEST_F(VirtualTerminalServerBusTest, ChangePolygonScaleRescalesThePointsAndRepaints)
 {
 	std::uint32_t repaints = 0;
