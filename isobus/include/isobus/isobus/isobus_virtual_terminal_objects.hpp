@@ -2667,8 +2667,9 @@ namespace isobus
 			VariableReference = 11,
 			TargetValueVariableReference = 12,
 			TargetValue = 13,
+			Value = 14, ///< Read-only, only accessible with the Get Attribute Value message
 
-			NumberOfAttributes = 14
+			NumberOfAttributes = 15
 		};
 
 		/// @brief Options that can be applied to the input number
