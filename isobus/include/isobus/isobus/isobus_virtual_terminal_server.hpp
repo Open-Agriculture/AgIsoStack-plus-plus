@@ -390,8 +390,8 @@ namespace isobus
 
 		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
 		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it.
+		/// When a transferred pool failed, the server has already deleted it, and object_pool_deleted() follows. A failed Load Version doesn't delete the pool.
 		/// @param[in] workingSet The working set whose object pool was parsed
-		/// @details When a transferred pool failed, the server has already deleted it, and object_pool_deleted() follows. A failed Load Version doesn't delete the pool.
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
 

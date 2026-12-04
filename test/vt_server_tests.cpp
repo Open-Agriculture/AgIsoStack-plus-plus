@@ -3539,10 +3539,30 @@ TEST_F(VirtualTerminalServerOpenInputTest, PoolUpdateCannotGiveTheWorkingSetIdTo
 	// Number Variable 31, then a Number Variable with the Working Set's ID
 	send_pool_update({ 0x1F, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00 });
 
-	EXPECT_FALSE(pool_update_succeeded());
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x01, response.data[1]); // There are errors in the object pool
+	// The faulting object is the Number Variable that would replace the Working Set
+	EXPECT_EQ(0, response.data[4] | (response.data[5] << 8));
 	// The failed update deleted the whole pool, so no object has the Working Set's ID
 	EXPECT_EQ(nullptr, workingSet->get_working_set_object());
 	EXPECT_EQ(nullptr, workingSet->get_object_by_id(0));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, PoolUpdateCannotChangeTheTypeOfAnUnreferencedObject)
+{
+	// Number Variables 31 and 32, which no other object refers to
+	send_pool_update({ 0x1F, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x07, 0x00, 0x00, 0x00, 0x20, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x08, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(pool_update_succeeded());
+	ASSERT_NE(nullptr, workingSet->get_object_by_id(32));
+
+	// Number Variable 32 again, then a String Variable "AB" with ID 31. The pool would still be valid, so only the replaced type is wrong
+	send_pool_update({ 0x20, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x09, 0x00, 0x00, 0x00, 0x1F, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::StringVariable), 0x02, 0x00, 0x41, 0x42 });
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x01, response.data[1]); // There are errors in the object pool
+	EXPECT_EQ(31, response.data[4] | (response.data[5] << 8)); // The String Variable is the faulting object
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, AFailedUpdateDeletesThePoolAndTheWorkingSetCanTransferItAgain)
