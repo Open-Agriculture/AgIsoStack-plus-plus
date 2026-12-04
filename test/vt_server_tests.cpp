@@ -1890,6 +1890,42 @@ TEST_F(VirtualTerminalServerBusTest, LoadVersionResponseReportsPoolDataCorruptio
 	EXPECT_EQ(0x01, responseFrame.data[5]); // File system error or pool data corruption
 }
 
+// ISO 11783-6:2018 4.6.6.2 step 9: a working set whose Load Version fails transfers its pool instead
+TEST_F(VirtualTerminalServerBusTest, AFailedLoadVersionDoesNotBlockTheNextTransfer)
+{
+	server->versionToLoad = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	testPlugin.clear_queue();
+	CANMessageFrame responseFrame = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, responseFrame));
+	EXPECT_NE(0x00, responseFrame.data[5]);
+
+	// The working set transfers its pool instead
+	receive_tp_from_client(internalECU, client, SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, responseFrame));
+	EXPECT_EQ(0x00, responseFrame.data[1]);
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+// ISO 11783-6:2018 E.6: only a version that loads without errors counts as transferred
+TEST_F(VirtualTerminalServerBusTest, ARestoredPoolWithoutAWorkingSetObjectLeavesNoObjects)
+{
+	// A Number Variable 5, but no Working Set object
+	server->versionToLoad = { 0x05, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00 };
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	testPlugin.clear_queue();
+	CANMessageFrame responseFrame = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, responseFrame));
+	EXPECT_NE(0x00, responseFrame.data[5]);
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(5));
+}
+
 TEST_F(VirtualTerminalServerBusTest, LoadVersionResponseReportsAnyOtherErrorWhenARestoredObjectPoolFailsToParseOnVersion3)
 {
 	server->versionToLoad = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
@@ -3772,6 +3808,20 @@ TEST_F(VirtualTerminalServerOpenInputTest, PoolUpdateCannotGiveTheWorkingSetIdTo
 	EXPECT_FALSE(pool_update_succeeded());
 	ASSERT_NE(nullptr, workingSet->get_working_set_object());
 	EXPECT_EQ(VirtualTerminalObjectType::WorkingSet, workingSet->get_working_set_object()->get_object_type());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, AFailedLoadVersionDeactivatesTheWorkingSet)
+{
+	server->versionToLoad = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	CANMessageFrame responseFrame = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, responseFrame));
+	EXPECT_EQ(0x01, responseFrame.data[5]); // File system error or pool data corruption
+
+	// The pool from before the Load Version is gone, so the working set can't stay active
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	EXPECT_FALSE(workingSet->get_any_object_pools());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, DisablingTheOpenInputIsRefused)
