@@ -338,6 +338,54 @@ TEST(VirtualTerminalServerTest, ObjectLabelReferenceListRejectsAnObjectLabelledT
 	EXPECT_FALSE(rejectingWorkingSet.parse_iop_into_objects(sameObjectTwice.data(), static_cast<std::uint32_t>(sameObjectTwice.size())));
 }
 
+TEST(VirtualTerminalServerTest, ObjectLabelReferenceListStoresItsLabels)
+{
+	// Object 0x1234 with String Variable 2 in font type 0, object 0x1235 with graphic 3
+	std::vector<std::uint8_t> twoLabels = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), 0x02, 0x00, 0x34, 0x12, 0x02, 0x00, 0x00, 0xFF, 0xFF, 0x35, 0x12, 0xFF, 0xFF, 0x07, 0x03, 0x00 };
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(twoLabels.data(), static_cast<std::uint32_t>(twoLabels.size())));
+
+	auto object = workingSet.get_object_by_id(1);
+	ASSERT_NE(nullptr, object);
+	ASSERT_EQ(VirtualTerminalObjectType::ObjectLabelRefrenceList, object->get_object_type());
+	auto labelList = std::static_pointer_cast<ObjectLabelReferenceList>(object);
+	ASSERT_EQ(2, labelList->get_number_of_labelled_objects());
+
+	std::uint32_t attributeValue = 0;
+	EXPECT_TRUE(labelList->get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfLabelledObjects), attributeValue));
+	EXPECT_EQ(2u, attributeValue);
+
+	const auto first = labelList->get_label(0x1234);
+	ASSERT_NE(nullptr, first);
+	EXPECT_EQ(2, first->get_string_variable_id());
+	EXPECT_EQ(0, first->get_font_type());
+	EXPECT_EQ(NULL_OBJECT_ID, first->get_graphic_id());
+
+	const auto second = labelList->get_label(0x1235);
+	ASSERT_NE(nullptr, second);
+	EXPECT_EQ(second, labelList->get_label_at(1));
+	EXPECT_EQ(NULL_OBJECT_ID, second->get_string_variable_id());
+	EXPECT_EQ(7, second->get_font_type());
+	EXPECT_EQ(3, second->get_graphic_id());
+}
+
+TEST(VirtualTerminalServerTest, ObjectLabelReferenceListAnswersItsAttributesByID)
+{
+	// AEF test 11073 reads AID 0 and 1 of list 0x9088 with Get Attribute Value, which looks the object up by its ID
+	std::vector<std::uint8_t> threeLabels = { 0x88, 0x90, static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), 0x03, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF };
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(threeLabels.data(), static_cast<std::uint32_t>(threeLabels.size())));
+
+	auto labelList = workingSet.get_object_by_id(0x9088);
+	ASSERT_NE(nullptr, labelList);
+	std::uint32_t attributeValue = 0;
+	EXPECT_TRUE(labelList->get_attribute(0, attributeValue));
+	EXPECT_EQ(40u, attributeValue);
+	EXPECT_TRUE(labelList->get_attribute(1, attributeValue));
+	EXPECT_EQ(3u, attributeValue);
+	EXPECT_FALSE(labelList->get_attribute(2, attributeValue));
+}
+
 TEST(VirtualTerminalServerTest, KeyGroupReadsBothCountsBeforeItsChildren)
 {
 	// 1 child (0x1234), 1 macro (5 on show)

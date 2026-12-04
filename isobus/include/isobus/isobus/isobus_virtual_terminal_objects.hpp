@@ -3979,6 +3979,125 @@ namespace isobus
 		std::vector<std::uint8_t> colourMapData; ///< The actual colour map data, which remaps each index from the default table based on the size of this vector.
 	};
 
+	/// @brief Defines an object label reference list object, which assigns a label string and/or a designator graphic to other objects (ISO 11783-6 B.21)
+	class ObjectLabelReferenceList : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// None of them can be changed by the Change Attribute command.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			NumberOfLabelledObjects = 1,
+
+			NumberOfAttributes = 2
+		};
+
+		/// @brief The label of one object
+		class ObjectLabel
+		{
+		public:
+			/// @brief Constructor for an object label
+			/// @param[in] labelledObject The object ID of the object that is labelled
+			/// @param[in] labelString The object ID of the String Variable with the label text, or the NULL object ID
+			/// @param[in] labelFontType The font type of the label text
+			/// @param[in] labelGraphic The object ID of the designator graphic, or the NULL object ID
+			ObjectLabel(std::uint16_t labelledObject, std::uint16_t labelString, std::uint8_t labelFontType, std::uint16_t labelGraphic);
+
+			/// @brief Returns the object ID of the object that is labelled
+			/// @returns The object ID of the object that is labelled
+			std::uint16_t get_object_id() const;
+
+			/// @brief Returns the object ID of the String Variable that holds the label text
+			/// @returns The object ID of the String Variable, or the NULL object ID if there is no text
+			std::uint16_t get_string_variable_id() const;
+
+			/// @brief Returns the font type of the label text (see ISO 11783-6 Annex K)
+			/// @returns The font type of the label text
+			std::uint8_t get_font_type() const;
+
+			/// @brief Returns the object ID of the designator graphic
+			/// @returns The object ID of the designator graphic, or the NULL object ID if there is none
+			std::uint16_t get_graphic_id() const;
+
+		private:
+			std::uint16_t objectID; ///< The object that is labelled
+			std::uint16_t stringVariableID; ///< The String Variable with the label text, or the NULL object ID
+			std::uint16_t graphicID; ///< The designator graphic, or the NULL object ID
+			std::uint8_t fontType; ///< The font type of the label text
+		};
+
+		/// @brief Constructor for an object label reference list object
+		ObjectLabelReferenceList() = default;
+
+		/// @brief Virtual destructor for an object label reference list object
+		~ObjectLabelReferenceList() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter.
+		/// All attributes of this object are read-only, so this always fails.
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError Set to AttributeError::InvalidAttributeID
+		/// @returns Always false
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Adds a label to the list
+		/// @param[in] label The label to add
+		/// @returns true if the label was added, otherwise false (the object already has a label)
+		bool add_label(const ObjectLabel &label);
+
+		/// @brief Returns the number of labelled objects in this list
+		/// @returns The number of labelled objects in this list
+		std::uint16_t get_number_of_labelled_objects() const;
+
+		/// @brief Returns the label at an index in the list, which is sorted by the labelled object ID
+		/// @param[in] index The index of the label
+		/// @returns The label at the index, or nullptr if the index is out of range
+		const ObjectLabel *get_label_at(std::uint16_t index) const;
+
+		/// @brief Finds the label of an object
+		/// @param[in] labelledObjectID The object ID of the labelled object
+		/// @returns The label of the object, or nullptr if the object has no label in this list
+		const ObjectLabel *get_label(std::uint16_t labelledObjectID) const;
+
+		/// @brief Changes the label of an object that already has a label in this list
+		/// @param[in] label The new label, which names the labelled object
+		/// @returns true if the label was changed, otherwise false (the object has no label in this list)
+		bool change_label(const ObjectLabel &label);
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
+		/// @brief Finds where the label of an object is, or would be inserted
+		/// @param[in] labelledObjectID The object ID of the labelled object
+		/// @returns The first label whose labelled object ID is not less than labelledObjectID
+		std::vector<ObjectLabel>::const_iterator find_label(std::uint16_t labelledObjectID) const;
+
+		std::vector<ObjectLabel> labels; ///< The labels, sorted by the labelled object ID so lookups stay fast in large lists
+	};
+
 	/// @brief Defines a window mask object
 	class WindowMask : public VTObject
 	{
