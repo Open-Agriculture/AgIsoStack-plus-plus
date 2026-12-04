@@ -782,8 +782,9 @@ namespace isobus
 		/// @param[in] parameterGroupNumber The PGN to acknowledge
 		/// @param[in] source The source control function to send from
 		/// @param[in] destination The destination control function to send the acknowledgement to
+		/// @param[in] groupFunctionValue The function code of the acknowledged message, 0xFF if not applicable
 		/// @returns true if the message was sent, false otherwise
-		bool send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination) const;
+		bool send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination, std::uint8_t groupFunctionValue = 0xFF) const;
 
 		/// @brief Sends a response to a change active mask command
 		/// @param[in] newMaskObjectID The object ID for the new active mask

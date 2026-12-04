@@ -686,7 +686,8 @@ namespace isobus
 		if (is_working_set_master_only_command(message.get_uint8_at(0)))
 		{
 			LOG_WARNING("[VT Server]: Working set member %u sent command %u, which only its working set master may send.", message.get_identifier().get_source_address(), message.get_uint8_at(0));
-			send_acknowledgement(AcknowledgementType::Negative, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), serverInternalControlFunction, message.get_source_control_function());
+			// The group function value tells the member which VT function was refused (ISO 11783-3 Acknowledgement)
+			send_acknowledgement(AcknowledgementType::Negative, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), serverInternalControlFunction, message.get_source_control_function(), message.get_uint8_at(0));
 		}
 		else
 		{
@@ -3064,7 +3065,7 @@ namespace isobus
 		}
 	}
 
-	bool VirtualTerminalServer::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination) const
+	bool VirtualTerminalServer::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination, std::uint8_t groupFunctionValue) const
 	{
 		bool retVal = false;
 
@@ -3073,7 +3074,7 @@ namespace isobus
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
 			buffer[0] = static_cast<std::uint8_t>(type);
-			buffer[1] = 0xFF;
+			buffer[1] = groupFunctionValue;
 			buffer[2] = 0xFF;
 			buffer[3] = 0xFF;
 			buffer[4] = destination->get_address();

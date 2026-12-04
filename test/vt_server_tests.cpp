@@ -2654,6 +2654,13 @@ protected:
 	/// @brief Runs update() a few times and looks for a NACK of an ECU to VT message, returns the address it was sent to
 	bool read_nack(std::uint8_t &destination)
 	{
+		std::uint8_t groupFunctionValue = 0;
+		return read_nack(destination, groupFunctionValue);
+	}
+
+	/// @brief Reads the NACK of a VT command, with the group function value that names the refused VT function
+	bool read_nack(std::uint8_t &destination, std::uint8_t &groupFunctionValue)
+	{
 		CANMessageFrame frame = {};
 		bool foundNack = false;
 
@@ -2667,6 +2674,7 @@ protected:
 			}
 		}
 		destination = static_cast<std::uint8_t>(frame.identifier >> 8);
+		groupFunctionValue = frame.data[1];
 		return foundNack;
 	}
 
@@ -2709,8 +2717,10 @@ TEST_F(VirtualTerminalServerWorkingSetMemberTest, ObjectPoolTransferFromAMemberI
 	receive_tp_from_client(internalECU, member, transfer);
 
 	std::uint8_t destination = 0;
-	ASSERT_TRUE(read_nack(destination));
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
 	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0x11, groupFunctionValue); // The refused Object Pool Transfer
 }
 
 // ISO 11783-6 4.6.2, C.1 and E.1.1: the object pool and version commands are for the master only
@@ -2730,7 +2740,9 @@ TEST_F(VirtualTerminalServerWorkingSetMemberTest, MasterOnlyCommandsFromAMemberA
 
 	testPlugin.clear_queue();
 	receive_from_client(internalECU, member, { 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	EXPECT_TRUE(read_nack(destination));
+	std::uint8_t groupFunctionValue = 0;
+	EXPECT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(0xDF, groupFunctionValue);
 	EXPECT_EQ(member->get_address(), destination);
 	EXPECT_TRUE(server->storedVersion.empty());
 }
