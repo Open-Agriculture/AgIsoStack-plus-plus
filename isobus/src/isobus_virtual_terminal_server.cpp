@@ -1397,10 +1397,22 @@ namespace isobus
 
 						case VirtualTerminalObjectType::ObjectPointer:
 						{
-							std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
-							notify_focus_lost_if_removed(managedWorkingSet);
+							const std::uint16_t pointedObjectId = get_low_16_bits(value);
+
+							// The VT may detect an invalid reference right away and then answers "invalid value" (ISO 11783-6 4.6.11.5)
+							if ((NULL_OBJECT_ID == pointedObjectId) || (nullptr != managedWorkingSet->get_object_by_id(pointedObjectId)))
+							{
+								std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(pointedObjectId);
+								onRepaintEventDispatcher.call(managedWorkingSet);
+								send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+								notify_focus_lost_if_removed(managedWorkingSet);
+							}
+							else
+							{
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, managedWorkingSet->get_control_function());
+								LOG_WARNING("[VT Server]: Client %u change numeric value for object pointer %u refused, object %u does not exist", managedWorkingSet->get_control_function()->get_address(), objectId, pointedObjectId);
+								logSuccess = false;
+							}
 						}
 						break;
 

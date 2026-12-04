@@ -1762,6 +1762,35 @@ TEST_F(VirtualTerminalServerBusTest, CommandsToObjectsOfTheWrongTypeReportTheErr
 	EXPECT_EQ(0x00, openOnVersion3.data[4]);
 }
 
+TEST_F(VirtualTerminalServerBusTest, ChangeNumericValueOfAnObjectPointerRejectsAMissingObject)
+{
+	CANMessageFrame missingObject = {};
+	CANMessageFrame existingObject = {};
+	CANMessageFrame nullObject = {};
+
+	const bool connected = upload_pool(INPUT_AND_CONTAINER_OBJECT_POOL);
+	auto objectPointer = std::static_pointer_cast<ObjectPointer>(server->managedWorkingSetList.front()->get_object_by_id(1));
+	ASSERT_NE(nullptr, objectPointer);
+
+	// Object 9999 does not exist, so the pointer keeps its NULL value
+	const bool missingObjectAnswered = send_and_poll({ 0xA8, 0x01, 0x00, 0xFF, 0x0F, 0x27, 0x00, 0x00 }, missingObject);
+	const std::uint16_t valueAfterMissingObject = objectPointer->get_value();
+	const bool existingObjectAnswered = send_and_poll({ 0xA8, 0x01, 0x00, 0xFF, 0x03, 0x00, 0x00, 0x00 }, existingObject);
+	const std::uint16_t valueAfterExistingObject = objectPointer->get_value();
+	const bool nullObjectAnswered = send_and_poll({ 0xA8, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00 }, nullObject);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(missingObjectAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA8, 0x01, 0x00, 0x02, 0x0F, 0x27, 0x00, 0x00 }), payload_of(missingObject));
+	EXPECT_EQ(NULL_OBJECT_ID, valueAfterMissingObject);
+	ASSERT_TRUE(existingObjectAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA8, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00 }), payload_of(existingObject));
+	EXPECT_EQ(3, valueAfterExistingObject);
+	ASSERT_TRUE(nullObjectAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA8, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00 }), payload_of(nullObject));
+	EXPECT_EQ(NULL_OBJECT_ID, objectPointer->get_value());
+}
+
 TEST_F(VirtualTerminalServerBusTest, HideShowObjectWithAnInvalidCommandValueIsRefusedAndKeepsTheContainerState)
 {
 	CANMessageFrame response = {};
