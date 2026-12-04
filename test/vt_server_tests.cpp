@@ -1791,6 +1791,31 @@ TEST_F(VirtualTerminalServerBusTest, ChangeChildLocationOffsetOf255MovesTheChild
 	EXPECT_EQ(0, dataMask->get_child_y(1));
 }
 
+TEST_F(VirtualTerminalServerBusTest, ChangeStringValueChangesTheValidationStringOfInputAttributes)
+{
+	// Input Attributes 0x001A lists the valid characters "VarStringbcdef", Input Attributes 0x6590 the invalid characters "AB"
+	const std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0x1A, 0x00, 0x1A, 0x00, 0x0E, 0x56, 0x61, 0x72, 0x53, 0x74, 0x72, 0x69, 0x6E, 0x67, 0x62, 0x63, 0x64, 0x65, 0x66, 0x00, 0x90, 0x65, 0x1A, 0x01, 0x02, 0x41, 0x42, 0x00 };
+	CANMessageFrame shorterString = {};
+	CANMessageFrame longerString = {};
+
+	const bool connected = upload_pool(pool);
+	const bool shorterStringAnswered = send_and_poll({ 0xB3, 0x1A, 0x00, 0x03, 0x00, 0x61, 0x62, 0x63 }, shorterString);
+	const bool longerStringAnswered = send_and_poll({ 0xB3, 0x90, 0x65, 0x03, 0x00, 0x61, 0x62, 0x63 }, longerString);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(shorterStringAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB3, 0xFF, 0xFF, 0x1A, 0x00, 0x00, 0xFF, 0xFF }), payload_of(shorterString));
+	auto inputAttributes = std::static_pointer_cast<InputAttributes>(server->managedWorkingSetList.front()->get_object_by_id(0x001A));
+	ASSERT_NE(nullptr, inputAttributes);
+	// A shorter string is padded with spaces to the length of the attribute (ISO 11783-6 F.24)
+	EXPECT_EQ("abc           ", inputAttributes->get_validation_string());
+	EXPECT_EQ(InputAttributes::ValidationType::ValidCharactersAreListed, inputAttributes->get_validation_type());
+
+	ASSERT_TRUE(longerStringAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB3, 0xFF, 0xFF, 0x90, 0x65, 0x04, 0xFF, 0xFF }), payload_of(longerString));
+	EXPECT_EQ("AB", std::static_pointer_cast<InputAttributes>(server->managedWorkingSetList.front()->get_object_by_id(0x6590))->get_validation_string());
+}
+
 TEST_F(VirtualTerminalServerBusTest, SupportedWideCharsErrorResponseCarriesNoRanges)
 {
 	CANMessageFrame response = {};

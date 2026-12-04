@@ -1740,6 +1740,12 @@ namespace isobus
 							}
 							break;
 
+							case VirtualTerminalObjectType::InputAttributes:
+							{
+								currentValue = std::static_pointer_cast<InputAttributes>(stringObject)->get_validation_string();
+							}
+							break;
+
 							case VirtualTerminalObjectType::OutputString:
 							{
 								currentValue = std::static_pointer_cast<OutputString>(stringObject)->get_value();
@@ -1789,6 +1795,12 @@ namespace isobus
 								case VirtualTerminalObjectType::StringVariable:
 								{
 									std::static_pointer_cast<StringVariable>(stringObject)->set_value(newStringValue);
+								}
+								break;
+
+								case VirtualTerminalObjectType::InputAttributes:
+								{
+									std::static_pointer_cast<InputAttributes>(stringObject)->set_validation_string(newStringValue);
 								}
 								break;
 
