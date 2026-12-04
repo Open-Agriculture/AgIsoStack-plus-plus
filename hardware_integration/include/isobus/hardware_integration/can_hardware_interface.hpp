@@ -115,7 +115,9 @@ namespace isobus
 
 		/// @brief Call this periodically if you have threads disabled.
 		/// @note Try to call this very often, say at least every millisecond to ensure CAN messages are retrieved from the hardware
-		static void update();
+		/// @details Hands on at most one receive queue's worth of frames per channel, so a burst can't hold off the stack update and transmitting.
+		/// @returns True if received frames are still queued because that limit was reached, so call it again soon
+		static bool update();
 
 		/// @brief Set the interval between periodic updates to the network manager
 		/// @param[in] value The interval between update calls in milliseconds

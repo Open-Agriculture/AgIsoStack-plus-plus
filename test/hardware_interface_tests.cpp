@@ -260,18 +260,26 @@ TEST(HARDWARE_INTERFACE_TESTS, UpdateReturnsWhileTheDriverKeepsReceiving)
 		(*framesHandedOn)++;
 	});
 
-	auto finished = std::make_shared<std::promise<void>>();
-	std::future<void> result = finished->get_future();
+	auto finished = std::make_shared<std::promise<bool>>();
+	std::future<bool> result = finished->get_future();
 	std::thread([finished]() {
-		CANHardwareInterface::update();
-		finished->set_value();
+		finished->set_value(CANHardwareInterface::update());
 	}).detach();
 	EXPECT_EQ(std::future_status::ready, result.wait_for(std::chrono::seconds(1)));
 	EXPECT_LE(framesHandedOn->load(), QUEUE_CAPACITY);
 
 	// Lets an update() that never returned finish, so the interface can be stopped
 	device->streaming = false;
-	result.wait();
+	EXPECT_TRUE(result.get()) << "update() stopped at its limit, so it reports frames left queued";
+
+	// Once the driver stops receiving, the queue drains and update() reports nothing left
+	bool framesLeftQueued = true;
+	for (std::size_t i = 0; (i < 10) && framesLeftQueued; i++)
+	{
+		framesLeftQueued = CANHardwareInterface::update();
+	}
+	EXPECT_FALSE(framesLeftQueued);
+	EXPECT_FALSE(CANHardwareInterface::update());
 	CANHardwareInterface::stop();
 	CANHardwareInterface::set_number_of_can_channels(0);
 }

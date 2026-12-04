@@ -137,18 +137,22 @@ namespace isobus
 
 	void CANHardwareInterface::CANHardware::receive_thread_function()
 	{
-#ifdef ESP_PLATFORM
-		// FreeRTOS only yields to tasks of the same or higher priority, so during a long burst
-		// (e.g. an ETP object pool upload) this thread would starve lower priority tasks such as
-		// the idle task and trip the task watchdog. Give up a tick after every few frames.
-		constexpr std::size_t FRAMES_PER_SCHEDULER_TICK = 16;
-		std::size_t framesSinceDelay = 0;
-#endif
 		while (receiveThreadRunning)
 		{
 			if ((nullptr != frameHandler) && frameHandler->get_is_valid())
 			{
-				if (!receive_can_frame())
+				if (receivedMessagesQueue.is_full())
+				{
+					// Wait for the update thread to drain the queue
+#ifdef ESP_PLATFORM
+					// FreeRTOS only yields to tasks of the same or higher priority, so yielding here
+					// would starve lower priority tasks such as the idle task and trip the task watchdog
+					vTaskDelay(1);
+#else
+					std::this_thread::yield();
+#endif
+				}
+				else if (!receive_can_frame())
 				{
 					// There was no frame to receive, so if any other thread wants to do something, let it.
 					std::this_thread::yield();
@@ -156,14 +160,6 @@ namespace isobus
 				else
 				{
 					CANHardwareInterface::updateThreadWakeupCondition.notify_all();
-#ifdef ESP_PLATFORM
-					framesSinceDelay++;
-					if (framesSinceDelay >= FRAMES_PER_SCHEDULER_TICK)
-					{
-						framesSinceDelay = 0;
-						vTaskDelay(1);
-					}
-#endif
 				}
 			}
 			else
@@ -401,8 +397,9 @@ namespace isobus
 		return periodicUpdateInterval;
 	}
 
-	void CANHardwareInterface::update()
+	bool CANHardwareInterface::update()
 	{
+		bool framesLeftQueued = false;
 		if (started)
 		{
 			// The lock is taken per frame and released before the frame is handed on, so
@@ -479,6 +476,12 @@ namespace isobus
 					frameReceivedEventDispatcher.invoke(frame);
 					receive_can_message_frame_from_hardware(frame);
 				}
+				if (framesHandedOn >= maxFramesHandedOn)
+				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					framesLeftQueued = framesLeftQueued ||
+					  ((i < hardwareChannels.size()) && hardwareChannels[i]->receivedMessagesQueue.peek(frame));
+				}
 			}
 
 			// Stage 2 - Update stack. That will fill up the transmit queues if needed
@@ -500,6 +503,7 @@ namespace isobus
 				}
 			}
 		}
+		return framesLeftQueued;
 	}
 
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
@@ -509,16 +513,25 @@ namespace isobus
 		// Wait until everything is running
 		hardwareLock.unlock();
 
+		bool framesLeftQueued = false;
 		while (started)
 		{
-			std::unique_lock<std::mutex> threadLock(updateMutex);
-			updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load())); // Update with at least the periodic interval
-			update();
+			if (framesLeftQueued)
+			{
 #ifdef ESP_PLATFORM
-			// The receive thread wakes this thread for every frame. Leave a tick to lower
-			// priority tasks before the next update, so a long burst doesn't starve them.
-			vTaskDelay(1);
+				// update() stopped at its limit during a burst. Leave a tick to lower priority
+				// tasks, which a FreeRTOS yield would not, so the idle task can run.
+				vTaskDelay(1);
 #endif
+			}
+			else
+			{
+				// Wake up for the next received frame, or at least after the periodic interval.
+				// Don't wait when frames are left queued: their wakeup may have been sent during update().
+				std::unique_lock<std::mutex> threadLock(updateMutex);
+				updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load()));
+			}
+			framesLeftQueued = update();
 		}
 	}
 

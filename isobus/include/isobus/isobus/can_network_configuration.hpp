@@ -10,6 +10,7 @@
 #ifndef CAN_NETWORK_CONFIGURATION_HPP
 #define CAN_NETWORK_CONFIGURATION_HPP
 
+#include <atomic>
 #include <cstdint>
 
 namespace isobus
@@ -114,6 +115,7 @@ namespace isobus
 		/// @details Messages over the limit stay queued for the next update. A limit keeps a long burst of
 		/// received frames, like an ETP transfer, from delaying the rest of the update, such as transport
 		/// protocol timing and transmitting, on a slow target.
+		/// It may be changed while the stack runs, the next update uses the new value.
 		/// @param[in] numberMessages The max number of received messages to process per update, or 0 for no limit
 		void set_max_number_of_received_messages_per_update(std::uint32_t numberMessages);
 
@@ -131,7 +133,7 @@ namespace isobus
 		std::uint8_t numberOfPacketsPerCTSMessage = 16; ///< The number of packets per CTS message for TP sessions
 		std::uint32_t maxExtendedTransportProtocolReceiveSize = MAX_EXTENDED_TRANSPORT_PROTOCOL_MESSAGE_SIZE; ///< The largest message accepted over ETP
 		std::uint8_t numberOfPacketsPerETPCTSMessage = 16; ///< The number of packets per CTS message for ETP sessions we receive
-		std::uint32_t maxReceivedMessagesPerUpdate = 0; ///< The max number of received messages processed per network manager update, 0 for no limit
+		std::atomic<std::uint32_t> maxReceivedMessagesPerUpdate = { 0 }; ///< The max number of received messages processed per network manager update, 0 for no limit
 	};
 } // namespace isobus
 
