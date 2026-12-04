@@ -859,3 +859,28 @@ TEST(VirtualTerminalServerTest, StoredVersionKeepsTheTrailingPadding)
 	expected[3] = 0x07;
 	EXPECT_EQ(expected, workingSet.get_iop_raw_data_with_current_state(0));
 }
+
+TEST(VirtualTerminalServerTest, StoredVersionHasTheCurrentObjectLabels)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	// Object label reference list 80 labelling objects 1 and 2 with string variables 3 and 4, font type 0 and no graphic
+	const std::vector<std::uint8_t> pool = {
+		0x50, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), 0x02, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF
+	};
+	workingSet.add_iop_raw_data(pool);
+	workingSet.start_parsing_thread();
+	workingSet.join_parsing_thread();
+	auto labelList = std::static_pointer_cast<ObjectLabelReferenceList>(workingSet.get_object_by_id(80));
+	ASSERT_NE(nullptr, labelList);
+	EXPECT_EQ(pool, workingSet.get_iop_raw_data_with_current_state(0));
+
+	ASSERT_TRUE(labelList->change_label(ObjectLabelReferenceList::ObjectLabel(2, NULL_OBJECT_ID, 1, 5)));
+
+	std::vector<std::uint8_t> expected = pool;
+	expected[14] = 0xFF;
+	expected[15] = 0xFF;
+	expected[16] = 0x01;
+	expected[17] = 0x05;
+	expected[18] = 0x00;
+	EXPECT_EQ(expected, workingSet.get_iop_raw_data_with_current_state(0));
+}
