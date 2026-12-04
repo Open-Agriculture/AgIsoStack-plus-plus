@@ -325,6 +325,60 @@ TEST(VirtualTerminalServerTest, ObjectThatEndsTheTransferIsAccepted)
 	}
 }
 
+TEST(VirtualTerminalServerTest, ExtendedInputAttributesCharacterRangesAreParsed)
+{
+	// Extended Input Attributes 0x0115 from AEF test 60863:
+	// validation type 1 (invalid characters are listed), 1 code plane (0) with the ranges 0x0030-0x0039 and 0x0041-0x0046
+	std::vector<std::uint8_t> aefObject = { 0x15, 0x01, 0x26, 0x01, 0x01, 0x00, 0x02, 0x30, 0x00, 0x39, 0x00, 0x41, 0x00, 0x46, 0x00 };
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(aefObject.data(), static_cast<std::uint32_t>(aefObject.size())));
+
+	auto attributes = std::dynamic_pointer_cast<ExtendedInputAttributes>(workingSet.get_object_by_id(0x0115));
+	ASSERT_NE(nullptr, attributes);
+	EXPECT_EQ(ExtendedInputAttributes::ValidationType::InvalidCharactersAreListed, attributes->get_validation_type());
+	EXPECT_EQ(1, attributes->get_number_of_code_planes());
+	EXPECT_EQ(0, attributes->get_code_plane_number(0));
+
+	const auto ranges = attributes->get_character_ranges(0);
+	ASSERT_EQ(2U, ranges.size());
+	EXPECT_EQ(0x0030, ranges[0].firstCharacter);
+	EXPECT_EQ(0x0039, ranges[0].lastCharacter);
+	EXPECT_EQ(0x0041, ranges[1].firstCharacter);
+	EXPECT_EQ(0x0046, ranges[1].lastCharacter);
+
+	// The operator can enter "test", but not "123ABC"
+	for (const char character : std::string("test"))
+	{
+		EXPECT_TRUE(attributes->is_character_valid(0, static_cast<std::uint16_t>(character))) << character;
+	}
+	for (const char character : std::string("123ABC"))
+	{
+		EXPECT_FALSE(attributes->is_character_valid(0, static_cast<std::uint16_t>(character))) << character;
+	}
+	EXPECT_TRUE(attributes->is_character_valid(0, 'G'));
+	EXPECT_TRUE(attributes->is_character_valid(0, '/'));
+	EXPECT_TRUE(attributes->is_character_valid(0, ':'));
+
+	// Example of ISO 11783-6 B.14.6: valid characters 0x0041-0x004F and 0x0061-0x006F in code plane 0, 0x1AB12-0x1AB1F in code plane 1
+	std::vector<std::uint8_t> normExample = { 0x34, 0x12, 0x26, 0x00, 0x02, 0x00, 0x02, 0x41, 0x00, 0x4F, 0x00, 0x61, 0x00, 0x6F, 0x00, 0x01, 0x01, 0x12, 0xAB, 0x1F, 0xAB };
+	VirtualTerminalServerManagedWorkingSet exampleWorkingSet;
+	ASSERT_TRUE(exampleWorkingSet.parse_iop_into_objects(normExample.data(), static_cast<std::uint32_t>(normExample.size())));
+
+	auto example = std::dynamic_pointer_cast<ExtendedInputAttributes>(exampleWorkingSet.get_object_by_id(0x1234));
+	ASSERT_NE(nullptr, example);
+	EXPECT_EQ(ExtendedInputAttributes::ValidationType::ValidCharactersAreListed, example->get_validation_type());
+	EXPECT_EQ(2, example->get_number_of_code_planes());
+	EXPECT_EQ(2U, example->get_character_ranges(0).size());
+	ASSERT_EQ(1U, example->get_character_ranges(1).size());
+	EXPECT_EQ(0xAB12, example->get_character_ranges(1)[0].firstCharacter);
+	EXPECT_EQ(0xAB1F, example->get_character_ranges(1)[0].lastCharacter);
+	EXPECT_TRUE(example->is_character_valid(0, 'B'));
+	EXPECT_TRUE(example->is_character_valid(0, 'o'));
+	EXPECT_FALSE(example->is_character_valid(0, 'P'));
+	EXPECT_TRUE(example->is_code_point_valid(0x1AB1F));
+	EXPECT_FALSE(example->is_code_point_valid(0x0AB1F));
+}
+
 TEST(VirtualTerminalServerTest, ObjectLabelReferenceListRejectsAnObjectLabelledTwice)
 {
 	// Objects 0x1234 and 0x1235, one with a String Variable and one with a graphic
