@@ -260,7 +260,7 @@ private:
 
 TEST(HARDWARE_INTERFACE_TESTS, UpdateReturnsWhileTheDriverKeepsReceiving)
 {
-	constexpr std::size_t QUEUE_CAPACITY = 40;
+	static constexpr std::size_t QUEUE_CAPACITY = 40;
 	auto device = std::make_shared<StreamingPlugin>();
 	CANHardwareInterface::set_number_of_can_channels(1, QUEUE_CAPACITY);
 	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
@@ -268,7 +268,7 @@ TEST(HARDWARE_INTERFACE_TESTS, UpdateReturnsWhileTheDriverKeepsReceiving)
 
 	// The queue holds QUEUE_CAPACITY - 1 frames. Handing on a frame waits until the receive thread has
 	// filled the queue again, so it never runs empty, whatever the scheduler does.
-	constexpr std::size_t QUEUE_FILL = QUEUE_CAPACITY - 1;
+	static constexpr std::size_t QUEUE_FILL = QUEUE_CAPACITY - 1;
 	auto framesHandedOn = std::make_shared<std::atomic_size_t>(0);
 	CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([framesHandedOn, device](const CANMessageFrame &) {
 		const std::size_t handedOn = ++(*framesHandedOn);
