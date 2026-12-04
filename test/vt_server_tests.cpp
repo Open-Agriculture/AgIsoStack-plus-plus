@@ -636,6 +636,11 @@ static const std::vector<std::uint8_t> POLYGON_AND_LINE_OBJECT_POOL = { 0x11, 0x
 /// @brief Working Set 0 holds Object Pointer 1; Data Mask 1000 holds disabled Input Boolean 4 and hidden Container 2 (Input Boolean 3); Input Boolean 5 is on no mask
 static const std::vector<std::uint8_t> INPUT_AND_CONTAINER_OBJECT_POOL = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x01, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x04, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x05, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00 };
 
+/// @brief Polygon 2 (100x50); Input Boolean 4 (enabled) runs Macro 6 On Enable, Macro 7 On Disable and Macro 11 On ESC;
+/// Font Attributes 8, Line Attributes 9 and Fill Attributes 10 run Macro 6 on their change command.
+/// Macros 6, 7 and 11 change the size of Polygon 2 to 7x8, 9x10 and 11x12.
+static const std::vector<std::uint8_t> MACRO_EVENT_OBJECT_POOL = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0x02, 0x00, 0x10, 0x64, 0x00, 0x32, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x21, 0x00, 0x11, 0x00, 0x04, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x03, 0x05, 0x06, 0x06, 0x07, 0x15, 0x0B, 0x08, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x01, 0x0B, 0x06, 0x09, 0x00, 0x18, 0x00, 0x01, 0xFF, 0xFF, 0x01, 0x0C, 0x06, 0x0A, 0x00, 0x19, 0x00, 0x00, 0xFF, 0xFF, 0x01, 0x0D, 0x06, 0x06, 0x00, 0x1C, 0x08, 0x00, 0xA6, 0x02, 0x00, 0x07, 0x00, 0x08, 0x00, 0xFF, 0x07, 0x00, 0x1C, 0x08, 0x00, 0xA6, 0x02, 0x00, 0x09, 0x00, 0x0A, 0x00, 0xFF, 0x0B, 0x00, 0x1C, 0x08, 0x00, 0xA6, 0x02, 0x00, 0x0B, 0x00, 0x0C, 0x00, 0xFF };
+
 /// @brief A VT server on a virtual bus with one connected client
 class VirtualTerminalServerBusTest : public VirtualTerminalServerMessagingTest
 {
@@ -1111,6 +1116,18 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsNoParentWhenT
 	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(2));
 }
 
+TEST_F(VirtualTerminalServerBusTest, StatusMessageReportsNoActiveWorkingSetMasterAsNotAvailable)
+{
+	CANMessageFrame statusFrame = {};
+
+	const bool foundStatus = read_status_message(*server, testPlugin, statusFrame);
+
+	ASSERT_TRUE(foundStatus);
+	EXPECT_EQ(0xFF, statusFrame.data[1]);
+	EXPECT_EQ(NULL_OBJECT_ID, statusFrame.data[2] | (statusFrame.data[3] << 8));
+	EXPECT_EQ(NULL_OBJECT_ID, statusFrame.data[4] | (statusFrame.data[5] << 8));
+}
+
 TEST_F(VirtualTerminalServerBusTest, StatusMessageIsSentOnAFixedOneSecondGrid)
 {
 	// Runs update() after the given delay and tells whether it sent a VT Status message
@@ -1159,7 +1176,7 @@ TEST_F(VirtualTerminalServerBusTest, FirstSelectableWorkingSetIsSelectedAutomati
 
 	ASSERT_TRUE(notSelectablePoolAnswered);
 	ASSERT_TRUE(foundStatusAfterNotSelectable);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterNotSelectable.data[1]);
+	EXPECT_EQ(0xFF, statusAfterNotSelectable.data[1]);
 	ASSERT_TRUE(selectablePoolAnswered);
 	ASSERT_TRUE(foundStatusAfterSelectable);
 	EXPECT_EQ(0x82, statusAfterSelectable.data[1]);
@@ -1202,7 +1219,7 @@ TEST_F(VirtualTerminalServerBusTest, ApplicationCanLeaveAnAcceptedWorkingSetInac
 	ASSERT_EQ(1U, server->activeWorkingSetsWhenParsed.size());
 	EXPECT_EQ(nullptr, server->activeWorkingSetsWhenParsed.front());
 	ASSERT_TRUE(foundStatus);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusFrame.data[1]);
+	EXPECT_EQ(0xFF, statusFrame.data[1]);
 }
 
 TEST_F(VirtualTerminalServerBusTest, ExtendingTheActiveObjectPoolDoesNotSelectTheWorkingSetAgain)
@@ -1247,7 +1264,7 @@ TEST_F(VirtualTerminalServerBusTest, DeleteObjectPoolDeletesThePoolAndKeepsTheWo
 	EXPECT_EQ(0x00, deleteResponse.data[1]);
 	EXPECT_EQ(1U, server->objectPoolDeletionRequests);
 	ASSERT_TRUE(foundStatusAfterDelete);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterDelete.data[1]);
+	EXPECT_EQ(0xFF, statusAfterDelete.data[1]);
 	EXPECT_TRUE(activeCleared);
 	EXPECT_TRUE(stillManaged);
 	EXPECT_TRUE(poolDeleted);
@@ -2443,7 +2460,7 @@ TEST_F(VirtualTerminalServerBusTest, ActiveWorkingSetIsClearedWhenItTimesOut)
 	EXPECT_EQ(0x81, statusWhileConnected.data[1]);
 	EXPECT_EQ(1U, server->shutdownReasons.size());
 	ASSERT_TRUE(foundStatusAfterTimeout);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterTimeout.data[1]);
+	EXPECT_EQ(0xFF, statusAfterTimeout.data[1]);
 	EXPECT_EQ(NULL_OBJECT_ID, statusAfterTimeout.data[2] | (statusAfterTimeout.data[3] << 8));
 	EXPECT_EQ(NULL_OBJECT_ID, statusAfterTimeout.data[4] | (statusAfterTimeout.data[5] << 8));
 }
@@ -2467,7 +2484,7 @@ TEST_F(VirtualTerminalServerBusTest, RepeatedInitiatingMessageRestartsTheWorking
 	ASSERT_EQ(1U, server->shutdownReasons.size());
 	EXPECT_EQ(VirtualTerminalServer::UnexpectedShutdownReason::RepeatedInitiatingMessage, server->shutdownReasons.front());
 	ASSERT_TRUE(foundStatusAfterRestart);
-	EXPECT_EQ(NULL_CAN_ADDRESS, statusAfterRestart.data[1]);
+	EXPECT_EQ(0xFF, statusAfterRestart.data[1]);
 	EXPECT_TRUE(managedAfterRestart);
 	EXPECT_TRUE(storeVersionNacked);
 }
@@ -2560,6 +2577,39 @@ TEST_F(VirtualTerminalServerBusTest, Version2ClientIsOnlyManagedAfterAWorkingSet
 	EXPECT_TRUE(nackedAfterTimeout);
 	EXPECT_FALSE(managedAfterTimeout);
 	EXPECT_TRUE(managedAfterRestart);
+}
+
+TEST_F(VirtualTerminalServerBusTest, NotAvailableInitiatingByteDoesNotStartAVersion3Client)
+{
+	// 0xFF in byte 2 is "not available", not a set Initiating bit
+	const bool nacked = is_nacked(internalECU, client, testPlugin, { 0xFF, 0xFF, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const bool managed = is_managed(internalECU, client, testPlugin);
+
+	EXPECT_TRUE(nacked);
+	EXPECT_FALSE(managed);
+}
+
+TEST_F(VirtualTerminalServerBusTest, NotAvailableInitiatingByteDoesNotRestartAVersion3Client)
+{
+	const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0xFF, 0xFF, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->run_update();
+	// Store Version is NACKed when there is no object pool, so no NACK shows the pool was kept
+	const bool storeVersionNacked = is_nacked(internalECU, client, testPlugin, { 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+
+	ASSERT_TRUE(poolLoaded);
+	EXPECT_EQ(0U, server->shutdownReasons.size());
+	EXPECT_FALSE(storeVersionNacked);
+}
+
+TEST_F(VirtualTerminalServerBusTest, Version2ClientIsManagedWithoutBit0InTheReservedByte)
+{
+	// Byte 2 is reserved for version 2 and prior clients, so its value does not matter
+	receive_working_set_master_from_client(client);
+	receive_from_client(internalECU, client, { 0xFF, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const bool managed = is_managed(internalECU, client, testPlugin);
+
+	EXPECT_TRUE(managed);
 }
 
 // ISO 11783-06-003 Test #4a, configuration 1
@@ -2736,6 +2786,77 @@ TEST_F(VirtualTerminalServerBusTest, ESCCommandIsAnsweredWithTheObjectWhoseInput
 	EXPECT_EQ(0x01, noInputOpenResponse.data[3]);
 	ASSERT_TRUE(inputAbortedAnswered);
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(inputAbortedResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, EnableDisableObjectRunsOnEnableAndOnDisableWhenTheStateChanges)
+{
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(MACRO_EVENT_OBJECT_POOL);
+	auto polygon = server->managedWorkingSetList.front()->get_object_by_id(2);
+
+	// Input Boolean 4 is already enabled, so enabling it is no change and runs no macro
+	const bool enableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint16_t widthAfterNoChange = polygon->get_width();
+	const bool disableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint16_t widthAfterDisable = polygon->get_width();
+	const std::uint16_t heightAfterDisable = polygon->get_height();
+	const bool reenableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(enableAnswered);
+	EXPECT_EQ(100, widthAfterNoChange);
+	ASSERT_TRUE(disableAnswered);
+	EXPECT_EQ(9, widthAfterDisable);
+	EXPECT_EQ(10, heightAfterDisable);
+	ASSERT_TRUE(reenableAnswered);
+	EXPECT_EQ(7, polygon->get_width());
+	EXPECT_EQ(8, polygon->get_height());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeFontLineAndFillAttributesRunTheirMacros)
+{
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(MACRO_EVENT_OBJECT_POOL);
+	auto polygon = server->managedWorkingSetList.front()->get_object_by_id(2);
+
+	const bool fontAnswered = send_and_poll({ 0xAA, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF }, response);
+	const std::uint8_t fontError = response.data[3];
+	const std::uint16_t widthAfterFont = polygon->get_width();
+	polygon->set_width(100);
+	const bool lineAnswered = send_and_poll({ 0xAB, 0x09, 0x00, 0x01, 0x02, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint8_t lineError = response.data[3];
+	const std::uint16_t widthAfterLine = polygon->get_width();
+	polygon->set_width(100);
+	const bool fillAnswered = send_and_poll({ 0xAC, 0x0A, 0x00, 0x01, 0x05, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint8_t fillError = response.data[3];
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(fontAnswered);
+	EXPECT_EQ(0, fontError);
+	EXPECT_EQ(7, widthAfterFont);
+	ASSERT_TRUE(lineAnswered);
+	EXPECT_EQ(0, lineError);
+	EXPECT_EQ(7, widthAfterLine);
+	ASSERT_TRUE(fillAnswered);
+	EXPECT_EQ(0, fillError);
+	EXPECT_EQ(7, polygon->get_width());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ESCCommandRunsTheOnESCMacroOfTheAbortedInput)
+{
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(MACRO_EVENT_OBJECT_POOL);
+	server->inputOpenOnlyInApp = 4;
+	const bool answered = send_and_poll({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(11, server->managedWorkingSetList.front()->get_object_by_id(2)->get_width());
+	EXPECT_EQ(12, server->managedWorkingSetList.front()->get_object_by_id(2)->get_height());
 }
 
 TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)

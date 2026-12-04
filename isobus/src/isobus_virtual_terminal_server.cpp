@@ -198,10 +198,24 @@ namespace isobus
 		if (NULL_OBJECT_ID != aborted)
 		{
 			send_esc_message(aborted, 0, workingSet->get_control_function());
+			process_esc_macros(workingSet, aborted);
 		}
 		else if (NULL_OBJECT_ID != focus)
 		{
 			send_select_input_object_message(focus, false, false, workingSet->get_control_function());
+		}
+	}
+
+	void VirtualTerminalServer::process_esc_macros(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId)
+	{
+		if (NULL_OBJECT_ID != objectId)
+		{
+			const auto object = workingSet->get_object_by_id(objectId);
+
+			if (nullptr != object)
+			{
+				process_macro(object, EventID::OnESC, object->get_object_type(), workingSet);
+			}
 		}
 	}
 
@@ -517,11 +531,11 @@ namespace isobus
 	void VirtualTerminalServer::process_working_set_maintenance_message(const CANMessage &message)
 	{
 		const auto &data = message.get_data();
-		const bool initiating = (0 != (data[1] & 0x01));
 		const std::uint8_t clientVersion = data[2];
-		// VT version 2 and prior clients have no Initiating bit, they send 0xFF there,
-		// so every maintenance message they send looks like an initiating one.
+		// VT version 2 and prior clients have no Initiating bit, byte 2 is reserved for them (ISO 11783-6 G.3).
+		// 0xFF in byte 2 means "not available", so it is never a set Initiating bit.
 		const bool isVersion2OrPriorClient = ((clientVersion < 3) || (0xFF == clientVersion));
+		const bool initiating = (0xFF != data[1]) && (0 != (data[1] & 0x01));
 		auto workingSet = get_managed_working_set(message.get_source_control_function());
 
 		if (nullptr != workingSet)
@@ -540,7 +554,8 @@ namespace isobus
 			}
 		}
 
-		if ((nullptr == workingSet) && initiating)
+		// A version 2 or prior client cannot set the Initiating bit, so any of its maintenance messages may start it
+		if ((nullptr == workingSet) && (initiating || isVersion2OrPriorClient))
 		{
 			auto announcement = std::find(announcedWorkingSetMasters.begin(), announcedWorkingSetMasters.end(), message.get_source_control_function());
 
@@ -1478,6 +1493,8 @@ namespace isobus
 
 				// Cleared on the failure paths below, as only a disable that succeeded takes the focus away
 				bool disabled = (0 == data[3]);
+				const bool enable = (0 != data[3]);
+				bool stateChanged = false;
 
 				if ((nullptr != lTargetObject) && disabled && (objectId == managedWorkingSet->get_object_open_for_input()))
 				{
@@ -1491,7 +1508,9 @@ namespace isobus
 						{
 							case VirtualTerminalObjectType::InputBoolean:
 							{
-								std::static_pointer_cast<InputBoolean>(lTargetObject)->set_enabled(0 != data[3]);
+								auto inputBoolean = std::static_pointer_cast<InputBoolean>(lTargetObject);
+								stateChanged = (enable != inputBoolean->get_enabled());
+								inputBoolean->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
@@ -1499,7 +1518,9 @@ namespace isobus
 
 							case VirtualTerminalObjectType::InputList:
 							{
-								std::static_pointer_cast<InputList>(lTargetObject)->set_option(InputList::Options::Enabled, (0 != data[3]));
+								auto inputList = std::static_pointer_cast<InputList>(lTargetObject);
+								stateChanged = (enable != inputList->get_option(InputList::Options::Enabled));
+								inputList->set_option(InputList::Options::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
@@ -1507,7 +1528,9 @@ namespace isobus
 
 							case VirtualTerminalObjectType::InputString:
 							{
-								std::static_pointer_cast<InputString>(lTargetObject)->set_enabled((0 != data[3]));
+								auto inputString = std::static_pointer_cast<InputString>(lTargetObject);
+								stateChanged = (enable != inputString->get_enabled());
+								inputString->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
@@ -1515,7 +1538,9 @@ namespace isobus
 
 							case VirtualTerminalObjectType::InputNumber:
 							{
-								std::static_pointer_cast<InputNumber>(lTargetObject)->set_option2(InputNumber::Options2::Enabled, (0 != data[3]));
+								auto inputNumber = std::static_pointer_cast<InputNumber>(lTargetObject);
+								stateChanged = (enable != inputNumber->get_option2(InputNumber::Options2::Enabled));
+								inputNumber->set_option2(InputNumber::Options2::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
@@ -1526,7 +1551,9 @@ namespace isobus
 								// Buttons can only be enabled or disabled from VT version 4
 								if (get_vt_version_byte(get_version()) > 3)
 								{
-									std::static_pointer_cast<Button>(lTargetObject)->set_option(Button::Options::Disabled, (0 == data[3]));
+									auto button = std::static_pointer_cast<Button>(lTargetObject);
+									stateChanged = (enable == button->get_option(Button::Options::Disabled));
+									button->set_option(Button::Options::Disabled, !enable);
 									send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
@@ -1549,6 +1576,12 @@ namespace isobus
 						if (disabled && (objectId == managedWorkingSet->get_object_focus()))
 						{
 							notify_focus_lost(managedWorkingSet);
+						}
+
+						// The events are for a change of state, so enabling an enabled object runs no macro
+						if (stateChanged)
+						{
+							process_macro(lTargetObject, enable ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 						}
 					}
 					else
@@ -1813,6 +1846,7 @@ namespace isobus
 							fillObject->set_background_color(data[4]);
 							send_change_fill_attributes_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
+							process_macro(object, EventID::ChangeFillAttributes, VirtualTerminalObjectType::FillAttributes, managedWorkingSet);
 							LOG_DEBUG("[VT Server]: Client %u change fill attributes command for object %u", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
 						}
 						else
@@ -2143,6 +2177,7 @@ namespace isobus
 						LOG_DEBUG("[VT Server]: Client %u change font attributes command: ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 						send_change_font_attributes_response(objectID, 0, message.get_source_control_function());
 						onRepaintEventDispatcher.call(managedWorkingSet);
+						process_macro(targetObject, EventID::ChangeFontAttributes, VirtualTerminalObjectType::FontAttributes, managedWorkingSet);
 					}
 					else
 					{
@@ -2176,6 +2211,7 @@ namespace isobus
 					LOG_DEBUG("[VT Server]: Client %u change line attributes command: ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 					send_change_line_attributes_response(objectID, 0, message.get_source_control_function());
 					onRepaintEventDispatcher.call(managedWorkingSet);
+					process_macro(targetObject, EventID::ChangeLineAttributes, VirtualTerminalObjectType::LineAttributes, managedWorkingSet);
 				}
 				else
 				{
@@ -2486,6 +2522,7 @@ namespace isobus
 			{
 				auto objectID = abort_input(managedWorkingSet);
 				send_esc_response(objectID, NULL_OBJECT_ID == objectID ? get_bit(static_cast<std::uint8_t>(ESCErrorBit::NoInputFieldOpen)) : 0, message.get_source_control_function());
+				process_esc_macros(managedWorkingSet, objectID);
 			}
 			break;
 
@@ -4035,7 +4072,8 @@ namespace isobus
 		}
 
 		buffer[0] = static_cast<std::uint8_t>(Function::VTStatusMessage);
-		buffer[1] = activeWorkingSetMasterAddress;
+		// With no active working set, byte 2 is 0xFF ("not available"), which ISO 11783-6 G.2 allows
+		buffer[1] = (NULL_CAN_ADDRESS == activeWorkingSetMasterAddress) ? 0xFF : activeWorkingSetMasterAddress;
 		buffer[2] = get_low_byte(activeWorkingSetDataMaskObjectID);
 		buffer[3] = get_high_byte(activeWorkingSetDataMaskObjectID);
 		buffer[4] = get_low_byte(activeWorkingSetSoftkeyMaskObjectID);
