@@ -457,6 +457,11 @@ namespace isobus
 	{
 	}
 
+	bool VirtualTerminalServer::reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)
+	{
+		return true;
+	}
+
 	void VirtualTerminalServer::object_pool_deleted(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)
 	{
 	}
@@ -751,6 +756,25 @@ namespace isobus
 			// The parsing thread uses the working set, so it has to be joined before the working set can be released
 			shutDown.first->join_parsing_thread();
 			handle_unexpected_working_set_shutdown(shutDown.first, shutDown.second);
+		}
+	}
+
+	void VirtualTerminalServer::delete_object_pool_out_of_memory(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		const std::uint8_t poolDeletedBit = get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory));
+
+		// The VT deletes the whole pool after an error, also the pool from before an update, and the working set can transfer a smaller one (ISO 11783-6:2018 C.2.2, C.2.5, C.2.6)
+		LOG_ERROR("[VT Server]: Client %u object pool is deleted, because the VT has not enough memory for it", workingSet->get_control_function()->get_address());
+		remove_object_pool(workingSet);
+		if (workingSet->get_was_object_pool_loaded_from_non_volatile_memory())
+		{
+			send_restored_object_pool_response(*workingSet, get_bit(static_cast<std::uint8_t>(LoadVersionErrorBit::InsufficientMemory)));
+			// The operator is told the same as for a transferred pool, which gets byte 2 bit 1 "VT ran out of memory during transfer"
+			pendingObjectPoolDeletions.back().failure = { 0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, poolDeletedBit };
+		}
+		else
+		{
+			send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, poolDeletedBit, workingSet->get_control_function(), true, &pendingObjectPoolDeletions.back().failure);
 		}
 	}
 
@@ -4258,6 +4282,11 @@ namespace isobus
 						send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
 						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting the pool.");
 					}
+				}
+				else if (!reserve_object_pool_memory(ws))
+				{
+					// Checked before the response, as a pool that doesn't fit is answered with the error (ISO 11783-6:2018 C.2.5, D.2)
+					delete_object_pool_out_of_memory(ws);
 				}
 				else
 				{
