@@ -1810,6 +1810,7 @@ namespace isobus
 							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
 							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+							process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 						}
 					}
 					else
