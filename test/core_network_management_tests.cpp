@@ -1719,3 +1719,42 @@ TEST_F(CoreTest, PgnRequestCallbackIsToldWhereTheRequestWasSent)
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 	CANHardwareInterface::set_number_of_can_channels(0);
 }
+
+TEST_F(CoreTest, NackForAnUnhandledPgnRequestIsSentToTheRequester)
+{
+	// ISO 11783-3 addresses the acknowledgement to the CF that sent the destination specific request.
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x48, 0, time_source);
+	auto requester = test_helpers::force_claim_partnered_control_function(0x49, 0);
+	drain_frames(plugin);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFF07, requester, internalECU));
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(5);
+	CANNetworkManager::CANNetwork.update();
+
+	bool foundNack = false;
+	CANMessageFrame frame;
+	while (!plugin.get_queue_empty())
+	{
+		plugin.read_frame(frame);
+		if (0xE8 == ((frame.identifier >> 16) & 0xFF))
+		{
+			foundNack = true;
+			EXPECT_EQ(0x18E84948u, frame.identifier);
+			EXPECT_EQ(0x01, frame.data[0]); // Negative acknowledgement
+			EXPECT_EQ(0x49, frame.data[4]); // Address of the requester
+			EXPECT_EQ(0x07, frame.data[5]);
+			EXPECT_EQ(0xFF, frame.data[6]);
+			EXPECT_EQ(0x00, frame.data[7]);
+		}
+	}
+	EXPECT_TRUE(foundNack);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANNetworkManager::CANNetwork.deactivate_control_function(requester);
+	CANHardwareInterface::stop();
+}

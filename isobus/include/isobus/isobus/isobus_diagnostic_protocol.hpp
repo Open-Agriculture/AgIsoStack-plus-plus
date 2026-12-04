@@ -423,6 +423,9 @@ namespace isobus
 			bool nack; ///< true if we are sending a NACK instead of PACK. Determines if we use nackIndicator
 		};
 
+		/// @brief Moves the periodic DM1 schedule on by one period, without adding the update latency
+		void schedule_next_dm1();
+
 		static constexpr std::uint32_t DM_MAX_FREQUENCY_MS = 1000; ///< You are technically allowed to send more than this under limited circumstances, but a hard limit saves 4 RAM bytes per DTC and has BAM benefits
 		static constexpr std::uint32_t ADDRESS_VIOLATION_CLEAR_TIME_MS = 10500; ///< The address violation DTC becomes inactive this long after the last violation (the AEF conformance test expects 10 to 11 s)
 		static constexpr std::uint32_t DM13_HOLD_SIGNAL_TRANSMIT_INTERVAL_MS = 5000; ///< Defined in 5.7.13.13 SPN 1236
@@ -571,7 +574,7 @@ namespace isobus
 		CertificationLaboratoryType certificationLaboratoryType = CertificationLaboratoryType::NotAvailable; ///< The approving body of the certification laboratory
 		std::uint16_t certificationLaboratoryID = 0x7FF; ///< The manufacturer code of the certification laboratory, or 0x7FF for not available
 		std::uint16_t certificationReferenceNumber = 0xFFFF; ///< The certification reference number
-		std::uint32_t lastDM1SentTimestamp = 0; ///< A timestamp in milliseconds of the last time a DM1 was sent
+		std::uint32_t lastDM1SentTimestamp = 0; ///< A timestamp in milliseconds of when the last periodic DM1 was due
 		std::uint32_t lastDM13ReceivedTimestamp = 0; ///< A timestamp in milliseconds when we last got a DM13 message
 		std::uint32_t lastAddressViolationTimestamp_ms = 0; ///< A timestamp in milliseconds of the last address violation
 		std::uint32_t addressViolationSPN = 0; ///< The SPN of the active address violation DTC
