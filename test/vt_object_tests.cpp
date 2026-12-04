@@ -3551,3 +3551,18 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2Tests)
 	auxiliaryControlDesignator->get_attribute(static_cast<std::uint8_t>(AuxiliaryControlDesignatorType2::AttributeName::PointerType), testValue);
 	EXPECT_EQ(3, testValue);
 }
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2WithANullReferenceIsValid)
+{
+	// A NULL auxiliary object reference is valid; checking it must not look up a missing object
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto designator = std::make_shared<AuxiliaryControlDesignatorType2>();
+	designator->set_id(10);
+	designator->set_auxiliary_object_id(NULL_OBJECT_ID);
+	objects[designator->get_id()] = designator;
+
+	EXPECT_TRUE(designator->get_is_valid(objects));
+
+	designator->set_auxiliary_object_id(99); // Missing object
+	EXPECT_FALSE(designator->get_is_valid(objects));
+}
