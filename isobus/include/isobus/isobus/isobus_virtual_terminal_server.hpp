@@ -48,6 +48,18 @@ namespace isobus
 		/// @brief A pixel position on the canvas of a Graphics Context object, relative to the canvas's upper left corner
 		struct GraphicsContextPoint
 		{
+			/// @brief Constructs the point at the canvas origin
+			GraphicsContextPoint() = default;
+
+			/// @brief Constructs a point, also from a braced list, which C++11 doesn't allow for a struct with member initializers
+			/// @param[in] newX X position in pixels
+			/// @param[in] newY Y position in pixels
+			GraphicsContextPoint(std::int16_t newX, std::int16_t newY) :
+			  x(newX),
+			  y(newY)
+			{
+			}
+
 			std::int16_t x = 0; ///< X position in pixels, can be outside the canvas
 			std::int16_t y = 0; ///< Y position in pixels, can be outside the canvas
 		};
