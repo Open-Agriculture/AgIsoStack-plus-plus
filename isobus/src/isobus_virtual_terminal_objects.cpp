@@ -8676,6 +8676,10 @@ namespace isobus
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
+			case AttributeName::Type:
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+				return true;
+
 			case AttributeName::Width:
 				returnedAttributeData = width;
 				return true;
@@ -8690,6 +8694,10 @@ namespace isobus
 
 			case AttributeName::Options:
 				returnedAttributeData = optionsBitfield;
+				return true;
+
+			case AttributeName::Value:
+				returnedAttributeData = graphicID;
 				return true;
 
 			default:

@@ -3635,3 +3635,22 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputGraphicAttributeIDsMatchAnnexB)
 	EXPECT_TRUE(arched.set_attribute(13, 30, objects, error));
 	EXPECT_EQ(arched.get_target_value(), 30);
 }
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicAttributeIDsMatchAnnexB)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Scaled Graphic, ISO 11783-6 Table B.76
+	ScaledGraphicObject scaled;
+	scaled.set_width(100);
+	scaled.set_height(50);
+	scaled.set_scale_type(0x0B);
+	scaled.set_options(0x01);
+	scaled.set_graphic_id(1234);
+	expect_attribute_ids(scaled, { { 0, 48 }, { 1, 100 }, { 2, 50 }, { 3, 0x0B }, { 4, 0x01 }, { 5, 1234 } });
+
+	// The type is read-only (bracketed AID), so Change Attribute rejects it
+	EXPECT_FALSE(scaled.set_attribute(0, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+}

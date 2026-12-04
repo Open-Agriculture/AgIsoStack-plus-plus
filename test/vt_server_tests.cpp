@@ -1578,6 +1578,34 @@ TEST_F(VirtualTerminalServerBusTest, GetAttributeValueReportsAnUnknownObjectOrAt
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0xFF, 0xFF, 0x63, 0x02, 0x00, 0x02, 0xFF }), payload_of(unknownAttributeResponse));
 }
 
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueAnswersReadOnlyAndTypeAttributes)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	CANMessageFrame archedValueResponse = {};
+	CANMessageFrame scaledTypeResponse = {};
+	CANMessageFrame scaledValueResponse = {};
+
+	// The polygon and line pool plus Output Arched Bar Graph 6 (value 50) and Scaled Graphic 7 (no graphic), on no mask
+	std::vector<std::uint8_t> pool = POLYGON_AND_LINE_OBJECT_POOL;
+	pool.insert(pool.end(), { 0x06, 0x00, 0x13, 0x28, 0x00, 0x28, 0x00, 0x06, 0x00, 0x13, 0x00, 0x5A, 0x05, 0x00, 0x00, 0x00, 0x64, 0x00, 0xFF, 0xFF, 0x32, 0x00, 0xFF, 0xFF, 0x19, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0x07, 0x00, 0x30, 0x64, 0x00, 0x32, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00 });
+
+	const bool connected = upload_pool(pool);
+	// ISO 11783-6 Table B.39: the arched bar graph's value is the read-only attribute 14
+	const bool archedValueAnswered = send_and_poll({ 0xB9, 0x06, 0x00, 0x0E, 0xFF, 0xFF, 0xFF, 0xFF }, archedValueResponse);
+	// Table B.76: the scaled graphic's type is attribute 0, its graphic object attribute 5
+	const bool scaledTypeAnswered = send_and_poll({ 0xB9, 0x07, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, scaledTypeResponse);
+	const bool scaledValueAnswered = send_and_poll({ 0xB9, 0x07, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF }, scaledValueResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(archedValueAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x06, 0x00, 0x0E, 0x32, 0x00, 0x00, 0x00 }), payload_of(archedValueResponse));
+	ASSERT_TRUE(scaledTypeAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x07, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00 }), payload_of(scaledTypeResponse));
+	ASSERT_TRUE(scaledValueAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x07, 0x00, 0x05, 0xFF, 0xFF, 0x00, 0x00 }), payload_of(scaledValueResponse));
+}
+
 TEST_F(VirtualTerminalServerBusTest, GetAttributeValueIsNotAnsweredBeforeVersion4)
 {
 	CANMessageFrame response = {};

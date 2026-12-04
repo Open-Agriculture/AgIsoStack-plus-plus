@@ -4568,12 +4568,14 @@ namespace isobus
 		/// @brief Enumerates this object's attributes that have Attribute IDs (AID)
 		enum class AttributeName : std::uint8_t
 		{
+			Type = 0,
 			Width = 1,
 			Height = 2,
 			ScaleType = 3,
 			Options = 4,
+			Value = 5,
 
-			NumberOfAttributes = 5
+			NumberOfAttributes = 6
 		};
 
 		/// @brief Enumerates the option bits in the options bitfield for a Scale graphics object
