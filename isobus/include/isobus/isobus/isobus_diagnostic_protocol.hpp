@@ -262,6 +262,15 @@ namespace isobus
 		/// @returns `true` if the protocol is in J1939 mode instead of ISO11783 mode, `false` if using ISO11783 mode
 		bool get_j1939_mode() const;
 
+		/// @brief Sets whether the CF supports DM2 and DM3 (previously active DTCs). If not, requests for them
+		/// are not answered by this protocol, so a destination specific request gets a NACK.
+		/// @param[in] supported `true` to answer DM2 and DM3 requests (the default), `false` to NACK them
+		void set_previously_active_dtc_messages_supported(bool supported);
+
+		/// @brief Returns whether the CF supports DM2 and DM3 (previously active DTCs)
+		/// @returns `true` if DM2 and DM3 requests are answered, otherwise `false`
+		bool get_previously_active_dtc_messages_supported() const;
+
 		/// @brief Use this interface to configure your CF's functionalities.
 		/// This info will be reported to any ECU that requests it and you are
 		/// required to support it on an ISOBUS.
@@ -579,6 +588,7 @@ namespace isobus
 		bool broadcastState = true; ///< Bitfield for tracking the network broadcast state for DM13
 		bool noFaultsDM1Pending = false; ///< Set when the last active DTC clears, so one DM1 with no faults goes out at the next 1 s tick
 		bool j1939Mode = false; ///< Tells the protocol to operate according to J1939 instead of ISO11783
+		bool previouslyActiveDTCMessagesSupported = true; ///< Tells if DM2 and DM3 requests are answered
 		bool initialized = false; ///< Stores if the interface has been initialized
 	};
 }

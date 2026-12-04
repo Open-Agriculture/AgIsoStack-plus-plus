@@ -105,8 +105,11 @@ namespace isobus
 			if (auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
 			{
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), process_parameter_group_number_request, this);
-				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
-				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+				if (previouslyActiveDTCMessagesSupported)
+				{
+					requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+					requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+				}
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage11), process_parameter_group_number_request, this);
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification), process_parameter_group_number_request, this);
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticProtocolIdentification), process_parameter_group_number_request, this);
@@ -216,6 +219,36 @@ namespace isobus
 	bool DiagnosticProtocol::get_j1939_mode() const
 	{
 		return j1939Mode;
+	}
+
+	void DiagnosticProtocol::set_previously_active_dtc_messages_supported(bool supported)
+	{
+		if (previouslyActiveDTCMessagesSupported != supported)
+		{
+			previouslyActiveDTCMessagesSupported = supported;
+
+			if (initialized)
+			{
+				if (auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+				{
+					if (supported)
+					{
+						requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+						requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+					}
+					else
+					{
+						requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+						requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+					}
+				}
+			}
+		}
+	}
+
+	bool DiagnosticProtocol::get_previously_active_dtc_messages_supported() const
+	{
+		return previouslyActiveDTCMessagesSupported;
 	}
 
 	void DiagnosticProtocol::clear_active_diagnostic_trouble_codes()
