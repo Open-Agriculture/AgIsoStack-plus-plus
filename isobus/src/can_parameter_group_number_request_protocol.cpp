@@ -304,7 +304,7 @@ namespace isobus
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        myControlFunction.lock(),
-			                                                        nullptr);
+			                                                        destination);
 		}
 		return retVal;
 	}
