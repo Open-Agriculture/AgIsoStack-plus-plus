@@ -9,6 +9,7 @@
 
 #include "helpers/control_function_helpers.hpp"
 #include "helpers/messaging_helpers.hpp"
+#include "helpers/object_pool_helpers.hpp"
 #include "helpers/test_fixture.hpp"
 
 using namespace isobus;
@@ -574,4 +575,239 @@ TEST_F(VirtualTerminalServerLoadProgressTest, ObjectPoolLoadProgressCountsOnlyOb
 	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
 	receive_etp_abort();
 	EXPECT_TRUE(CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0).empty());
+}
+
+/// @brief Builds an object pool with an object of each type whose state is written into a stored version
+static std::vector<std::uint8_t> make_pool_with_changeable_objects()
+{
+	auto type = [](VirtualTerminalObjectType objectType) { return static_cast<std::uint8_t>(objectType); };
+
+	// clang-format off
+	return {
+		// Working set 1, active mask 10, child container 20 at 5,6, language "en"
+		0x01, 0x00, type(VirtualTerminalObjectType::WorkingSet), 0x05, 0x01, 0x0A, 0x00, 0x01, 0x00, 0x01, 0x14, 0x00, 0x05, 0x00, 0x06, 0x00, 'e', 'n',
+		// Data mask 10, soft key mask 11, container 20 at 10,20 and output number 30 at 1,2
+		0x0A, 0x00, type(VirtualTerminalObjectType::DataMask), 0x03, 0x0B, 0x00, 0x02, 0x00, 0x14, 0x00, 0x0A, 0x00, 0x14, 0x00, 0x1E, 0x00, 0x01, 0x00, 0x02, 0x00,
+		// Soft key mask 11 with key 12
+		0x0B, 0x00, type(VirtualTerminalObjectType::SoftKeyMask), 0x07, 0x01, 0x00, 0x0C, 0x00,
+		// Key 12
+		0x0C, 0x00, type(VirtualTerminalObjectType::Key), 0x08, 0x09, 0x00, 0x00,
+		// Alarm mask 13
+		0x0D, 0x00, type(VirtualTerminalObjectType::AlarmMask), 0x01, 0xFF, 0xFF, 0x01, 0x02, 0x00, 0x00,
+		// Container 20 with input number 40 at 3,4
+		0x14, 0x00, type(VirtualTerminalObjectType::Container), 0x64, 0x00, 0x32, 0x00, 0x00, 0x01, 0x00, 0x28, 0x00, 0x03, 0x00, 0x04, 0x00,
+		// Button 21
+		0x15, 0x00, type(VirtualTerminalObjectType::Button), 0x10, 0x00, 0x20, 0x00, 0x02, 0x03, 0x04, 0x00, 0x00, 0x00,
+		// Input boolean 22
+		0x16, 0x00, type(VirtualTerminalObjectType::InputBoolean), 0x01, 0x10, 0x00, 0x46, 0x00, 0xFF, 0xFF, 0x01, 0x01, 0x00,
+		// Input string 23 "abcd"
+		0x17, 0x00, type(VirtualTerminalObjectType::InputString), 0x50, 0x00, 0x10, 0x00, 0x01, 0x46, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, 0x04, 'a', 'b', 'c', 'd', 0x01, 0x00,
+		// Output number 30, value 5, scale 1.0
+		0x1E, 0x00, type(VirtualTerminalObjectType::OutputNumber), 0x50, 0x00, 0x10, 0x00, 0x01, 0x46, 0x00, 0x00, 0xFF, 0xFF, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00,
+		// Input number 40, value 7, range 0 to 100, scale 1.0
+		0x28, 0x00, type(VirtualTerminalObjectType::InputNumber), 0x50, 0x00, 0x10, 0x00, 0x01, 0x46, 0x00, 0x00, 0xFF, 0xFF, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x01, 0x00,
+		// Input list 41 with items 30 and 40
+		0x29, 0x00, type(VirtualTerminalObjectType::InputList), 0x50, 0x00, 0x10, 0x00, 0xFF, 0xFF, 0x00, 0x02, 0x00, 0x00, 0x1E, 0x00, 0x28, 0x00,
+		// Output string 42 "xyz"
+		0x2A, 0x00, type(VirtualTerminalObjectType::OutputString), 0x50, 0x00, 0x10, 0x00, 0x01, 0x46, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x03, 0x00, 'x', 'y', 'z', 0x00,
+		// Output list 43 with items 30 and 40
+		0x2B, 0x00, type(VirtualTerminalObjectType::OutputList), 0x50, 0x00, 0x10, 0x00, 0xFF, 0xFF, 0x00, 0x02, 0x00, 0x1E, 0x00, 0x28, 0x00,
+		// Output line 44
+		0x2C, 0x00, type(VirtualTerminalObjectType::OutputLine), 0x47, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x00,
+		// Output rectangle 45
+		0x2D, 0x00, type(VirtualTerminalObjectType::OutputRectangle), 0x47, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x48, 0x00, 0x00,
+		// Output ellipse 46
+		0x2E, 0x00, type(VirtualTerminalObjectType::OutputEllipse), 0x47, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x00, 0xB4, 0x48, 0x00, 0x00,
+		// Output polygon 47 with three points
+		0x2F, 0x00, type(VirtualTerminalObjectType::OutputPolygon), 0x0A, 0x00, 0x0A, 0x00, 0x47, 0x00, 0x48, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x0A, 0x00,
+		// Output meter 48, value 50
+		0x30, 0x00, type(VirtualTerminalObjectType::OutputMeter), 0x20, 0x00, 0x01, 0x02, 0x03, 0x00, 0x04, 0x00, 0xB4, 0x00, 0x00, 0x64, 0x00, 0xFF, 0xFF, 0x32, 0x00, 0x00,
+		// Output linear bar graph 49, value 50, target 80
+		0x31, 0x00, type(VirtualTerminalObjectType::OutputLinearBarGraph), 0x10, 0x00, 0x40, 0x00, 0x01, 0x02, 0x00, 0x05, 0x00, 0x00, 0x64, 0x00, 0xFF, 0xFF, 0x32, 0x00, 0xFF, 0xFF, 0x50, 0x00, 0x00,
+		// Output arched bar graph 50, value 50, target 80
+		0x32, 0x00, type(VirtualTerminalObjectType::OutputArchedBarGraph), 0x40, 0x00, 0x40, 0x00, 0x01, 0x02, 0x00, 0x00, 0xB4, 0x08, 0x00, 0x00, 0x00, 0x64, 0x00, 0xFF, 0xFF, 0x32, 0x00, 0xFF, 0xFF, 0x50, 0x00, 0x00,
+		// Number variable 60, value 42
+		0x3C, 0x00, type(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00,
+		// String variable 61 "hello"
+		0x3D, 0x00, type(VirtualTerminalObjectType::StringVariable), 0x05, 0x00, 'h', 'e', 'l', 'l', 'o',
+		// Font attributes 70
+		0x46, 0x00, type(VirtualTerminalObjectType::FontAttributes), 0x01, 0x02, 0x00, 0x00, 0x00,
+		// Line attributes 71
+		0x47, 0x00, type(VirtualTerminalObjectType::LineAttributes), 0x01, 0x01, 0xFF, 0xFF, 0x00,
+		// Fill attributes 72
+		0x48, 0x00, type(VirtualTerminalObjectType::FillAttributes), 0x00, 0x01, 0xFF, 0xFF, 0x00,
+		// Object pointer 73 to output number 30
+		0x49, 0x00, type(VirtualTerminalObjectType::ObjectPointer), 0x1E, 0x00,
+		// Key group 75 named by output string 42, with key 12
+		0x4B, 0x00, type(VirtualTerminalObjectType::KeyGroup), 0x00, 0x2A, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x0C, 0x00
+	};
+	// clang-format on
+}
+
+/// @brief Parses an object pool into a working set
+static void parse_pool(VirtualTerminalServerManagedWorkingSet &workingSet, const std::vector<std::uint8_t> &pool)
+{
+	workingSet.add_iop_raw_data(pool);
+	workingSet.start_parsing_thread();
+	workingSet.join_parsing_thread();
+}
+
+TEST(VirtualTerminalServerTest, StoredVersionOfAnUnchangedPoolIsThePoolAsTransferred)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	const auto pool = make_pool_with_changeable_objects();
+
+	parse_pool(workingSet, pool);
+	ASSERT_EQ(VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Joined, workingSet.get_object_pool_processing_state());
+	ASSERT_NE(nullptr, workingSet.get_object_by_id(75));
+	EXPECT_EQ(pool, workingSet.get_iop_raw_data_with_current_state(0));
+}
+
+TEST(VirtualTerminalServerTest, StoredVersionOfTheUnchangedVersion3TestPoolIsThePoolAsTransferred)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	const auto pool = test_helpers::read_vt3_test_pool();
+
+	ASSERT_FALSE(pool.empty());
+	parse_pool(workingSet, pool);
+	ASSERT_NE(nullptr, workingSet.get_working_set_object());
+	EXPECT_EQ(workingSet.get_iop_raw_data(0), workingSet.get_iop_raw_data_with_current_state(0));
+}
+
+TEST(VirtualTerminalServerTest, StoredVersionHasTheCurrentStateOfTheObjects)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	const auto pool = make_pool_with_changeable_objects();
+	parse_pool(workingSet, pool);
+	ASSERT_NE(nullptr, workingSet.get_object_by_id(75));
+
+	std::static_pointer_cast<WorkingSet>(workingSet.get_object_by_id(1))->set_active_mask(13);
+	workingSet.get_object_by_id(1)->offset_all_children_with_id(20, -2, 3);
+	std::static_pointer_cast<DataMask>(workingSet.get_object_by_id(10))->set_soft_key_mask(NULL_OBJECT_ID);
+	workingSet.get_object_by_id(10)->set_background_color(9);
+	workingSet.get_object_by_id(10)->offset_all_children_with_id(30, 7, 8);
+	std::static_pointer_cast<AlarmMask>(workingSet.get_object_by_id(13))->set_mask_priority(AlarmMask::Priority::High);
+	std::static_pointer_cast<Container>(workingSet.get_object_by_id(20))->set_hidden(true);
+	workingSet.get_object_by_id(20)->set_width(200);
+	workingSet.get_object_by_id(21)->set_background_color(12);
+	std::static_pointer_cast<InputBoolean>(workingSet.get_object_by_id(22))->set_value(0);
+	std::static_pointer_cast<InputBoolean>(workingSet.get_object_by_id(22))->set_enabled(false);
+	std::static_pointer_cast<InputString>(workingSet.get_object_by_id(23))->set_value("xy");
+	std::static_pointer_cast<InputString>(workingSet.get_object_by_id(23))->set_enabled(false);
+	std::static_pointer_cast<OutputNumber>(workingSet.get_object_by_id(30))->set_value(99);
+	std::static_pointer_cast<OutputNumber>(workingSet.get_object_by_id(30))->set_scale(2.5f);
+	std::static_pointer_cast<InputNumber>(workingSet.get_object_by_id(40))->set_value(50);
+	ASSERT_TRUE(std::static_pointer_cast<InputList>(workingSet.get_object_by_id(41))->change_list_item(1, 42, workingSet.get_object_tree()));
+	std::static_pointer_cast<InputList>(workingSet.get_object_by_id(41))->set_value(1);
+	std::static_pointer_cast<OutputString>(workingSet.get_object_by_id(42))->set_value("q");
+	ASSERT_TRUE(std::static_pointer_cast<OutputList>(workingSet.get_object_by_id(43))->change_list_item(0, 40, workingSet.get_object_tree()));
+	workingSet.get_object_by_id(44)->set_height(30);
+	std::static_pointer_cast<OutputRectangle>(workingSet.get_object_by_id(45))->set_fill_attributes(NULL_OBJECT_ID);
+	std::static_pointer_cast<OutputEllipse>(workingSet.get_object_by_id(46))->set_end_angle(90);
+	ASSERT_TRUE(std::static_pointer_cast<OutputPolygon>(workingSet.get_object_by_id(47))->change_point(1, 5, 6));
+	std::static_pointer_cast<OutputMeter>(workingSet.get_object_by_id(48))->set_value(10);
+	std::static_pointer_cast<OutputLinearBarGraph>(workingSet.get_object_by_id(49))->set_target_value(20);
+	std::static_pointer_cast<OutputArchedBarGraph>(workingSet.get_object_by_id(50))->set_value(30);
+	std::static_pointer_cast<NumberVariable>(workingSet.get_object_by_id(60))->set_value(1);
+	std::static_pointer_cast<StringVariable>(workingSet.get_object_by_id(61))->set_value("hi");
+	std::static_pointer_cast<FontAttributes>(workingSet.get_object_by_id(70))->set_colour(5);
+	workingSet.get_object_by_id(71)->set_width(3);
+	std::static_pointer_cast<ObjectPointer>(workingSet.get_object_by_id(73))->set_value(40);
+
+	const auto stored = workingSet.get_iop_raw_data_with_current_state(0);
+	ASSERT_EQ(pool.size(), stored.size());
+	EXPECT_EQ(pool, workingSet.get_iop_raw_data(0));
+
+	VirtualTerminalServerManagedWorkingSet loaded;
+	parse_pool(loaded, stored);
+	ASSERT_NE(nullptr, loaded.get_object_by_id(75));
+
+	auto workingSetObject = std::static_pointer_cast<WorkingSet>(loaded.get_object_by_id(1));
+	EXPECT_EQ(13, workingSetObject->get_active_mask());
+	EXPECT_EQ(3, workingSetObject->get_child_x(0));
+	EXPECT_EQ(9, workingSetObject->get_child_y(0));
+	auto dataMask = std::static_pointer_cast<DataMask>(loaded.get_object_by_id(10));
+	EXPECT_EQ(NULL_OBJECT_ID, dataMask->get_soft_key_mask());
+	EXPECT_EQ(9, dataMask->get_background_color());
+	EXPECT_EQ(10, dataMask->get_child_x(0));
+	EXPECT_EQ(20, dataMask->get_child_y(0));
+	EXPECT_EQ(8, dataMask->get_child_x(1));
+	EXPECT_EQ(10, dataMask->get_child_y(1));
+	EXPECT_EQ(AlarmMask::Priority::High, std::static_pointer_cast<AlarmMask>(loaded.get_object_by_id(13))->get_mask_priority());
+	EXPECT_TRUE(std::static_pointer_cast<Container>(loaded.get_object_by_id(20))->get_hidden());
+	EXPECT_EQ(200, loaded.get_object_by_id(20)->get_width());
+	EXPECT_EQ(12, loaded.get_object_by_id(21)->get_background_color());
+	EXPECT_EQ(0, std::static_pointer_cast<InputBoolean>(loaded.get_object_by_id(22))->get_value());
+	EXPECT_FALSE(std::static_pointer_cast<InputBoolean>(loaded.get_object_by_id(22))->get_enabled());
+	EXPECT_EQ("xy  ", std::static_pointer_cast<InputString>(loaded.get_object_by_id(23))->get_value());
+	EXPECT_FALSE(std::static_pointer_cast<InputString>(loaded.get_object_by_id(23))->get_enabled());
+	EXPECT_EQ(99U, std::static_pointer_cast<OutputNumber>(loaded.get_object_by_id(30))->get_value());
+	EXPECT_FLOAT_EQ(2.5f, std::static_pointer_cast<OutputNumber>(loaded.get_object_by_id(30))->get_scale());
+	EXPECT_EQ(50U, std::static_pointer_cast<InputNumber>(loaded.get_object_by_id(40))->get_value());
+	EXPECT_EQ(42, loaded.get_object_by_id(41)->get_child_id(1));
+	EXPECT_EQ(1, std::static_pointer_cast<InputList>(loaded.get_object_by_id(41))->get_value());
+	EXPECT_EQ("q  ", std::static_pointer_cast<OutputString>(loaded.get_object_by_id(42))->get_value());
+	EXPECT_EQ(40, loaded.get_object_by_id(43)->get_child_id(0));
+	EXPECT_EQ(30, loaded.get_object_by_id(44)->get_height());
+	EXPECT_EQ(NULL_OBJECT_ID, std::static_pointer_cast<OutputRectangle>(loaded.get_object_by_id(45))->get_fill_attributes());
+	EXPECT_EQ(90, std::static_pointer_cast<OutputEllipse>(loaded.get_object_by_id(46))->get_end_angle());
+	EXPECT_EQ(5, std::static_pointer_cast<OutputPolygon>(loaded.get_object_by_id(47))->get_point(1).xValue);
+	EXPECT_EQ(6, std::static_pointer_cast<OutputPolygon>(loaded.get_object_by_id(47))->get_point(1).yValue);
+	EXPECT_EQ(10, std::static_pointer_cast<OutputMeter>(loaded.get_object_by_id(48))->get_value());
+	EXPECT_EQ(20, std::static_pointer_cast<OutputLinearBarGraph>(loaded.get_object_by_id(49))->get_target_value());
+	EXPECT_EQ(30, std::static_pointer_cast<OutputArchedBarGraph>(loaded.get_object_by_id(50))->get_value());
+	EXPECT_EQ(1U, std::static_pointer_cast<NumberVariable>(loaded.get_object_by_id(60))->get_value());
+	EXPECT_EQ("hi   ", std::static_pointer_cast<StringVariable>(loaded.get_object_by_id(61))->get_value());
+	EXPECT_EQ(5, std::static_pointer_cast<FontAttributes>(loaded.get_object_by_id(70))->get_colour());
+	EXPECT_EQ(3, loaded.get_object_by_id(71)->get_width());
+	EXPECT_EQ(40, std::static_pointer_cast<ObjectPointer>(loaded.get_object_by_id(73))->get_value());
+}
+
+TEST(VirtualTerminalServerTest, StoredVersionPadsAWideStringWithWideSpaces)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	const std::vector<std::uint8_t> pool = {
+		0x3D, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::StringVariable), 0x06, 0x00, 0xFF, 0xFE, 'a', 0x00, 'b', 0x00
+	};
+	parse_pool(workingSet, pool);
+	ASSERT_NE(nullptr, workingSet.get_object_by_id(61));
+
+	std::static_pointer_cast<StringVariable>(workingSet.get_object_by_id(61))->set_value(std::string("\xFF\xFE"
+	                                                                                                 "c\0",
+	                                                                                                 4));
+
+	const std::vector<std::uint8_t> expected = {
+		0x3D, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::StringVariable), 0x06, 0x00, 0xFF, 0xFE, 'c', 0x00, ' ', 0x00
+	};
+	EXPECT_EQ(expected, workingSet.get_iop_raw_data_with_current_state(0));
+}
+
+TEST(VirtualTerminalServerTest, StoredVersionKeepsTheDataItCannotParseAsTransferred)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	const std::vector<std::uint8_t> pool = {
+		0x3C, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00, 0x3D, 0x00, 0xEE, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07
+	};
+	workingSet.add_iop_raw_data(pool);
+
+	// Nothing was parsed, so the first record keeps its value, and the record that can't be parsed is copied
+	EXPECT_EQ(pool, workingSet.get_iop_raw_data_with_current_state(0));
+}
+
+TEST(VirtualTerminalServerTest, StoredVersionKeepsTheTrailingPadding)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	const std::vector<std::uint8_t> pool = {
+		0x3C, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00, 0xFF
+	};
+	workingSet.add_iop_raw_data(pool);
+	workingSet.start_parsing_thread();
+	workingSet.join_parsing_thread();
+	ASSERT_NE(nullptr, workingSet.get_object_by_id(60));
+	std::static_pointer_cast<NumberVariable>(workingSet.get_object_by_id(60))->set_value(7);
+
+	const auto &transferred = workingSet.get_iop_raw_data(0);
+	std::vector<std::uint8_t> expected = transferred;
+	expected[3] = 0x07;
+	EXPECT_EQ(expected, workingSet.get_iop_raw_data_with_current_state(0));
 }

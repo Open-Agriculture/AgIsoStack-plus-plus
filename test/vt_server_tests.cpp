@@ -2124,6 +2124,34 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionReplacesTheVersionStoredUnderTh
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E }), server->storedVersion.at(1));
 }
 
+TEST_F(VirtualTerminalServerBusTest, LoadVersionRestoresTheValuesTheObjectsHadWhenTheVersionWasStored)
+{
+	// Data mask 0xF001, working set 0xF000 and number variable 6 with value 0
+	const bool poolUploaded = upload_pool({ 0x11, 0x01, 0xF0, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xF0, 0x00, 0x01, 0x01, 0x01, 0xF0, 0x00, 0x00, 0x03, 'e', 'n', 'd', 'e', 'f', 'r', 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(poolUploaded);
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x06, 0x00, 0xFF, 0x01, 0x00, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[7]);
+	ASSERT_TRUE(send_and_poll({ 0xD0, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	EXPECT_EQ(0x00, response.data[5]);
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x06, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00 }, response));
+
+	// The objects are stored as they are (ISO 11783-6:2018 E.4), and save_version() was called once per transfer
+	server->versionToLoad.clear();
+	for (const auto &transfer : server->storedVersion)
+	{
+		server->versionToLoad.insert(server->versionToLoad.end(), transfer.begin(), transfer.end());
+	}
+	ASSERT_TRUE(send_and_poll({ 0xD1, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	EXPECT_EQ(0x00, response.data[5]);
+
+	auto workingSet = server->managedWorkingSetList.front();
+	auto variable = std::static_pointer_cast<NumberVariable>(workingSet->get_object_by_id(6));
+	ASSERT_NE(nullptr, variable);
+	EXPECT_EQ(1U, variable->get_value());
+}
+
 TEST_F(VirtualTerminalServerBusTest, StoreVersionSucceedsWhenNothingIsStoredUnderTheLabelYet)
 {
 	server->deleteSucceeds = false;
