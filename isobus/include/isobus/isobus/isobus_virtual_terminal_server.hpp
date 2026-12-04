@@ -425,6 +425,13 @@ namespace isobus
 		                                  std::uint16_t offTimeMs,
 		                                  std::shared_ptr<ControlFunction> source);
 
+		/// @brief This function is called before a Control Audio Signal command is passed to control_audio_signal()
+		/// @details Override it to report that the audio device is busy, for example while it plays the signal of another
+		/// working set. The command is then answered with the "audio device is busy" error and not passed on (ISO 11783-6 F.11).
+		/// @param[in] source The control function that sent the command
+		/// @returns true if the audio device cannot take the command now, otherwise false
+		virtual bool get_is_audio_device_busy(std::shared_ptr<ControlFunction> source) const;
+
 		/// @brief This function is called when a client sends a Set Audio Volume command
 		/// @details Override it to apply the volume to subsequent audio signals. The server answers the command in any case.
 		/// @param[in] volumePercent The requested volume in percent, 0 to 100. A larger value in the command is passed on as 100.
@@ -469,6 +476,13 @@ namespace isobus
 		LanguageCommandInterface &get_language_command_interface();
 
 	protected:
+		/// @brief Enumerates the bit indices of the error fields that can be set in a Control Audio Signal response (ISO 11783-6 F.11)
+		enum class ControlAudioSignalErrorBit : std::uint8_t
+		{
+			AudioDeviceIsBusy = 0,
+			AnyOtherError = 4
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		enum class ChangeActiveMaskErrorBit : std::uint8_t
 		{
@@ -1033,6 +1047,20 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false.
 		bool send_audio_signal_successful(std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends the Control Audio Signal response to the client
+		/// @param[in] errorBitfield The error bits of the response, 0 for no errors
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false.
+		bool send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends the VT Control Audio Signal Termination message to a client
+		/// @details A version 4 and later VT sends it when it ends a Control Audio Signal before completion,
+		/// for example to play the acoustic signal of an Alarm Mask (ISO 11783-6 4.6.14, H.22).
+		/// It is not sent when only the signal of a lower priority Alarm Mask ends.
+		/// @param[in] destination The control function whose audio signal was terminated
+		/// @returns true if the message was sent, otherwise false.
+		bool send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the Set Audio Volume response to the client with "No error" error code
 		/// @param[in] destination The control function to send the message to
