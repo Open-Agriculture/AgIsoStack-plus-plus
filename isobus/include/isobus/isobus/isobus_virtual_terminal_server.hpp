@@ -476,7 +476,6 @@ namespace isobus
 		LanguageCommandInterface &get_language_command_interface();
 
 	protected:
-		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		/// @brief Enumerates the bit indices of the error fields that can be set in a Control Audio Signal response (ISO 11783-6 F.11)
 		enum class ControlAudioSignalErrorBit : std::uint8_t
 		{
@@ -484,6 +483,7 @@ namespace isobus
 			AnyOtherError = 4
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		enum class ChangeActiveMaskErrorBit : std::uint8_t
 		{
 			InvalidWorkingSetObjectID = 0,
