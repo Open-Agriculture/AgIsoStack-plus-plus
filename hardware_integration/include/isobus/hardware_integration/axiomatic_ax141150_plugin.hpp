@@ -10,11 +10,12 @@
 /// where `<length>` counts the type byte, the length byte and the payload (not the CRC), and the
 /// CRC32 is the standard (zlib / java.util.zip) CRC32 of those bytes, sent least significant byte first.
 ///
-/// The driver can reach the converter two ways:
+/// The driver can reach the converter three ways:
 /// - Through a serial port that the operating system created for the paired device, for example
 ///   `/dev/rfcomm0` on Linux, `/dev/cu.CAN2BT` on macOS or `COM5` on Windows.
 /// - On Linux only, directly over an RFCOMM socket by passing the converter's Bluetooth
 ///   address, for example `00:11:22:33:44:55`. The device must already be paired.
+/// - Outside Windows, through a file descriptor the application already connected, for example `fd:42`.
 ///
 /// When the driver opens, it enters the converter's configuration mode with the configured PIN,
 /// applies the selected operating mode, then leaves configuration mode.
@@ -89,7 +90,8 @@ namespace isobus
 		static constexpr std::uint32_t DEFAULT_CONFIGURATION_TIMEOUT_MS = 500; ///< How long open() waits for each configuration acknowledgement
 
 		/// @brief Constructor for the AX141150 driver
-		/// @param[in] portOrAddress A serial port (`/dev/rfcomm0`, `COM5`, ...) or, on Linux, a Bluetooth address (`00:11:22:33:44:55`)
+		/// @param[in] portOrAddress A serial port (`/dev/rfcomm0`, `COM5`, ...), on Linux a Bluetooth address (`00:11:22:33:44:55`),
+		/// or outside Windows `fd:N` for an already connected file descriptor N, which the driver duplicates and never closes
 		/// @param[in] mode The operating mode to put the converter in when the driver opens
 		/// @param[in] pin The 6 digit configuration PIN of the converter, used to enter configuration mode. If it isn't 6 digits, the default PIN is used.
 		explicit AX141150Plugin(const std::string &portOrAddress, Mode mode = Mode::Bridge, const std::string &pin = DEFAULT_PIN);

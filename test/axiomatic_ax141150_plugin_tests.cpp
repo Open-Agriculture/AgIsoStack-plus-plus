@@ -306,4 +306,26 @@ TEST(AX141150_PLUGIN_TESTS, OpensConfiguresAndExchangesFrames)
 	EXPECT_FALSE(plugin.get_is_valid());
 	EXPECT_FALSE(plugin.write_frame(frame));
 }
+
+TEST(AX141150_PLUGIN_TESTS, OpensAnInheritedFileDescriptor)
+{
+	FakeConverter converter;
+	ASSERT_FALSE(converter.slavePath.empty());
+	const int inherited = open(converter.slavePath.c_str(), O_RDWR | O_NOCTTY);
+	ASSERT_NE(-1, inherited);
+
+	AX141150Plugin plugin("fd:" + std::to_string(inherited));
+	plugin.open();
+	ASSERT_TRUE(plugin.get_is_valid());
+	EXPECT_EQ(3u, converter.received_messages().size());
+
+	plugin.close();
+	EXPECT_FALSE(plugin.get_is_valid());
+	EXPECT_NE(-1, fcntl(inherited, F_GETFD));
+	close(inherited);
+
+	AX141150Plugin invalid("fd:x");
+	invalid.open();
+	EXPECT_FALSE(invalid.get_is_valid());
+}
 #endif
