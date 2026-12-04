@@ -542,6 +542,17 @@ namespace isobus
 			AnyOtherError = 4
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change object label response
+		enum class ChangeObjectLabelErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0, ///< The object is not listed in the Object Label Reference List object
+			InvalidStringVariableObjectID = 1,
+			InvalidFontType = 2,
+			NoObjectLabelReferenceList = 3, ///< The object pool has no Object Label Reference List object
+			InvalidDesignator = 4, ///< The designator references invalid objects
+			AnyOtherError = 5
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change priority response
 		enum class ChangePriorityErrorBit : std::uint8_t
 		{
@@ -854,6 +865,12 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
 		bool send_change_line_attributes_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to a change object label command
+		/// @param[in] errorBitfield An error bitfield of ChangeObjectLabelErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_change_object_label_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to a change list item command
 		/// @param[in] objectID The object ID for the object to change

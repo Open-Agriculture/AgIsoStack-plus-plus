@@ -59,6 +59,75 @@ namespace isobus
 		return (bitIndex < 8U) ? static_cast<std::uint8_t>(1U << bitIndex) : static_cast<std::uint8_t>(0U);
 	}
 
+	/// @brief Checks if an object type can be the graphic representation of an object label
+	/// @param[in] type The object type to check
+	/// @returns true if the type is listed in the Object Label graphic representation column of ISO 11783-6 Table A.2
+	static bool get_is_object_label_designator_type(VirtualTerminalObjectType type)
+	{
+		bool retVal = false;
+
+		switch (type)
+		{
+			case VirtualTerminalObjectType::Container:
+			case VirtualTerminalObjectType::OutputString:
+			case VirtualTerminalObjectType::OutputNumber:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputLine:
+			case VirtualTerminalObjectType::OutputRectangle:
+			case VirtualTerminalObjectType::OutputEllipse:
+			case VirtualTerminalObjectType::OutputPolygon:
+			case VirtualTerminalObjectType::OutputMeter:
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			case VirtualTerminalObjectType::GraphicsContext:
+			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
+			case VirtualTerminalObjectType::ObjectPointer:
+			{
+				retVal = true;
+			}
+			break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	/// @brief Checks the designator of an object label, which may be NULL
+	/// @param[in] designatorID The object ID of the designator, or NULL_OBJECT_ID
+	/// @param[in] workingSet The working set whose object pool holds the designator
+	/// @returns true if the designator is NULL or an object, and the object an Object Pointer points to,
+	/// of a type that Table A.2 allows as an object label graphic representation
+	static bool get_is_valid_object_label_designator(std::uint16_t designatorID, VirtualTerminalServerManagedWorkingSet &workingSet)
+	{
+		bool retVal = (NULL_OBJECT_ID == designatorID);
+
+		if (!retVal)
+		{
+			auto designator = workingSet.get_object_by_id(designatorID);
+
+			if ((nullptr != designator) && get_is_object_label_designator_type(designator->get_object_type()))
+			{
+				retVal = true;
+
+				if (VirtualTerminalObjectType::ObjectPointer == designator->get_object_type())
+				{
+					const std::uint16_t pointedID = std::static_pointer_cast<ObjectPointer>(designator)->get_value();
+
+					if (NULL_OBJECT_ID != pointedID)
+					{
+						auto pointedObject = workingSet.get_object_by_id(pointedID);
+						retVal = (nullptr != pointedObject) &&
+						  (VirtualTerminalObjectType::ObjectPointer != pointedObject->get_object_type()) &&
+						  get_is_object_label_designator_type(pointedObject->get_object_type());
+					}
+				}
+			}
+		}
+		return retVal;
+	}
+
 	/// @brief The VT status message busy code bit index for "VT is busy parsing an object pool" (VT version 3 and later)
 	constexpr std::uint8_t BUSY_PARSING_OBJECT_POOL_BIT = 4;
 
@@ -2792,6 +2861,92 @@ namespace isobus
 			}
 			break;
 
+			case Function::ChangeObjectLabelCommand:
+			{
+				const ObjectLabelReferenceList::ObjectLabel newLabel(get_little_endian_uint16(data, 1),
+				                                                     get_little_endian_uint16(data, 3),
+				                                                     data[5],
+				                                                     get_little_endian_uint16(data, 6));
+				std::shared_ptr<ObjectLabelReferenceList> labelList;
+
+				// B.21: a pool has at most one Object Label Reference List object
+				for (const auto &object : managedWorkingSet->get_object_tree())
+				{
+					if ((nullptr != object.second) && (VirtualTerminalObjectType::ObjectLabelRefrenceList == object.second->get_object_type()))
+					{
+						labelList = std::static_pointer_cast<ObjectLabelReferenceList>(object.second);
+						break;
+					}
+				}
+
+				std::uint8_t errorBitfield = 0;
+
+				if (nullptr == labelList)
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(ChangeObjectLabelErrorBit::NoObjectLabelReferenceList));
+				}
+				else
+				{
+					// F.51 only allows objects that are listed, so the command can't label a new object
+					if (nullptr == labelList->get_label(newLabel.get_object_id()))
+					{
+						errorBitfield |= get_bit(static_cast<std::uint8_t>(ChangeObjectLabelErrorBit::InvalidObjectID));
+					}
+
+					if (NULL_OBJECT_ID != newLabel.get_string_variable_id())
+					{
+						auto stringObject = managedWorkingSet->get_object_by_id(newLabel.get_string_variable_id());
+
+						if ((nullptr == stringObject) || (VirtualTerminalObjectType::StringVariable != stringObject->get_object_type()))
+						{
+							errorBitfield |= get_bit(static_cast<std::uint8_t>(ChangeObjectLabelErrorBit::InvalidStringVariableObjectID));
+						}
+						else
+						{
+							// The font type is ignored for a WideString. No proprietary fonts are supported (Annex K).
+							const std::string labelText = std::static_pointer_cast<StringVariable>(stringObject)->get_value();
+							const bool isWideString = (labelText.size() >= 2) &&
+							  (WIDE_STRING_BOM_FIRST_BYTE == static_cast<std::uint8_t>(labelText[0])) &&
+							  (WIDE_STRING_BOM_SECOND_BYTE == static_cast<std::uint8_t>(labelText[1]));
+
+							if ((!isWideString) && (!FontAttributes::get_is_valid_type(newLabel.get_font_type())))
+							{
+								errorBitfield |= get_bit(static_cast<std::uint8_t>(ChangeObjectLabelErrorBit::InvalidFontType));
+							}
+						}
+					}
+
+					if (!get_is_valid_object_label_designator(newLabel.get_graphic_id(), *managedWorkingSet))
+					{
+						errorBitfield |= get_bit(static_cast<std::uint8_t>(ChangeObjectLabelErrorBit::InvalidDesignator));
+					}
+
+					if ((0 == errorBitfield) && (!labelList->change_label(newLabel)))
+					{
+						errorBitfield = get_bit(static_cast<std::uint8_t>(ChangeObjectLabelErrorBit::AnyOtherError));
+					}
+				}
+
+				if (0 == errorBitfield)
+				{
+					LOG_DEBUG("[VT Server]: Client %u change object label of object %u: string variable %u, font type %u, designator %u",
+					          managedWorkingSet->get_control_function()->get_address(),
+					          newLabel.get_object_id(),
+					          newLabel.get_string_variable_id(),
+					          newLabel.get_font_type(),
+					          newLabel.get_graphic_id());
+				}
+				else
+				{
+					LOG_WARNING("[VT Server]: Client %u change object label of object %u failed with error bits %u",
+					            managedWorkingSet->get_control_function()->get_address(),
+					            newLabel.get_object_id(),
+					            errorBitfield);
+				}
+				send_change_object_label_response(errorBitfield, message.get_source_control_function());
+			}
+			break;
+
 			case Function::ControlAudioSignalCommand:
 			{
 				control_audio_signal(data[1],
@@ -2855,7 +3010,6 @@ namespace isobus
 
 			// TODO: implement these, until then they are answered as unsupported
 			case Function::LockUnlockMaskCommand:
-			case Function::ChangeObjectLabelCommand:
 			case Function::GetAttributeValueMessage:
 			case Function::SelectColourMapCommand:
 			case Function::GraphicsContextCommand:
@@ -3148,6 +3302,33 @@ namespace isobus
 			buffer[5] = errorBitfield;
 			buffer[6] = 0xFF;
 			buffer[7] = 0xFF;
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_change_object_label_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::ChangeObjectLabelCommand),
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
+			};
 
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
@@ -3873,9 +4054,10 @@ namespace isobus
 		// The result is not checked, as nothing may be stored under the label yet
 		delete_version(versionLabel, clientNAME);
 
+		// The objects are stored as they are, with their current attributes and values (ISO 11783-6:2018 E.4, E.12)
 		for (std::size_t i = 0; i < workingSet.get_number_iop_files(); i++)
 		{
-			if (!save_version(workingSet.get_iop_raw_data(i), versionLabel, clientNAME))
+			if (!save_version(workingSet.get_iop_raw_data_with_current_state(i), versionLabel, clientNAME))
 			{
 				LOG_ERROR("[VT Server]: Object pool " + isobus::to_string(i) + " for NAME " + nameString.str() + " could not be stored.");
 				return false;
