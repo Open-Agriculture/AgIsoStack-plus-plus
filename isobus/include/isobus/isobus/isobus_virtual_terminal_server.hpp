@@ -214,7 +214,8 @@ namespace isobus
 		virtual std::uint16_t get_data_mask_area_size_y_pixels() const = 0;
 
 		/// @brief This function is called from update() when an End of Object Pool message was answered with an error,
-		/// or when a mask showed a missing object and its pool was deleted (see validate_shown_masks())
+		/// or when a mask showed a missing object and its pool was deleted (see validate_shown_masks()), also when a runtime update of the pool
+		/// leaves the shown masks of the active working set with a missing object, which the End of Object Pool response reports
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
 		/// It is not called for a pool deleted by a Delete Object Pool command.
 		/// For a mask that showed a missing object, errorCodes has bit 0 set and objectPoolErrorCodes has "unknown object reference" and
@@ -1266,6 +1267,18 @@ namespace isobus
 		/// @param[in] maskObjectID The Data, Alarm or Soft Key Mask, which has to exist
 		/// @returns The error codes, and the object they are about
 		static ShownObjectError find_shown_object_error(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t maskObjectID);
+
+		/// @brief Finds a missing object that the active Data or Alarm Mask of a working set or its Soft Key Mask shows, see validate_shown_masks()
+		/// @param[in] workingSet The working set whose active mask is checked
+		/// @returns The missing object and the object that references it, or no error codes if nothing is missing
+		static ShownObjectError find_missing_shown_object(VirtualTerminalServerManagedWorkingSet &workingSet);
+
+		/// @brief Rejects a runtime update of the object pool of the active working set, after which its masks show a missing object
+		/// @details Answers the End of Object Pool message with the error and deletes the whole object pool (ISO 11783-6:2018 C.2.6).
+		/// The next update() calls object_pool_deleted() and suspend_working_set().
+		/// @param[in] workingSet The working set whose update is rejected
+		/// @param[in] missing The missing object and the object that references it
+		void reject_object_pool_update(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const ShownObjectError &missing);
 
 		/// @brief Sends the VT Change Active Mask message (ISO 11783-6:2018, H.14)
 		/// @param[in] maskObjectID The active mask

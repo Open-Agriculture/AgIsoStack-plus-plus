@@ -1164,6 +1164,65 @@ namespace isobus
 		return error;
 	}
 
+	VirtualTerminalServer::ShownObjectError VirtualTerminalServer::find_missing_shown_object(VirtualTerminalServerManagedWorkingSet &workingSet)
+	{
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const auto workingSetObject = workingSet.get_working_set_object();
+		ShownObjectError error;
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			const std::uint16_t maskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto mask = workingSet.get_object_by_id(maskObjectID);
+
+			// Like validate_shown_masks(), only a Data or Alarm Mask is checked
+			if ((nullptr != mask) &&
+			    ((VirtualTerminalObjectType::DataMask == mask->get_object_type()) || (VirtualTerminalObjectType::AlarmMask == mask->get_object_type())))
+			{
+				error = find_shown_object_error(workingSet, maskObjectID);
+
+				const std::uint16_t softKeyMaskObjectID = (VirtualTerminalObjectType::DataMask == mask->get_object_type()) ? std::static_pointer_cast<DataMask>(mask)->get_soft_key_mask() : std::static_pointer_cast<AlarmMask>(mask)->get_soft_key_mask();
+				const auto softKeyMask = workingSet.get_object_by_id(softKeyMaskObjectID);
+
+				if ((0 != (error.errorCodes & missingObjectsBit)) || (NULL_OBJECT_ID == softKeyMaskObjectID))
+				{
+					// The mask shows a missing object, or there is no Soft Key Mask
+				}
+				else if (nullptr == softKeyMask)
+				{
+					error = { missingObjectsBit, softKeyMaskObjectID, maskObjectID };
+				}
+				else if (VirtualTerminalObjectType::SoftKeyMask == softKeyMask->get_object_type())
+				{
+					error = find_shown_object_error(workingSet, softKeyMaskObjectID);
+				}
+			}
+		}
+
+		if (0 == (error.errorCodes & missingObjectsBit))
+		{
+			// Other errors leave the pool usable, and are reported when a command changes what the masks show
+			error = {};
+		}
+		return error;
+	}
+
+	void VirtualTerminalServer::reject_object_pool_update(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const ShownObjectError &missing)
+	{
+		LOG_ERROR("[VT Server]: Client %u object pool update leaves its shown masks with missing object %u of parent %u, the object pool is deleted",
+		          workingSet->get_control_function()->get_address(),
+		          missing.objectID,
+		          missing.parentObjectID);
+		remove_object_pool(workingSet);
+		send_end_of_object_pool_response(false,
+		                                 missing.parentObjectID,
+		                                 missing.objectID,
+		                                 get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::UnknownObjectReference)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)),
+		                                 workingSet->get_control_function(),
+		                                 false,
+		                                 &pendingObjectPoolDeletions.back().failure);
+	}
+
 	bool VirtualTerminalServer::validate_shown_masks(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
@@ -4724,12 +4783,21 @@ namespace isobus
 
 			if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success == processingState))
 			{
+				// A transfer to a pool that already has its working set object updates the pool at runtime (ISO 11783-6:2018 C.2.6)
+				const bool isRuntimeUpdate = (!ws->get_was_object_pool_loaded_from_non_volatile_memory()) && (nullptr != ws->get_working_set_object());
 				ws->join_parsing_thread();
 				bool success = false;
 
 				auto workingSetObject = ws->get_working_set_object();
+				// The masks of the active working set are shown, so the objects they show have to exist after the update.
+				// A missing one is an error in the update, which the End of Object Pool response reports (ISO 11783-6:2018 C.2.6, 4.6.11.5).
+				const ShownObjectError missingShownObject = (isRuntimeUpdate && (ws == activeWorkingSet)) ? find_missing_shown_object(*ws) : ShownObjectError{};
 
-				if (nullptr == workingSetObject)
+				if (0 != missingShownObject.errorCodes)
+				{
+					reject_object_pool_update(ws, missingShownObject);
+				}
+				else if (nullptr == workingSetObject)
 				{
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
@@ -4752,6 +4820,12 @@ namespace isobus
 					else
 					{
 						send_end_of_object_pool_response(true, NULL_OBJECT_ID, NULL_OBJECT_ID, 0, ws->get_control_function());
+					}
+
+					if (isRuntimeUpdate)
+					{
+						// Other errors in what the masks show are reported like after a command that changed them
+						request_shown_mask_validation(ws);
 					}
 
 					// A Load Version can replace the pool of the active working set, so its mask has to be refreshed

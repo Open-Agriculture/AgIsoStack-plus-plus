@@ -1733,6 +1733,84 @@ TEST_F(VirtualTerminalServerBusTest, MissingMacroOfAShownObjectDeletesThePool)
 	EXPECT_EQ(1U, server->deletedObjectPools.size());
 }
 
+/// @brief Builds Output String 11 of create_variable_reference_pool() for a runtime update of the pool
+/// @param[in] fontReference The font attributes of Output String 11, Font Attributes 0x59D9 exists
+/// @returns The object pool update, starting with the Object Pool Transfer function code
+static std::vector<std::uint8_t> create_output_string_11_update(std::uint16_t fontReference)
+{
+	return { 0x11, 0x0B, 0x00, 0x0B, 0x64, 0x00, 0x14, 0x00, 0x00, static_cast<std::uint8_t>(fontReference & 0xFF), static_cast<std::uint8_t>(fontReference >> 8), 0x00, 0xFF, 0xFF, 0x00, 0x06, 0x00, 'F', 'A', 'U', 'L', 'T', 'Y', 0x00 };
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateThatLeavesTheShownMaskWithAMissingObjectIsRejected)
+{
+	CANMessageFrame response = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	// AEF conformance test 12554: Data Mask 1000 is shown, and the update gives its Output String 11 the missing Font Attributes 0x59DA
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[3]);
+	receive_tp_from_client(internalECU, client, create_output_string_11_update(0x59DA));
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+
+	// Errors in the pool, Output String 11 of parent 1000, unknown object reference and pool deleted (C.2.5, C.2.6)
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x12, 0x01, 0xE8, 0x03, 0x0B, 0x00, 0x0A, 0xFF }), payload_of(response));
+	server->run_update();
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	ASSERT_FALSE(server->parseResults.empty());
+	EXPECT_FALSE(server->parseResults.back());
+	expect_single_suspension(0x01, 0x03E8, 0x000B, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateOfAnObjectThatIsNotShownIsCheckedWhenItIsShown)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Data Mask 1 is shown, and Output String 11 is on Data Mask 1000
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	receive_tp_from_client(internalECU, client, create_output_string_11_update(0x59DA));
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF }), payload_of(response));
+	server->run_update();
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_NE(nullptr, server->get_active_working_set());
+
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, response));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateOfAShownObjectWithValidReferencesIsAccepted)
+{
+	CANMessageFrame response = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, response));
+	receive_tp_from_client(internalECU, client, create_output_string_11_update(0x59D9));
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x00, response.data[1]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_TRUE(server->suspensions.empty());
+	EXPECT_NE(nullptr, server->get_active_working_set());
+}
+
 TEST_F(VirtualTerminalServerBusTest, VTChangeMaskResponsesOfTheWorkingSetAreNotAnsweredAsUnsupported)
 {
 	std::uint32_t unsupportedResponses = 0;
