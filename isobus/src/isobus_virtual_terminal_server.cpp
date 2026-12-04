@@ -506,6 +506,11 @@ namespace isobus
 		return onFocusObjectEventDispatcher;
 	}
 
+	EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, VirtualTerminalServer::GraphicsContextDrawOperation> &VirtualTerminalServer::get_on_graphics_context_draw_event_dispatcher()
+	{
+		return onGraphicsContextDrawEventDispatcher;
+	}
+
 	LanguageCommandInterface &VirtualTerminalServer::get_language_command_interface()
 	{
 		return languageCommandInterface;
@@ -2844,6 +2849,12 @@ namespace isobus
 			}
 			break;
 
+			case Function::GraphicsContextCommand:
+			{
+				process_graphics_context_command(message, managedWorkingSet);
+			}
+			break;
+
 			// Already answered by process_stateless_messages, and a received 0xFD must never be answered
 			case Function::GetSupportedWidecharsMessage:
 			case Function::GetNumberOfSoftKeysMessage:
@@ -2858,7 +2869,6 @@ namespace isobus
 			case Function::ChangeObjectLabelCommand:
 			case Function::GetAttributeValueMessage:
 			case Function::SelectColourMapCommand:
-			case Function::GraphicsContextCommand:
 			case Function::AuxiliaryCapabilitiesRequest:
 			case Function::SelectActiveWorkingSet:
 			default:
@@ -3583,6 +3593,525 @@ namespace isobus
 		return retVal;
 	}
 
+	/// @brief Checks if an object can be drawn with the Draw VT Object sub-command of the Graphics Context command
+	/// @param[in] type The object type to check
+	/// @returns true if the object type is drawable, otherwise false
+	static bool is_drawable_by_graphics_context(VirtualTerminalObjectType type)
+	{
+		bool retVal = false;
+
+		switch (type)
+		{
+			case VirtualTerminalObjectType::WorkingSet:
+			case VirtualTerminalObjectType::DataMask:
+			case VirtualTerminalObjectType::AlarmMask:
+			case VirtualTerminalObjectType::Container:
+			case VirtualTerminalObjectType::WindowMask:
+			case VirtualTerminalObjectType::SoftKeyMask:
+			case VirtualTerminalObjectType::Key:
+			case VirtualTerminalObjectType::Button:
+			case VirtualTerminalObjectType::KeyGroup:
+			case VirtualTerminalObjectType::InputBoolean:
+			case VirtualTerminalObjectType::InputString:
+			case VirtualTerminalObjectType::InputNumber:
+			case VirtualTerminalObjectType::InputList:
+			case VirtualTerminalObjectType::OutputString:
+			case VirtualTerminalObjectType::OutputNumber:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputLine:
+			case VirtualTerminalObjectType::OutputRectangle:
+			case VirtualTerminalObjectType::OutputEllipse:
+			case VirtualTerminalObjectType::OutputPolygon:
+			case VirtualTerminalObjectType::OutputMeter:
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			case VirtualTerminalObjectType::GraphicsContext:
+			case VirtualTerminalObjectType::Animation:
+			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
+			case VirtualTerminalObjectType::ObjectPointer:
+			case VirtualTerminalObjectType::AuxiliaryFunctionType2:
+			case VirtualTerminalObjectType::AuxiliaryInputType2:
+			case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
+			{
+				retVal = true;
+			}
+			break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	/// @brief Checks if an object is, or draws, another object through its children and object pointers
+	/// @param[in] workingSet The working set that owns the objects
+	/// @param[in] rootID The object to start at
+	/// @param[in] searchedID The object to look for
+	/// @returns true if searchedID is rootID or is drawn as part of it, otherwise false
+	static bool object_draws_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t searchedID)
+	{
+		std::vector<std::uint16_t> stack = { rootID };
+		std::set<std::uint16_t> visited;
+		bool found = false;
+
+		while ((!stack.empty()) && (!found))
+		{
+			const std::uint16_t id = stack.back();
+			stack.pop_back();
+
+			if ((NULL_OBJECT_ID == id) || (!visited.insert(id).second))
+			{
+				continue;
+			}
+
+			if (searchedID == id)
+			{
+				found = true;
+			}
+			else
+			{
+				const auto object = workingSet->get_object_by_id(id);
+
+				if (nullptr != object)
+				{
+					if (VirtualTerminalObjectType::ObjectPointer == object->get_object_type())
+					{
+						stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
+					}
+					for (std::uint16_t i = 0; i < object->get_number_children(); i++)
+					{
+						stack.push_back(object->get_child_id(i));
+					}
+				}
+			}
+		}
+		return found;
+	}
+
+	/// @brief Checks if a value fits into the signed 16 bit graphics cursor and canvas positions
+	/// @param[in] value The value to check
+	/// @returns true if the value is in -32768 to 32767
+	static bool fits_graphics_position(std::int32_t value)
+	{
+		return (value >= std::numeric_limits<std::int16_t>::min()) && (value <= std::numeric_limits<std::int16_t>::max());
+	}
+
+	/// @brief Returns the last pixel inside an extent that starts at a position, where ISO 11783-6 Table F.1 moves the graphics cursor to
+	/// @param[in] start The first pixel
+	/// @param[in] size The extent in pixels, 0 leaves the position as it is
+	/// @returns The last pixel inside the extent
+	static std::int32_t last_pixel_of_extent(std::int16_t start, std::uint32_t size)
+	{
+		return (0 == size) ? start : (static_cast<std::int32_t>(start) + static_cast<std::int32_t>(size) - 1);
+	}
+
+	void VirtualTerminalServer::process_graphics_context_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet)
+	{
+		const auto &data = message.get_data();
+		const std::uint16_t objectID = get_little_endian_uint16(data, 1);
+		const std::uint8_t subCommandID = data[3];
+		const auto subCommand = static_cast<GraphicsContextSubCommandID>(subCommandID);
+		const auto object = managedWorkingSet->get_object_by_id(objectID);
+		std::uint8_t errorBitfield = 0;
+		bool isDrawing = false;
+		bool needsRepaint = false;
+		GraphicsContextDrawOperation operation;
+
+		const auto signed_at = [&data](std::size_t index) {
+			return static_cast<std::int16_t>(get_little_endian_uint16(data, index));
+		};
+		const auto is_valid_colour = [this](std::uint8_t colour) {
+			bool retVal = true;
+
+			if (GraphicMode::Monochrome == get_graphic_mode())
+			{
+				retVal = (colour < 2);
+			}
+			else if (GraphicMode::SixteenColour == get_graphic_mode())
+			{
+				retVal = (colour < 16);
+			}
+			return retVal;
+		};
+		const auto is_null_or_object_of_type = [&managedWorkingSet](std::uint16_t id, VirtualTerminalObjectType type) {
+			bool retVal = (NULL_OBJECT_ID == id);
+
+			if (!retVal)
+			{
+				const auto referencedObject = managedWorkingSet->get_object_by_id(id);
+				retVal = ((nullptr != referencedObject) && (type == referencedObject->get_object_type()));
+			}
+			return retVal;
+		};
+		const auto read_zoom = [&data](std::size_t index, float &zoom) {
+			const std::uint32_t rawZoom = get_little_endian_uint16(data, index) | (static_cast<std::uint32_t>(get_little_endian_uint16(data, index + 2)) << 16);
+			std::memcpy(&zoom, &rawZoom, sizeof(zoom));
+			// Table B.59 and Table F.1, a NaN fails both comparisons
+			return (zoom >= -32.0f) && (zoom <= 32.0f);
+		};
+
+		if (get_vt_version_byte(get_version()) < 4)
+		{
+			// The command exists from VT version 4 on, an older VT has no response to an unknown command
+			LOG_WARNING("[VT Server]: Client %u graphics context command ignored, it needs VT version 4 or later.", managedWorkingSet->get_control_function()->get_address());
+			return;
+		}
+
+		if ((nullptr == object) || (VirtualTerminalObjectType::GraphicsContext != object->get_object_type()))
+		{
+			LOG_WARNING("[VT Server]: Client %u graphics context command: object %u is not a graphics context.", managedWorkingSet->get_control_function()->get_address(), objectID);
+			errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidObjectID));
+			send_graphics_context_response(objectID, subCommandID, errorBitfield, message.get_source_control_function());
+			return;
+		}
+
+		auto graphicsContext = std::static_pointer_cast<GraphicsContext>(object);
+		operation.subCommand = subCommand;
+		operation.cursorBefore = { graphicsContext->get_graphics_cursor_x(), graphicsContext->get_graphics_cursor_y() };
+		operation.cursorAfter = operation.cursorBefore;
+
+		// Positions are computed wider, a result outside the signed 16 bit cursor range gives bit 3
+		std::int32_t newCursorX = operation.cursorBefore.x;
+		std::int32_t newCursorY = operation.cursorBefore.y;
+
+		switch (subCommand)
+		{
+			case GraphicsContextSubCommandID::SetGraphicsCursor:
+			{
+				newCursorX = signed_at(4);
+				newCursorY = signed_at(6);
+			}
+			break;
+
+			case GraphicsContextSubCommandID::MoveGraphicsCursor:
+			{
+				newCursorX += signed_at(4);
+				newCursorY += signed_at(6);
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetForegroundColour:
+			{
+				if (is_valid_colour(data[4]))
+				{
+					graphicsContext->set_foreground_colour(data[4]);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetBackgroundColour:
+			{
+				if (is_valid_colour(data[4]))
+				{
+					graphicsContext->set_background_color(data[4]);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetLineAttributesObjectID:
+			{
+				const std::uint16_t attributesID = get_little_endian_uint16(data, 4);
+
+				if (is_null_or_object_of_type(attributesID, VirtualTerminalObjectType::LineAttributes))
+				{
+					graphicsContext->set_line_attributes(attributesID);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetFillAttributesObjectID:
+			{
+				const std::uint16_t attributesID = get_little_endian_uint16(data, 4);
+
+				if (is_null_or_object_of_type(attributesID, VirtualTerminalObjectType::FillAttributes))
+				{
+					graphicsContext->set_fill_attributes(attributesID);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetFontAttributesObjectID:
+			{
+				const std::uint16_t attributesID = get_little_endian_uint16(data, 4);
+
+				if (is_null_or_object_of_type(attributesID, VirtualTerminalObjectType::FontAttributes))
+				{
+					graphicsContext->set_font_attributes(attributesID);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::EraseRectangle:
+			case GraphicsContextSubCommandID::DrawRectangle:
+			case GraphicsContextSubCommandID::DrawClosedEllipse:
+			{
+				// The cursor moves to the bottom right pixel inside the rectangle
+				operation.width = get_little_endian_uint16(data, 4);
+				operation.height = get_little_endian_uint16(data, 6);
+				newCursorX = last_pixel_of_extent(operation.cursorBefore.x, operation.width);
+				newCursorY = last_pixel_of_extent(operation.cursorBefore.y, operation.height);
+				isDrawing = true;
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawPoint:
+			case GraphicsContextSubCommandID::DrawLine:
+			{
+				// The cursor moves to the point, or to the end pixel of the line
+				newCursorX += signed_at(4);
+				newCursorY += signed_at(6);
+				isDrawing = true;
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawPolygon:
+			{
+				const std::uint8_t numberOfPoints = data[4];
+
+				if (data.size() < (5U + 4U * numberOfPoints))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					// Each point is an offset to the cursor before the command, the cursor moves to the last point
+					for (std::uint8_t i = 0; (i < numberOfPoints) && (0 == errorBitfield); i++)
+					{
+						const std::int32_t x = operation.cursorBefore.x + signed_at(5U + 4U * i);
+						const std::int32_t y = operation.cursorBefore.y + signed_at(7U + 4U * i);
+
+						if (fits_graphics_position(x) && fits_graphics_position(y))
+						{
+							operation.points.push_back({ static_cast<std::int16_t>(x), static_cast<std::int16_t>(y) });
+							newCursorX = x;
+							newCursorY = y;
+						}
+						else
+						{
+							errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+						}
+					}
+					operation.polygonClosed = (0 != numberOfPoints) &&
+					  (0 == signed_at(5U + 4U * (numberOfPoints - 1U))) &&
+					  (0 == signed_at(7U + 4U * (numberOfPoints - 1U)));
+					isDrawing = true;
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawText:
+			{
+				const std::uint8_t numberOfBytes = data[5];
+
+				if ((data[4] > 1) || (data.size() < (6U + numberOfBytes)))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					operation.transparent = (1 == data[4]);
+					operation.text.assign(data.begin() + 6, data.begin() + 6 + numberOfBytes);
+
+					const bool isWideString = (numberOfBytes >= 2) && (0xFF == data[6]) && (0xFE == data[7]);
+					const auto font = managedWorkingSet->get_object_by_id(graphicsContext->get_font_attributes());
+
+					if (isWideString && (0 != (numberOfBytes % 2)))
+					{
+						// A WideString has two bytes per character after the byte order mark
+						errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+					}
+					else if ((nullptr == font) || (VirtualTerminalObjectType::FontAttributes != font->get_object_type()))
+					{
+						// Text is drawn with the Font Attributes object, without one there is nothing to draw with
+						errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+					}
+					else
+					{
+						// The cursor moves to the bottom right corner of the text extent. A proportional font has no fixed character
+						// width, so for it only the height is known here.
+						const auto fontAttributes = std::static_pointer_cast<FontAttributes>(font);
+						const std::uint32_t numberOfCharacters = isWideString ? ((numberOfBytes - 2U) / 2U) : numberOfBytes;
+
+						if (0 != numberOfCharacters)
+						{
+							const std::uint32_t textWidth = numberOfCharacters * fontAttributes->get_font_width_pixels();
+							operation.width = static_cast<std::uint16_t>(std::min<std::uint32_t>(textWidth, std::numeric_limits<std::uint16_t>::max()));
+							operation.height = fontAttributes->get_font_height_pixels();
+							newCursorX = last_pixel_of_extent(operation.cursorBefore.x, textWidth);
+							newCursorY = last_pixel_of_extent(operation.cursorBefore.y, operation.height);
+						}
+						isDrawing = true;
+					}
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::PanViewport:
+			{
+				graphicsContext->set_viewport_x(signed_at(4));
+				graphicsContext->set_viewport_y(signed_at(6));
+				needsRepaint = true;
+			}
+			break;
+
+			case GraphicsContextSubCommandID::ZoomViewport:
+			{
+				float zoom = 0.0f;
+
+				if (read_zoom(4, zoom))
+				{
+					graphicsContext->set_viewport_zoom(zoom);
+					needsRepaint = true;
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::PanAndZoomViewport:
+			{
+				float zoom = 0.0f;
+
+				if ((data.size() < 12) || (!read_zoom(8, zoom)))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					graphicsContext->set_viewport_x(signed_at(4));
+					graphicsContext->set_viewport_y(signed_at(6));
+					graphicsContext->set_viewport_zoom(zoom);
+					needsRepaint = true;
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::ChangeViewportSize:
+			{
+				// Table F.1, the canvas keeps its size
+				constexpr std::uint16_t MAX_VIEWPORT_SIZE = 32767;
+				const std::uint16_t newWidth = get_little_endian_uint16(data, 4);
+				const std::uint16_t newHeight = get_little_endian_uint16(data, 6);
+
+				if ((newWidth <= MAX_VIEWPORT_SIZE) && (newHeight <= MAX_VIEWPORT_SIZE))
+				{
+					graphicsContext->set_width(newWidth);
+					graphicsContext->set_height(newHeight);
+					needsRepaint = true;
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawVTObject:
+			{
+				operation.objectID = get_little_endian_uint16(data, 4);
+				const auto objectToDraw = managedWorkingSet->get_object_by_id(operation.objectID);
+
+				// A drawable object that is not this Graphics Context and does not contain it
+				if ((nullptr == objectToDraw) ||
+				    (!is_drawable_by_graphics_context(objectToDraw->get_object_type())) ||
+				    object_draws_object(managedWorkingSet, operation.objectID, objectID))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					// The cursor moves to the bottom right corner of the object
+					operation.width = objectToDraw->get_width();
+					operation.height = objectToDraw->get_height();
+					newCursorX = last_pixel_of_extent(operation.cursorBefore.x, operation.width);
+					newCursorY = last_pixel_of_extent(operation.cursorBefore.y, operation.height);
+					isDrawing = true;
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::CopyCanvasToPictureGraphic:
+			case GraphicsContextSubCommandID::CopyViewportToPictureGraphic:
+			{
+				operation.objectID = get_little_endian_uint16(data, 4);
+				const auto picture = managedWorkingSet->get_object_by_id(operation.objectID);
+
+				if ((nullptr == picture) || (VirtualTerminalObjectType::PictureGraphic != picture->get_object_type()))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else if (static_cast<std::uint8_t>(std::static_pointer_cast<PictureGraphic>(picture)->get_format()) < static_cast<std::uint8_t>(graphicsContext->get_format()))
+				{
+					// The Picture Graphic needs at least as many colours as the Graphics Context
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+				}
+				else
+				{
+					isDrawing = true;
+				}
+			}
+			break;
+
+			default:
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidSubCommandID));
+			}
+			break;
+		}
+
+		if ((0 == errorBitfield) && ((!fits_graphics_position(newCursorX)) || (!fits_graphics_position(newCursorY))))
+		{
+			errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+		}
+
+		if (0 == errorBitfield)
+		{
+			operation.cursorAfter = { static_cast<std::int16_t>(newCursorX), static_cast<std::int16_t>(newCursorY) };
+			graphicsContext->set_graphics_cursor_x(operation.cursorAfter.x);
+			graphicsContext->set_graphics_cursor_y(operation.cursorAfter.y);
+			LOG_DEBUG("[VT Server]: Client %u graphics context %u sub-command %u, cursor %d,%d", managedWorkingSet->get_control_function()->get_address(), objectID, subCommandID, operation.cursorAfter.x, operation.cursorAfter.y);
+
+			if (isDrawing)
+			{
+				onGraphicsContextDrawEventDispatcher.call(managedWorkingSet, graphicsContext, operation);
+				needsRepaint = true;
+			}
+		}
+		else
+		{
+			LOG_WARNING("[VT Server]: Client %u graphics context %u sub-command %u failed with error bits 0x%02X", managedWorkingSet->get_control_function()->get_address(), objectID, subCommandID, errorBitfield);
+		}
+		send_graphics_context_response(objectID, subCommandID, errorBitfield, message.get_source_control_function());
+
+		if (needsRepaint)
+		{
+			onRepaintEventDispatcher.call(managedWorkingSet);
+		}
+	}
+
 	void VirtualTerminalServer::process_macro(std::shared_ptr<isobus::VTObject> object, isobus::EventID macroEvent, isobus::VirtualTerminalObjectType targetObjectType, std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> workingset)
 	{
 		if (nullptr != object && targetObjectType == object->get_object_type())
@@ -3669,6 +4198,32 @@ namespace isobus
 				errorBitfield
 			};
 
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_graphics_context_response(std::uint16_t objectID, std::uint8_t subCommandID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::GraphicsContextCommand),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				subCommandID,
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF
+			};
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
