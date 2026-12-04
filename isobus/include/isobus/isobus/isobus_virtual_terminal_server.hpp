@@ -217,8 +217,10 @@ namespace isobus
 		/// or when a mask showed a missing object and its pool was deleted (see validate_shown_masks())
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
 		/// It is not called for a pool deleted by a Delete Object Pool command.
-		/// For a mask that showed a missing object, errorCodes has bit 0 set, faultingObjectID is the missing object, parentIDOfFaultingObject the object
-		/// that references it, and objectPoolErrorCodes has "unknown object reference" and "object pool was deleted from volatile memory" set.
+		/// For a mask that showed a missing object, errorCodes has bit 0 set and objectPoolErrorCodes has "unknown object reference" and
+		/// "object pool was deleted from volatile memory" set. For a missing child or Object Pointer target, faultingObjectID is the missing object and
+		/// parentIDOfFaultingObject the object that references it. For a missing variable, attribute object, fill pattern or macro, faultingObjectID is
+		/// the object that references it and parentIDOfFaultingObject the parent of that object.
 		/// @param[in] workingSet The working set that is suspended
 		/// @param[in] errorCodes Byte 2 of the response: bit 0 = errors in the object pool, bit 1 = the VT ran out of memory, bit 4 = any other error
 		/// @param[in] parentIDOfFaultingObject The parent object ID of the faulty object, or NULL_OBJECT_ID
@@ -761,11 +763,14 @@ namespace isobus
 		/// @details The server calls this for the active working set after a command changed what its masks show:
 		/// Change Active Mask, Change Soft Key Mask, Change Numeric Value of an Object Pointer, Change Attribute and Hide/Show Object,
 		/// also when a macro runs them. Call it yourself when you show a working set whose masks the server has not checked yet.
-		/// Each object the masks show, through children, Object Pointers and chains of them, has to exist. Hidden Containers are skipped,
+		/// Each object the masks show, through children, Object Pointers and chains of them, has to exist. So have the objects they reference by
+		/// attributes and macros: variables, Font, Line, Fill and Input Attributes, the fill pattern of a Fill Attributes object, the graphic of a
+		/// Scaled Graphic and the macros. A NULL reference is not checked. Hidden Containers are skipped,
 		/// and an Object Pointer to the NULL object ID shows nothing. A missing object is reported with the VT Change Active Mask message
 		/// or, for the Soft Key Mask, the VT Change Soft Key Mask message, with "missing objects" and "pool being deleted".
 		/// The object pool is then deleted from volatile memory, and update() calls object_pool_deleted() and suspend_working_set().
-		/// An object of a type its parent can't show only sets "mask or child object has errors", and the pool is kept.
+		/// An object of a type its parent can't show, a reference to an object of the wrong type and an object that is not valid otherwise
+		/// only set "mask or child object has errors", and the pool is kept.
 		/// @param[in] workingSet The working set whose active mask is checked
 		/// @returns false if a missing object was found and the object pool was deleted, otherwise true
 		bool validate_shown_masks(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
@@ -1252,8 +1257,8 @@ namespace isobus
 		struct ShownObjectError
 		{
 			std::uint8_t errorCodes = 0; ///< A bitfield of ShownMaskErrorBit
-			std::uint16_t objectID = NULL_OBJECT_ID; ///< The missing or faulty object, a missing one is preferred
-			std::uint16_t parentObjectID = NULL_OBJECT_ID; ///< The object that references objectID
+			std::uint16_t objectID = NULL_OBJECT_ID; ///< The missing child or pointer target, or the object with the faulty reference or error, a missing object is preferred
+			std::uint16_t parentObjectID = NULL_OBJECT_ID; ///< The parent or Object Pointer that references objectID
 		};
 
 		/// @brief Checks the objects that a mask shows, see validate_shown_masks()

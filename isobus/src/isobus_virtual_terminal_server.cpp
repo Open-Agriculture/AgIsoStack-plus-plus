@@ -16,6 +16,7 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iomanip>
 #include <limits>
@@ -910,6 +911,138 @@ namespace isobus
 		return retVal;
 	}
 
+	/// @brief An object that another object references by an attribute, and the types it may have
+	struct AttributeReference
+	{
+		std::uint16_t objectID; ///< The referenced object, or the NULL object ID
+		std::array<VirtualTerminalObjectType, 3> allowedTypes; ///< The types the referenced object may have, repeated to fill the array
+	};
+
+	/// @brief Lists the objects that an object references by its attributes and macros (ISO 11783-6:2018, Annex B)
+	/// @details Children and Object Pointers are not listed, they are shown objects. The Soft Key Mask of a Data or Alarm Mask is not listed either.
+	/// @param[in] object The object whose references are listed
+	/// @returns The referenced objects, some of them may be the NULL object ID
+	static std::vector<AttributeReference> get_attribute_references(const VTObject &object)
+	{
+		std::vector<AttributeReference> references;
+		const auto add = [&references](std::uint16_t objectID, VirtualTerminalObjectType type, VirtualTerminalObjectType alternativeType, VirtualTerminalObjectType otherType) {
+			references.push_back({ objectID, { type, alternativeType, otherType } });
+		};
+		const auto addSingle = [&add](std::uint16_t objectID, VirtualTerminalObjectType type) { add(objectID, type, type, type); };
+
+		switch (object.get_object_type())
+		{
+			case VirtualTerminalObjectType::InputBoolean:
+			{
+				const auto &inputBoolean = static_cast<const InputBoolean &>(object);
+				addSingle(inputBoolean.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(inputBoolean.get_foreground_colour_object_id(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputString:
+			{
+				const auto &inputString = static_cast<const InputString &>(object);
+				addSingle(inputString.get_variable_reference(), VirtualTerminalObjectType::StringVariable);
+				addSingle(inputString.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+				add(inputString.get_input_attributes(), VirtualTerminalObjectType::InputAttributes, VirtualTerminalObjectType::ExtendedInputAttributes, VirtualTerminalObjectType::ExtendedInputAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputString:
+			{
+				const auto &outputString = static_cast<const OutputString &>(object);
+				addSingle(outputString.get_variable_reference(), VirtualTerminalObjectType::StringVariable);
+				addSingle(outputString.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputNumber:
+			case VirtualTerminalObjectType::OutputNumber:
+			{
+				const auto &number = static_cast<const NumberVTObject &>(object);
+				addSingle(number.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(number.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputList:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputMeter:
+			{
+				addSingle(static_cast<const VTObjectWithVariableReference &>(object).get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputLinearBarGraph &>(object);
+				addSingle(barGraph.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(barGraph.get_target_value_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputArchedBarGraph &>(object);
+				addSingle(barGraph.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(barGraph.get_target_value_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLine:
+			{
+				addSingle(static_cast<const OutputLine &>(object).get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputRectangle:
+			{
+				const auto &rectangle = static_cast<const OutputRectangle &>(object);
+				addSingle(rectangle.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(rectangle.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputEllipse:
+			{
+				const auto &ellipse = static_cast<const OutputEllipse &>(object);
+				addSingle(ellipse.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(ellipse.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputPolygon:
+			{
+				const auto &polygon = static_cast<const OutputPolygon &>(object);
+				addSingle(polygon.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(polygon.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::FillAttributes:
+			{
+				addSingle(static_cast<const FillAttributes &>(object).get_fill_pattern(), VirtualTerminalObjectType::PictureGraphic);
+			}
+			break;
+
+			case VirtualTerminalObjectType::ScaledGraphic:
+			{
+				add(static_cast<const ScaledGraphicObject &>(object).get_graphic_id(), VirtualTerminalObjectType::PictureGraphic, VirtualTerminalObjectType::GraphicData, VirtualTerminalObjectType::ObjectPointer);
+			}
+			break;
+
+			default:
+				break;
+		}
+
+		for (std::uint8_t i = 0; i < object.get_number_macros(); i++)
+		{
+			addSingle(object.get_macro(i).macroID, VirtualTerminalObjectType::Macro);
+		}
+		return references;
+	}
+
 	VirtualTerminalServer::ShownObjectError VirtualTerminalServer::find_shown_object_error(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t maskObjectID)
 	{
 		/// @brief An object to check, and how it is shown
@@ -920,12 +1053,14 @@ namespace isobus
 			VirtualTerminalObjectType parentType; ///< The type of the parent that shows it, through any Object Pointers
 			bool isPointerTarget; ///< true if an Object Pointer references it, so its type is not checked by the parent
 		};
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const std::uint8_t maskOrChildObjectHasErrorsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MaskOrChildObjectHasErrors));
 		ShownObjectError error;
 		std::vector<ShownObject> stack = { { maskObjectID, NULL_OBJECT_ID, VirtualTerminalObjectType::WorkingSet, false } };
 		std::set<std::uint16_t> visited;
 		const auto &objectTree = workingSet.get_object_tree();
 
-		while ((!stack.empty()) && (0 == (error.errorCodes & get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects)))))
+		while ((!stack.empty()) && (0 == (error.errorCodes & missingObjectsBit)))
 		{
 			const ShownObject shown = stack.back();
 			stack.pop_back();
@@ -940,7 +1075,7 @@ namespace isobus
 			if (nullptr == object)
 			{
 				// The missing object is reported instead of a faulty one found before it
-				error = { get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects)), shown.objectID, shown.referencingObjectID };
+				error = { missingObjectsBit, shown.objectID, shown.referencingObjectID };
 				continue;
 			}
 
@@ -959,18 +1094,60 @@ namespace isobus
 				continue;
 			}
 
-			const bool isWrongPointerTarget = shown.isPointerTarget && (!is_allowed_object_pointer_target(shown.parentType, type));
-
-			if (isWrongPointerTarget || (!object->get_is_valid(objectTree)))
+			if (shown.isPointerTarget && (!is_allowed_object_pointer_target(shown.parentType, type)))
 			{
 				if (0 == error.errorCodes)
 				{
-					error = { get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MaskOrChildObjectHasErrors)), shown.objectID, shown.referencingObjectID };
+					error = { maskOrChildObjectHasErrorsBit, shown.objectID, shown.referencingObjectID };
 				}
-				if (isWrongPointerTarget)
+				continue;
+			}
+
+			// The objects it references by attributes and macros, and those a Fill Attributes object references, have to exist.
+			// The object that holds the reference is reported, with its parent (AEF conformance test 12505).
+			std::vector<std::pair<std::shared_ptr<VTObject>, std::uint16_t>> holders = { { object, shown.referencingObjectID } };
+
+			for (std::size_t i = 0; (i < holders.size()) && (0 == (error.errorCodes & missingObjectsBit)); i++)
+			{
+				const auto holder = holders.at(i);
+
+				for (const auto &reference : get_attribute_references(*holder.first))
 				{
-					continue;
+					const auto target = (NULL_OBJECT_ID == reference.objectID) ? nullptr : workingSet.get_object_by_id(reference.objectID);
+
+					if (NULL_OBJECT_ID == reference.objectID)
+					{
+						// No reference, where the attribute allows it the default is used
+					}
+					else if (nullptr == target)
+					{
+						// The missing object is reported instead of a faulty one found before it
+						error = { missingObjectsBit, holder.first->get_id(), holder.second };
+						break;
+					}
+					else if (reference.allowedTypes.end() == std::find(reference.allowedTypes.begin(), reference.allowedTypes.end(), target->get_object_type()))
+					{
+						// An object of the wrong type can't be used, but the referencing object is still drawn
+						if (0 == error.errorCodes)
+						{
+							error = { maskOrChildObjectHasErrorsBit, holder.first->get_id(), holder.second };
+						}
+					}
+					else if ((VirtualTerminalObjectType::FillAttributes == target->get_object_type()) && visited.insert(reference.objectID).second)
+					{
+						holders.push_back({ target, holder.first->get_id() });
+					}
 				}
+			}
+
+			if (0 != (error.errorCodes & missingObjectsBit))
+			{
+				continue;
+			}
+
+			if ((!object->get_is_valid(objectTree)) && (0 == error.errorCodes))
+			{
+				error = { maskOrChildObjectHasErrorsBit, shown.objectID, shown.referencingObjectID };
 			}
 
 			if ((VirtualTerminalObjectType::Container == type) && std::static_pointer_cast<Container>(object)->get_hidden())

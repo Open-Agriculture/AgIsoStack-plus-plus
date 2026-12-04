@@ -1584,6 +1584,155 @@ TEST_F(VirtualTerminalServerBusTest, ObjectPointerOfTheShownSoftKeyMaskIsChecked
 	EXPECT_EQ(1U, server->deletedObjectPools.size());
 }
 
+/// @brief Builds the object pool of AEF conformance test 12505 ("Invalid_VariableReference.iop")
+/// @details Working Set 0 is selectable, with Data Mask 1 active, which shows Output String 10 ("VALID"). Data Mask 1000 shows
+/// Output String 11 ("FAULTY") with Font Attributes fontReference and String Variable variableReference. In the conformance test the variable
+/// 0x1111 does not exist.
+/// @param[in] variableReference The variable reference of Output String 11
+/// @param[in] fontReference The font attributes of Output String 11, Font Attributes 0x59D9 exists
+/// @param[in] extraObjects Objects added at the end of the pool
+/// @param[in] macroID The macro Output String 11 runs on a change of its value, or 0xFF for none
+/// @returns The object pool, starting with the Object Pool Transfer function code
+static std::vector<std::uint8_t> create_variable_reference_pool(std::uint16_t variableReference = 0x1111,
+                                                                std::uint16_t fontReference = 0x59D9,
+                                                                std::initializer_list<std::uint8_t> extraObjects = {},
+                                                                std::uint8_t macroID = 0xFF)
+{
+	std::vector<std::uint8_t> pool = { 0x11 };
+	const auto add = [&pool](std::initializer_list<std::uint8_t> object) { pool.insert(pool.end(), object); };
+
+	// Working Set 0, Data Mask 1 active, shows Object Pointer 2, which points to NULL
+	add({ 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x02, 0x00, 0x1B, 0xFF, 0xFF });
+	// Data Mask 1 shows Output String 10 "VALID"
+	add({ 0x01, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0A, 0x00, 0x0B, 0x64, 0x00, 0x14, 0x00, 0x00, 0xD9, 0x59, 0x00, 0xFF, 0xFF, 0x00, 0x05, 0x00, 'V', 'A', 'L', 'I', 'D', 0x00 });
+	add({ 0xD9, 0x59, 0x17, 0x00, 0x02, 0x00, 0x00, 0x00 });
+	// Data Mask 1000 shows Output String 11 "FAULTY"
+	add({ 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0B,
+	      0x00,
+	      0x0B,
+	      0x64,
+	      0x00,
+	      0x14,
+	      0x00,
+	      0x00,
+	      static_cast<std::uint8_t>(fontReference & 0xFF),
+	      static_cast<std::uint8_t>(fontReference >> 8),
+	      0x00,
+	      static_cast<std::uint8_t>(variableReference & 0xFF),
+	      static_cast<std::uint8_t>(variableReference >> 8),
+	      0x00,
+	      0x06,
+	      0x00,
+	      'F',
+	      'A',
+	      'U',
+	      'L',
+	      'T',
+	      'Y' });
+	if (0xFF == macroID)
+	{
+		add({ 0x00 });
+	}
+	else
+	{
+		add({ 0x01, 0x0A, macroID });
+	}
+	add(extraObjects);
+	return pool;
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingVariableReferenceOfAShownObjectDeletesThePool)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// AEF conformance test 12505: the pool is accepted, and the missing variable is found when Data Mask 1000 is shown
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0xAD, 0xE8, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+
+	// Mask 1000, missing objects and pool being deleted, Output String 11 of parent 1000
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(changeActiveMaskMessage.identifier >> 8));
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	expect_single_suspension(0x01, 0x03E8, 0x000B, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, VariableReferenceOfTheWrongTypeIsReportedButThePoolKept)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Number Variable 0x1111 can't be the value of an Output String
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(0x1111, 0x59D9, { 0x11, 0x11, 0x15, 0x00, 0x00, 0x00, 0x00 })));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x08, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_TRUE(server->suspensions.empty());
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ExistingVariableReferenceSendsNoVTChangeActiveMask)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	// String Variable 0x1111 exists
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(0x1111, 0x59D9, { 0x11, 0x11, 0x16, 0x02, 0x00, 'O', 'K' })));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, NullVariableReferenceSendsNoVTChangeActiveMask)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingFontAttributesOfAShownObjectDeletesThePool)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID, 0x59DA)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x01, 0x03E8, 0x000B, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingMacroOfAShownObjectDeletesThePool)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Output String 11 runs the missing Macro 5
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID, 0x59D9, {}, 0x05)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
 TEST_F(VirtualTerminalServerBusTest, VTChangeMaskResponsesOfTheWorkingSetAreNotAnsweredAsUnsupported)
 {
 	std::uint32_t unsupportedResponses = 0;
