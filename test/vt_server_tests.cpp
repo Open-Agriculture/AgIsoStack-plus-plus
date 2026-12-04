@@ -636,6 +636,11 @@ static const std::vector<std::uint8_t> POLYGON_AND_LINE_OBJECT_POOL = { 0x11, 0x
 /// @brief Working Set 0 holds Object Pointer 1; Data Mask 1000 holds disabled Input Boolean 4 and hidden Container 2 (Input Boolean 3); Input Boolean 5 is on no mask
 static const std::vector<std::uint8_t> INPUT_AND_CONTAINER_OBJECT_POOL = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x01, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x04, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x05, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00 };
 
+/// @brief The selectable pool with String Variable 0x55F0 ("AB"), String Variable 0x55F1 (a WideString), Object Pointer 0x20 (NULL),
+/// Number Variable 0x21, Macro 0x40 (labels object 1 with designator 0x20) and Object Label Reference List 0x30,
+/// which labels object 0xA029 (no text, no designator) and object 1 (String Variable 0x55F0, font type 0, designator 0x20)
+static const std::vector<std::uint8_t> OBJECT_LABEL_OBJECT_POOL = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0xF0, 0x55, 0x16, 0x02, 0x00, 'A', 'B', 0xF1, 0x55, 0x16, 0x04, 0x00, 0xFF, 0xFE, 0x41, 0x00, 0x20, 0x00, 0x1B, 0xFF, 0xFF, 0x21, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x1C, 0x08, 0x00, 0xB5, 0x01, 0x00, 0xFF, 0xFF, 0x07, 0x20, 0x00, 0x30, 0x00, 0x28, 0x02, 0x00, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0xF0, 0x55, 0x00, 0x20, 0x00 };
+
 /// @brief Polygon 2 (100x50); Input Boolean 4 (enabled) runs Macro 6 On Enable, Macro 7 On Disable and Macro 11 On ESC;
 /// Font Attributes 8, Line Attributes 9 and Fill Attributes 10 run Macro 6 on their change command.
 /// Macros 6, 7 and 11 change the size of Polygon 2 to 7x8, 9x10 and 11x12.
@@ -1688,6 +1693,196 @@ TEST_F(VirtualTerminalServerBusTest, ChangeEndPointInAShortFrameIsIgnored)
 	ASSERT_TRUE(connected);
 	EXPECT_FALSE(answered);
 	EXPECT_EQ(10, server->managedWorkingSetList.front()->get_object_by_id(3)->get_width());
+}
+
+/// @brief Returns the label of an object in the Object Label Reference List 0x30 of the OBJECT_LABEL_OBJECT_POOL
+static const ObjectLabelReferenceList::ObjectLabel *get_test_object_label(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t labelledObjectID)
+{
+	const ObjectLabelReferenceList::ObjectLabel *retVal = nullptr;
+	auto labelList = workingSet->get_object_by_id(0x30);
+
+	if ((nullptr != labelList) && (VirtualTerminalObjectType::ObjectLabelRefrenceList == labelList->get_object_type()))
+	{
+		retVal = std::static_pointer_cast<ObjectLabelReferenceList>(labelList)->get_label(labelledObjectID);
+	}
+	return retVal;
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelChangesTheLabel)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x01, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB5, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(0x55F0, label->get_string_variable_id());
+	EXPECT_EQ(1, label->get_font_type());
+	EXPECT_EQ(NULL_OBJECT_ID, label->get_graphic_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRejectsAnObjectThatIsNotListed)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	// Object 0 exists, but has no label, and the command does not add one
+	const bool answered = send_and_poll({ 0xB5, 0x00, 0x00, 0xF0, 0x55, 0x01, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB5, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(nullptr, get_test_object_label(server->managedWorkingSetList.front(), 0x0000));
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRejectsAStringThatIsNoStringVariable)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame numberVariableResponse = {};
+	CANMessageFrame unknownObjectResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool numberVariableAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0x21, 0x00, 0x01, 0xFF, 0xFF }, numberVariableResponse);
+	const bool unknownObjectAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0x77, 0x77, 0x01, 0xFF, 0xFF }, unknownObjectResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(numberVariableAnswered);
+	EXPECT_EQ(0x02, numberVariableResponse.data[1]);
+	ASSERT_TRUE(unknownObjectAnswered);
+	EXPECT_EQ(0x02, unknownObjectResponse.data[1]);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(NULL_OBJECT_ID, label->get_string_variable_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelChecksTheFontTypeOnlyOfAnEightBitString)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame reservedResponse = {};
+	CANMessageFrame proprietaryResponse = {};
+	CANMessageFrame noStringResponse = {};
+	CANMessageFrame wideStringResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool reservedAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x03, 0xFF, 0xFF }, reservedResponse);
+	const bool proprietaryAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0xF0, 0xFF, 0xFF }, proprietaryResponse);
+	const auto labelAfterInvalidFontTypes = *get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	// The font type is ignored without a string and for a WideString
+	const bool noStringAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x03, 0xFF, 0xFF }, noStringResponse);
+	const bool wideStringAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF1, 0x55, 0x03, 0xFF, 0xFF }, wideStringResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(reservedAnswered);
+	EXPECT_EQ(0x04, reservedResponse.data[1]);
+	ASSERT_TRUE(proprietaryAnswered);
+	EXPECT_EQ(0x04, proprietaryResponse.data[1]);
+	EXPECT_EQ(NULL_OBJECT_ID, labelAfterInvalidFontTypes.get_string_variable_id());
+	ASSERT_TRUE(noStringAnswered);
+	EXPECT_EQ(0x00, noStringResponse.data[1]);
+	ASSERT_TRUE(wideStringAnswered);
+	EXPECT_EQ(0x00, wideStringResponse.data[1]);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(0x55F1, label->get_string_variable_id());
+	EXPECT_EQ(3, label->get_font_type());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelWithoutAnObjectLabelReferenceListReportsIt)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(SELECTABLE_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x01, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB5, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRejectsADesignatorOfAnInvalidObject)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame numberVariableResponse = {};
+	CANMessageFrame unknownObjectResponse = {};
+	CANMessageFrame objectPointerResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool numberVariableAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0x21, 0x00 }, numberVariableResponse);
+	const bool unknownObjectAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0x77, 0x77 }, unknownObjectResponse);
+	const auto labelAfterInvalidDesignators = *get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	const bool objectPointerAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0x20, 0x00 }, objectPointerResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(numberVariableAnswered);
+	EXPECT_EQ(0x10, numberVariableResponse.data[1]);
+	ASSERT_TRUE(unknownObjectAnswered);
+	EXPECT_EQ(0x10, unknownObjectResponse.data[1]);
+	EXPECT_EQ(NULL_OBJECT_ID, labelAfterInvalidDesignators.get_graphic_id());
+	ASSERT_TRUE(objectPointerAnswered);
+	EXPECT_EQ(0x00, objectPointerResponse.data[1]);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(0x0020, label->get_graphic_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelReportsEveryErrorOfTheCommand)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	// Object 0 is not listed, 0x21 is no String Variable and no designator
+	const bool answered = send_and_poll({ 0xB5, 0x00, 0x00, 0x21, 0x00, 0x03, 0x21, 0x00 }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ(0x13, response.data[1]);
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRunByAMacroChangesTheLabelWithoutAResponse)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame macroResponse = {};
+	CANMessageFrame labelResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool macroAnswered = send_and_poll({ 0xBE, 0x40, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, macroResponse);
+	const bool labelAnswered = poll_for_response(*server, testPlugin, 0xB5, labelResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(macroAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xBE, 0x40, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(macroResponse));
+	EXPECT_FALSE(labelAnswered);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0x0001);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(NULL_OBJECT_ID, label->get_string_variable_id());
+	EXPECT_EQ(7, label->get_font_type());
+	EXPECT_EQ(0x0020, label->get_graphic_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelInAShortFrameIsIgnored)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x01, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	EXPECT_FALSE(answered);
+	EXPECT_EQ(NULL_OBJECT_ID, get_test_object_label(server->managedWorkingSetList.front(), 0xA029)->get_string_variable_id());
 }
 
 TEST_F(VirtualTerminalServerBusTest, CommandsToObjectsOfTheWrongTypeReportTheErrorBitOfThatCommand)
