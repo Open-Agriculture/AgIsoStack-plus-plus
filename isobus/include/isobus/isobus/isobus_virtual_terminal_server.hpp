@@ -376,6 +376,14 @@ namespace isobus
 		/// @param[in] requestor The control function requesting screen capture
 		virtual void screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor);
 
+		/// @brief Tells if the VT shows one of its own User-Layout Data Masks (ISO 11783-6 4.7.2)
+		/// @details While it does, the VT owns the Data Mask: Select Input Object commands fail with "any other error"
+		/// (4.7.13 a), and a working set whose object pool was accepted is not made the active working set by update().
+		/// update() offers such a working set only once, when its pool is accepted, so it is not selected later either:
+		/// when the operator leaves the User-Layout Data Mask, the application calls select_working_set() itself.
+		/// @returns true while a User-Layout Data Mask is shown. The default implementation returns false.
+		virtual bool get_is_user_layout_shown() const;
+
 		/// @brief This function returns the Background colour of VT’s User-Layout Data Masks
 		/// Used in the Get Window Mask Data response
 		/// @returns The background color on the datamasks
@@ -392,7 +400,8 @@ namespace isobus
 		virtual void transferred_object_pool_parse_start(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &ws) const;
 
 		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
-		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it.
+		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it,
+		/// unless get_is_user_layout_shown() returned true; then the application selects it when it leaves the User-Layout.
 		/// @param[in] workingSet The working set whose object pool was parsed
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
