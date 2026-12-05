@@ -300,6 +300,8 @@ namespace isobus
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
+		// A new object pool starts with the default colour mapping (ISO 11783-6:2018 B.17)
+		reset_colour_map();
 		workingSetID = NULL_OBJECT_ID;
 		focusedObject.store(NULL_OBJECT_ID);
 		openForInputObject.store(NULL_OBJECT_ID);

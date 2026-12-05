@@ -640,6 +640,14 @@ namespace isobus
 			ObjectIsOpenedForEdit = 2 // VT version 4 and later
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a select colour map response (ISO 11783-6:2018 F.61)
+		enum class SelectColourMapErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidColourMapOrPalette = 1,
+			AnyOtherError = 2
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change polygon point response
 		enum class ChangePolygonPointErrorBit : std::uint8_t
 		{
@@ -1017,6 +1025,13 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, SelectInputObjectResponse response, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends a response to the select colour map command (ISO 11783-6:2018 F.61)
+		/// @param[in] objectID The object ID from the command
+		/// @param[in] errorBitfield An error bitfield of SelectColourMapErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_select_colour_map_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends a response to the ESC command
 		/// @param[in] objectID The object ID where input was aborted, or NULL_OBJECT_ID if an error bit is set
 		/// @param[in] errorBitfield An error bitfield
@@ -1211,6 +1226,11 @@ namespace isobus
 		/// @param[in] fontStyle The font style attribute
 		/// @returns true if this VT can show the font, false if it is proportional and this VT can't
 		bool get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const;
+
+		/// @brief Answers a Select Colour Map command, and selects the Colour Map object for the working set (ISO 11783-6:2018 F.60 and F.61)
+		/// @param[in] message The command
+		/// @param[in] workingSet The working set that sent the command
+		void process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()

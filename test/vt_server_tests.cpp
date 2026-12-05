@@ -3641,6 +3641,211 @@ TEST_F(VirtualTerminalServerBusTest, VersionCommandsCheckTheLabelAndUseTheLastSt
 	EXPECT_EQ(storedLabel, blankDeleteLabel);
 }
 
+class GraphicModeTestVTServer : public DerivedTestVTServer
+{
+public:
+	using DerivedTestVTServer::DerivedTestVTServer;
+
+	GraphicMode get_graphic_mode() const override
+	{
+		return graphicMode;
+	}
+
+	GraphicMode graphicMode = GraphicMode::TwoHundredFiftySixColour;
+};
+
+// Working Set 0 (active mask 1000), Data Mask 1000, Macro 5 that selects Colour Map 10, Working Set Special Controls 20,
+// and the Colour Maps 10 (256 entries, swaps colours 0 and 1), 11 (16 entries, maps 15 to 20), 12 (16 entries, swaps 0 and 1) and 13 (2 entries, swaps 0 and 1)
+class VirtualTerminalServerSelectColourMapTest : public VirtualTerminalServerBusTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		server.reset();
+		graphicModeServer = new GraphicModeTestVTServer(internalECU);
+		server.reset(graphicModeServer);
+		server->initialize();
+		serverToDrain = server.get();
+		server->version = VirtualTerminalBase::VTVersion::Version4;
+
+		std::vector<std::uint8_t> pool = { 0x11 };
+		pool.insert(pool.end(), { 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 }); // Working Set 0
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }); // Data Mask 1000
+		pool.insert(pool.end(), { 0x05, 0x00, 0x1C, 0x08, 0x00, 0xBA, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Macro 5
+		pool.insert(pool.end(), { 0x14, 0x00, 0x2F, 0x05, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 }); // Working Set Special Controls 20
+		add_colour_map(pool, 10, 256, { 1, 0 });
+		add_colour_map(pool, 11, 16, { 0, 1 }, 20);
+		add_colour_map(pool, 12, 16, { 1, 0 });
+		add_colour_map(pool, 13, 2, { 1, 0 });
+		ASSERT_TRUE(upload_pool(pool));
+		workingSet = server->get_active_working_set();
+		ASSERT_NE(nullptr, workingSet);
+		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+		testPlugin.clear_queue();
+	}
+
+	// Maps each index to itself, except the first ones and, if lastIndexValue is not 15, index 15
+	static void add_colour_map(std::vector<std::uint8_t> &pool, std::uint8_t objectID, std::uint16_t numberOfIndexes, std::initializer_list<std::uint8_t> firstIndexes, std::uint8_t lastIndexValue = 15)
+	{
+		pool.insert(pool.end(), { objectID, 0x00, 0x27, static_cast<std::uint8_t>(numberOfIndexes & 0xFF), static_cast<std::uint8_t>(numberOfIndexes >> 8) });
+		for (std::uint16_t i = 0; i < numberOfIndexes; i++)
+		{
+			std::uint8_t value = static_cast<std::uint8_t>(i);
+			if (i < firstIndexes.size())
+			{
+				value = *(firstIndexes.begin() + i);
+			}
+			else if (15 == i)
+			{
+				value = lastIndexValue;
+			}
+			pool.push_back(value);
+		}
+	}
+
+	// Sends the command and returns the 8 data bytes of everything but VT Status messages the VT sent to the clients
+	std::vector<std::vector<std::uint8_t>> send(std::initializer_list<std::uint8_t> command)
+	{
+		std::vector<std::vector<std::uint8_t>> frames;
+		CANMessageFrame frame = {};
+
+		receive_from_client(internalECU, client, command);
+		CANNetworkManager::CANNetwork.update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0xFE != frame.data[0]))
+			{
+				frames.push_back(payload_of(frame));
+			}
+		}
+		return frames;
+	}
+
+	std::vector<std::vector<std::uint8_t>> select(std::uint16_t objectID)
+	{
+		return send({ 0xBA, static_cast<std::uint8_t>(objectID & 0xFF), static_cast<std::uint8_t>(objectID >> 8), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	static std::vector<std::vector<std::uint8_t>> response(std::uint16_t objectID, std::uint8_t errorCodes)
+	{
+		return { { 0xBA, static_cast<std::uint8_t>(objectID & 0xFF), static_cast<std::uint8_t>(objectID >> 8), errorCodes, 0xFF, 0xFF, 0xFF, 0xFF } };
+	}
+
+	std::uint16_t special_controls_colour_map()
+	{
+		return std::static_pointer_cast<WorkingSetSpecialControlsObject>(workingSet->get_object_by_id(20))->get_colour_map_object_id();
+	}
+
+	GraphicModeTestVTServer *graphicModeServer = nullptr;
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
+	std::uint32_t repaints = 0;
+};
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, SelectsAColourMapAndRepaints)
+{
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+
+	EXPECT_EQ(response(10, 0x00), select(10));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(1));
+	EXPECT_EQ(2, workingSet->get_mapped_colour_index(2));
+	EXPECT_EQ(255, workingSet->get_mapped_colour_index(255));
+	EXPECT_EQ(1.0f, workingSet->get_colour(0).r); // White
+	EXPECT_EQ(0.0f, workingSet->get_colour(1).r); // Black
+	EXPECT_EQ(1U, repaints);
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map()); // Only from VT version 6 on
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, NullRestoresTheDefaultColourMapping)
+{
+	select(10);
+
+	EXPECT_EQ(response(NULL_OBJECT_ID, 0x00), select(NULL_OBJECT_ID));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0.0f, workingSet->get_colour(0).r);
+	EXPECT_EQ(2U, repaints);
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AnUnknownObjectOrAnObjectThatIsNoColourMapIsAnInvalidObjectID)
+{
+	select(10);
+
+	EXPECT_EQ(response(77, 0x01), select(77));
+	EXPECT_EQ(response(1000, 0x01), select(1000));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1U, repaints);
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AColourMapWithFewerEntriesThanTheVTHasColoursIsInvalid)
+{
+	EXPECT_EQ(response(12, 0x02), select(12));
+	EXPECT_EQ(response(13, 0x02), select(13));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0U, repaints);
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, A16ColourVTChecksTheFirst16EntriesOnly)
+{
+	graphicModeServer->graphicMode = VirtualTerminalBase::GraphicMode::SixteenColour;
+
+	EXPECT_EQ(response(11, 0x02), select(11)); // Maps colour 15 to 20, which this VT does not have
+	EXPECT_EQ(response(13, 0x02), select(13));
+	EXPECT_EQ(response(12, 0x00), select(12));
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(response(10, 0x00), select(10));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AMonochromeVTAcceptsATwoEntryColourMap)
+{
+	graphicModeServer->graphicMode = VirtualTerminalBase::GraphicMode::Monochrome;
+
+	EXPECT_EQ(response(13, 0x00), select(13));
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(1));
+	EXPECT_EQ(2, workingSet->get_mapped_colour_index(2));
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AMacroSelectsAColourMapWithoutAResponse)
+{
+	const auto frames = send({ 0xBE, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(0xBE, frames[0][0]);
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AVersion6VTUpdatesTheWorkingSetSpecialControls)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+
+	EXPECT_EQ(response(10, 0x00), select(10));
+	EXPECT_EQ(10, special_controls_colour_map());
+	EXPECT_EQ(response(NULL_OBJECT_ID, 0x00), select(NULL_OBJECT_ID));
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AVersion3VTDoesNotAnswer)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+
+	EXPECT_TRUE(select(10).empty());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, DeletingTheObjectPoolRestoresTheDefaultColourMapping)
+{
+	select(10);
+
+	send({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+}
+
 TEST_F(VirtualTerminalServerMessagingTest, MacroWithMoreThan255CommandsRunsAllOfThem)
 {
 	VirtualCANPlugin testPlugin;
