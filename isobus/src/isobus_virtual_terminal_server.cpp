@@ -689,11 +689,11 @@ namespace isobus
 	VirtualTerminalServer::AuxiliaryAssignmentResult VirtualTerminalServer::unassign_auxiliary_function(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> functionWorkingSet, std::uint16_t functionObjectID)
 	{
 		LOCK_GUARD(Mutex, auxiliaryAssignmentMutex);
-		auto result = AuxiliaryAssignmentResult::Allowed;
+		auto result = get_auxiliary_assignment_role();
 
-		if (!get_is_primary_vt())
+		if (AuxiliaryAssignmentResult::Allowed != result)
 		{
-			result = AuxiliaryAssignmentResult::NotPrimaryVT;
+			// This server does not make assignments
 		}
 		else if ((nullptr == functionWorkingSet) || (!has_object_of_type(*functionWorkingSet, functionObjectID, VirtualTerminalObjectType::AuxiliaryFunctionType2)))
 		{
@@ -731,6 +731,31 @@ namespace isobus
 	bool VirtualTerminalServer::get_is_primary_vt() const
 	{
 		return (nullptr != serverInternalControlFunction) && (0 == serverInternalControlFunction->get_NAME().get_function_instance());
+	}
+
+	VirtualTerminalServer::AuxiliaryAssignmentResult VirtualTerminalServer::get_auxiliary_assignment_role() const
+	{
+		auto result = AuxiliaryAssignmentResult::Allowed;
+
+		if (!get_is_primary_vt())
+		{
+			result = AuxiliaryAssignmentResult::NotPrimaryVT;
+		}
+		else if (auxiliaryAssignmentsHandledByApplication)
+		{
+			result = AuxiliaryAssignmentResult::HandledByApplication;
+		}
+		return result;
+	}
+
+	void VirtualTerminalServer::set_auxiliary_assignments_handled_by_application(bool value)
+	{
+		auxiliaryAssignmentsHandledByApplication = value;
+	}
+
+	bool VirtualTerminalServer::get_auxiliary_assignments_handled_by_application() const
+	{
+		return auxiliaryAssignmentsHandledByApplication;
 	}
 
 	/// @brief Checks if a working assignment uses an input.
@@ -786,11 +811,11 @@ namespace isobus
 	                                                                                                          std::uint16_t inputObjectID,
 	                                                                                                          bool isMadeByOperator) const
 	{
-		auto result = AuxiliaryAssignmentResult::Allowed;
+		auto result = get_auxiliary_assignment_role();
 
-		if (!get_is_primary_vt())
+		if (AuxiliaryAssignmentResult::Allowed != result)
 		{
-			result = AuxiliaryAssignmentResult::NotPrimaryVT;
+			// This server does not make assignments
 		}
 		else if ((nullptr == functionWorkingSet) || (!has_object_of_type(*functionWorkingSet, functionObjectID, VirtualTerminalObjectType::AuxiliaryFunctionType2)))
 		{
@@ -934,8 +959,8 @@ namespace isobus
 
 	void VirtualTerminalServer::apply_preferred_auxiliary_assignments(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> functionWorkingSet)
 	{
-		// Only the primary VT makes assignments (ISO 11783-6 J.3.1)
-		if (get_is_primary_vt())
+		// Only the primary VT makes assignments (ISO 11783-6 J.3.1), unless the application makes them
+		if (AuxiliaryAssignmentResult::Allowed == get_auxiliary_assignment_role())
 		{
 			const auto preferredAssignments = functionWorkingSet->get_preferred_auxiliary_assignments();
 			LOCK_GUARD(Mutex, auxiliaryAssignmentMutex);

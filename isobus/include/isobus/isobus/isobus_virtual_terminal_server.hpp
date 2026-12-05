@@ -475,6 +475,7 @@ namespace isobus
 		{
 			Allowed, ///< The assignment can be made
 			NotPrimaryVT, ///< Only the VT with function instance 0 makes assignments
+			HandledByApplication, ///< The application makes the assignments itself, see set_auxiliary_assignments_handled_by_application()
 			NoPreferredAssignment, ///< The function's working set has not sent a valid Preferred Assignment yet
 			InvalidFunction, ///< Not a known Auxiliary Function Type 2
 			InvalidInput, ///< Not a known Auxiliary Input Type 2, or its unit is not Ready
@@ -495,6 +496,20 @@ namespace isobus
 			bool isAcknowledged = false; ///< True once the function's working set accepted it
 			bool hasFailed = false; ///< True if it was rejected or not answered
 		};
+
+		/// @brief Sets if the application makes the auxiliary assignments itself instead of the server
+		/// @details By default the server makes the assignments of ISO 11783-6 J.5 and J.6: it applies each valid
+		/// Preferred Assignment and the operator's assignments, and sends the Auxiliary Assignment Type 2 and
+		/// Auxiliary Input Status Enable commands. An application that makes the assignments itself sets this to true,
+		/// then the server sends none of these commands and check_auxiliary_assignment(), assign_auxiliary_function()
+		/// and unassign_auxiliary_function() return HandledByApplication. The server still answers and stores
+		/// Preferred Assignment commands. Set it before any working set connects.
+		/// @param[in] value True if the application makes the assignments, false (default) if the server does
+		void set_auxiliary_assignments_handled_by_application(bool value);
+
+		/// @brief Returns if the application makes the auxiliary assignments itself instead of the server
+		/// @returns True if the application makes the assignments, false (default) if the server does
+		bool get_auxiliary_assignments_handled_by_application() const;
 
 		/// @brief Checks if the operator can assign an Auxiliary Function to an Auxiliary Input
 		/// @param[in] functionWorkingSet The working set of the function
@@ -1281,6 +1296,10 @@ namespace isobus
 		/// @returns True if this is the primary VT
 		bool get_is_primary_vt() const;
 
+		/// @brief Returns why this server cannot make auxiliary assignments, if it cannot
+		/// @returns Allowed, NotPrimaryVT or HandledByApplication
+		AuxiliaryAssignmentResult get_auxiliary_assignment_role() const;
+
 		/// @brief Applies a working set's valid Preferred Assignment and removes conflicts
 		/// @param[in] functionWorkingSet The working set that sent the command
 		void apply_preferred_auxiliary_assignments(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> functionWorkingSet);
@@ -1482,6 +1501,7 @@ namespace isobus
 		std::vector<AuxiliaryInputState> auxiliaryInputStates; ///< The enable state of each Auxiliary Input in use
 		std::vector<std::pair<AuxiliaryAssignment, AuxiliaryAssignmentEvent>> pendingAuxiliaryAssignmentEvents; ///< Events for update() to dispatch
 		mutable Mutex auxiliaryAssignmentMutex; ///< Protects the auxiliary assignment state
+		bool auxiliaryAssignmentsHandledByApplication = false; ///< True if the application makes the auxiliary assignments itself
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events
 
 		/// @brief A received message and the time it arrived
