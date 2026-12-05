@@ -14,6 +14,17 @@
 
 namespace isobus
 {
+	/// @brief Describes a CAN adapter attached to the system
+	/// @details Plugins that can find the adapters attached to the system list them with a static
+	/// function, `static std::vector<CANDeviceInfo> get_available_devices()`, for example
+	/// SocketCANInterface::get_available_devices(). Plugins that can't list adapters don't provide it.
+	struct CANDeviceInfo
+	{
+		std::string name; ///< What to pass to the plugin to open the adapter, like "can0" for SocketCAN
+		std::string serial; ///< Identifies the adapter across restarts if the driver can tell, otherwise empty
+		std::string description; ///< Human readable description, like the USB product name, or empty if unknown
+	};
+
 	//================================================================================================
 	/// @class CANHardwarePlugin
 	///

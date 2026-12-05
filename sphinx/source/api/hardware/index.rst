@@ -89,6 +89,37 @@ The read is cancelled and reaped when the plugin is closed, before its buffer
 and event are released. The CAN channel is reset before initialization so a
 previous process leaving it started does not prevent bit-timing configuration.
 
+Listing the Attached CAN Adapters
+---------------------------------
+
+Plugins that can find the CAN adapters attached to the system list them with a static
+:code:`get_available_devices()` function, so an application can let the user pick an adapter
+before creating the plugin. Each entry is a :code:`isobus::CANDeviceInfo` with:
+
+- :code:`name`: what to pass to the plugin to open the adapter, like :code:`"can0"` for SocketCAN
+- :code:`serial`: identifies the adapter across restarts if the driver can tell, otherwise empty
+- :code:`description`: a human readable description, like the USB product name, or empty
+
+Plugins that can't list adapters don't provide the function. Currently it is provided by:
+
+- :code:`SocketCANInterface`: lists the interfaces in :code:`/sys/class/net` whose type is CAN
+  (:code:`ARPHRD_CAN`), physical and virtual, whether they are up or not. For USB adapters,
+  :code:`serial` and :code:`description` are the serial number and product name of the USB device.
+  Otherwise :code:`description` is the kernel driver name, if any.
+
+.. code-block:: c++
+
+	const std::vector<isobus::CANDeviceInfo> devices = isobus::SocketCANInterface::get_available_devices();
+	for (const isobus::CANDeviceInfo &device : devices)
+	{
+		std::cout << device.name << ": " << device.description << " (serial " << device.serial << ")" << std::endl;
+	}
+
+	if (!devices.empty())
+	{
+		std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::SocketCANInterface>(devices.front().name);
+	}
+
 Using the Hardware Interface
 ----------------------------
 
