@@ -537,7 +537,7 @@ namespace isobus
 			InvalidObjectID = 0,
 			InvalidListIndex = 1,
 			InvalidNewListItemObjectID = 2,
-			ValueInUse = 3, ///< Such as: open for input (VT version 4 and 5 only)
+			ValueInUse = 3, ///< Open for input in VT version 4 and 5. Not reported: a list item is not the value of the list (4.6.10.2)
 			AnyOtherError = 4
 		};
 
