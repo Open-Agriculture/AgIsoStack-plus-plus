@@ -19,6 +19,7 @@
 #include "isobus/utility/thread_synchronization.hpp"
 
 #include <deque>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,50 @@ namespace isobus
 		{
 			MaintenanceTimeout, ///< No Working Set Maintenance message was received for 3 seconds
 			RepeatedInitiatingMessage ///< A Working Set Maintenance message with the Initiating bit set was received from an already managed working set
+		};
+
+		/// @brief A pixel position on the canvas of a Graphics Context object, relative to the canvas's upper left corner
+		struct GraphicsContextPoint
+		{
+			/// @brief Constructs the point at the canvas origin
+			GraphicsContextPoint() = default;
+
+			/// @brief Constructs a point, also from a braced list, which C++11 doesn't allow for a struct with member initializers
+			/// @param[in] newX X position in pixels
+			/// @param[in] newY Y position in pixels
+			GraphicsContextPoint(std::int16_t newX, std::int16_t newY) :
+			  x(newX),
+			  y(newY)
+			{
+			}
+
+			std::int16_t x = 0; ///< X position in pixels, can be outside the canvas
+			std::int16_t y = 0; ///< Y position in pixels, can be outside the canvas
+		};
+
+		/// @brief A drawing sub-command of the Graphics Context command (ISO 11783-6 F.56), parsed and validated by the server
+		/// @details The server has already updated the graphics cursor of the Graphics Context object to cursorAfter when it
+		/// passes the operation on. The colours and the Line, Fill and Font Attributes to draw with are read from the object,
+		/// see its Options bit 1. Which fields are used depends on the sub-command:
+		/// - EraseRectangle, DrawRectangle, DrawClosedEllipse: the rectangle of width x height at cursorBefore.
+		/// - DrawPoint: the pixel at cursorAfter.
+		/// - DrawLine: the line from cursorBefore to cursorAfter.
+		/// - DrawPolygon: from cursorBefore through points (canvas positions), polygonClosed when the last point is cursorBefore.
+		/// - DrawText: text (8-bit or a WideString starting with FF FE) at cursorBefore, transparent or opaque.
+		/// - DrawVTObject: the object objectID at cursorBefore.
+		/// - CopyCanvasToPictureGraphic, CopyViewportToPictureGraphic: the Picture Graphic objectID to copy to.
+		struct GraphicsContextDrawOperation
+		{
+			GraphicsContextSubCommandID subCommand = GraphicsContextSubCommandID::DrawPoint; ///< The drawing sub-command
+			GraphicsContextPoint cursorBefore; ///< The graphics cursor before the sub-command
+			GraphicsContextPoint cursorAfter; ///< The graphics cursor after the sub-command, as ISO 11783-6 Table F.1 moves it
+			std::uint16_t width = 0; ///< Width of the rectangle or ellipse, or the text extent the cursor was moved by
+			std::uint16_t height = 0; ///< Height of the rectangle or ellipse, or the text extent the cursor was moved by
+			std::vector<GraphicsContextPoint> points; ///< The polygon points as canvas positions, in the order of the command
+			bool polygonClosed = false; ///< The polygon is closed, so it is filled if a Fill Attributes object is set
+			bool transparent = false; ///< The text is drawn transparent, otherwise on the background colour
+			std::string text; ///< The text bytes as sent
+			std::uint16_t objectID = NULL_OBJECT_ID; ///< The VT object to draw or the Picture Graphic to copy to
 		};
 
 		/// @brief Constructor for a VirtualTerminalServer
@@ -470,6 +515,14 @@ namespace isobus
 		/// @returns The event dispatcher for when an object is focused
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_focus_object_event_dispatcher();
 
+		/// @brief Returns the event dispatcher for drawing on the canvas of a Graphics Context object
+		/// @details The server parses and answers the Graphics Context command (ISO 11783-6 F.56) and changes the state that lives
+		/// in the object: graphics cursor, colours, attribute objects and viewport. It does not keep the canvas pixels, so it calls
+		/// this dispatcher for each valid drawing sub-command, also the ones run from a macro, and the application draws on its canvas
+		/// or copies it to a Picture Graphic. The server calls the repaint event dispatcher afterwards.
+		/// @returns The event dispatcher for Graphics Context drawing operations
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> &get_on_graphics_context_draw_event_dispatcher();
+
 		//----------------- Other Server Settings -----------------------------
 
 		/// @brief Returns the language command interface for the server, which
@@ -655,6 +708,16 @@ namespace isobus
 			AnyOtherError = 4
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a graphics context response (ISO 11783-6 F.57)
+		enum class GraphicsContextErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0, ///< The object ID is not a Graphics Context object
+			InvalidSubCommandID = 1,
+			InvalidParameter = 2,
+			SubCommandWillProduceInvalidResults = 3,
+			AnyOtherError = 4
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a delete object pool response
 		enum class DeleteObjectPoolErrorBit : std::uint8_t
 		{
@@ -771,6 +834,11 @@ namespace isobus
 		/// @param[in] message The CAN message being received
 		/// @param[in] managedWorkingSet The working set that is associated to the client sending the message
 		void process_connection_dependent_messages(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet);
+
+		/// @brief Processes a Graphics Context command (ISO 11783-6 F.56) and answers it
+		/// @param[in] message The command
+		/// @param[in] managedWorkingSet The working set that sent it
+		void process_graphics_context_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet);
 
 		/// @brief Processes a CAN message from any VT client
 		/// @param[in] message The CAN message being received
@@ -896,6 +964,14 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
 		bool send_change_polygon_scale_response(std::uint16_t objectID, std::uint16_t width, std::uint16_t height, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to a graphics context command
+		/// @param[in] objectID The object ID from the command
+		/// @param[in] subCommandID The sub-command ID from the command
+		/// @param[in] errorBitfield A bitfield of GraphicsContextErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_graphics_context_response(std::uint16_t objectID, std::uint8_t subCommandID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to a change size command
 		/// @param[in] objectID The object ID for the object whose size was meant to be changed
@@ -1075,6 +1151,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveMaskEventDispatcher; ///< Event dispatcher for active data/alarm mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveSoftKeyMaskEventDispatcher; ///< Event dispatcher for active softkey mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onFocusObjectEventDispatcher; ///< Event dispatcher for focus object events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> onGraphicsContextDrawEventDispatcher; ///< Event dispatcher for Graphics Context drawing operations
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface for the server
 		std::shared_ptr<InternalControlFunction> serverInternalControlFunction; ///< The internal control function for the server
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> managedWorkingSetList; ///< The list of managed working sets

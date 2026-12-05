@@ -3980,6 +3980,236 @@ namespace isobus
 		std::vector<std::uint8_t> colourMapData; ///< The actual colour map data, which remaps each index from the default table based on the size of this vector.
 	};
 
+	/// @brief Defines a graphics context object. The Graphics Context object, optionally available in VT version 4 and 5, and
+	/// mandatory in VT version 6 and later, is a bitmap canvas that a Working Set can draw on at run time. The viewport defines
+	/// which part of the canvas is shown, and its size is the size of the object on the screen.
+	/// @note The viewport width and height are stored as the object's width and height, and the background colour
+	/// as the object's background colour.
+	class GraphicsContext : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			ViewportWidth = 1,
+			ViewportHeight = 2,
+			ViewportX = 3,
+			ViewportY = 4,
+			CanvasWidth = 5,
+			CanvasHeight = 6,
+			ViewportZoom = 7,
+			GraphicsCursorX = 8,
+			GraphicsCursorY = 9,
+			ForegroundColour = 10,
+			BackgroundColour = 11,
+			FontAttributesObject = 12,
+			LineAttributesObject = 13,
+			FillAttributesObject = 14,
+			Format = 15,
+			Options = 16,
+			TransparencyColour = 17,
+
+			NumberOfAttributes = 18
+		};
+
+		/// @brief Enumerates the colour formats of the canvas
+		enum class Format : std::uint8_t
+		{
+			Monochrome = 0, ///< Monochrome; 8 pixels per byte
+			FourBitColour = 1, ///< 4 bit colour; 2 colour pixels per byte
+			EightBitColour = 2 ///< 8 bit colour; 1 colour pixel per byte
+		};
+
+		/// @brief Enumerates the bits in the options bitfield
+		enum class Options : std::uint8_t
+		{
+			Transparent = 0, ///< If set, pixels with the transparency colour show the objects underneath
+			UseAttributeObjectColours = 1 ///< If set, drawing uses the colours of the line, font and fill attributes instead of the foreground and background colours
+		};
+
+		/// @brief Constructor for a graphics context object
+		GraphicsContext() = default;
+
+		/// @brief Virtual destructor for a graphics context object
+		~GraphicsContext() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns the X position of the viewport's upper left corner on the canvas
+		/// @returns The X position of the viewport on the canvas, in pixels
+		std::int16_t get_viewport_x() const;
+
+		/// @brief Sets the X position of the viewport's upper left corner on the canvas
+		/// @param[in] value The X position of the viewport on the canvas, in pixels
+		void set_viewport_x(std::int16_t value);
+
+		/// @brief Returns the Y position of the viewport's upper left corner on the canvas
+		/// @returns The Y position of the viewport on the canvas, in pixels
+		std::int16_t get_viewport_y() const;
+
+		/// @brief Sets the Y position of the viewport's upper left corner on the canvas
+		/// @param[in] value The Y position of the viewport on the canvas, in pixels
+		void set_viewport_y(std::int16_t value);
+
+		/// @brief Returns the width of the canvas
+		/// @returns The width of the canvas in pixels
+		std::uint16_t get_canvas_width() const;
+
+		/// @brief Sets the width of the canvas. Only intended for parsing, the attribute is read-only.
+		/// @param[in] value The width of the canvas in pixels
+		void set_canvas_width(std::uint16_t value);
+
+		/// @brief Returns the height of the canvas
+		/// @returns The height of the canvas in pixels
+		std::uint16_t get_canvas_height() const;
+
+		/// @brief Sets the height of the canvas. Only intended for parsing, the attribute is read-only.
+		/// @param[in] value The height of the canvas in pixels
+		void set_canvas_height(std::uint16_t value);
+
+		/// @brief Returns the viewport zoom (magnification)
+		/// @returns The viewport zoom
+		float get_viewport_zoom() const;
+
+		/// @brief Sets the viewport zoom (magnification). Does not check the range.
+		/// @param[in] value The viewport zoom
+		void set_viewport_zoom(float value);
+
+		/// @brief Returns the X position of the graphics cursor on the canvas
+		/// @returns The X position of the graphics cursor, in pixels
+		std::int16_t get_graphics_cursor_x() const;
+
+		/// @brief Sets the X position of the graphics cursor on the canvas
+		/// @param[in] value The X position of the graphics cursor, in pixels
+		void set_graphics_cursor_x(std::int16_t value);
+
+		/// @brief Returns the Y position of the graphics cursor on the canvas
+		/// @returns The Y position of the graphics cursor, in pixels
+		std::int16_t get_graphics_cursor_y() const;
+
+		/// @brief Sets the Y position of the graphics cursor on the canvas
+		/// @param[in] value The Y position of the graphics cursor, in pixels
+		void set_graphics_cursor_y(std::int16_t value);
+
+		/// @brief Returns the colour index used as the foreground colour when drawing
+		/// @returns The foreground colour index
+		std::uint8_t get_foreground_colour() const;
+
+		/// @brief Sets the colour index used as the foreground colour when drawing
+		/// @param[in] value The foreground colour index
+		void set_foreground_colour(std::uint8_t value);
+
+		/// @brief Returns the object ID of the font attributes used to draw text
+		/// @returns The object ID of the font attributes, or NULL_OBJECT_ID
+		std::uint16_t get_font_attributes() const;
+
+		/// @brief Sets the object ID of the font attributes used to draw text.
+		/// Does not perform any error checking on the type of the object specified.
+		/// @param[in] fontAttributesObject The object ID of the font attributes, or NULL_OBJECT_ID
+		void set_font_attributes(std::uint16_t fontAttributesObject);
+
+		/// @brief Returns the object ID of the line attributes used to draw lines and borders
+		/// @returns The object ID of the line attributes, or NULL_OBJECT_ID
+		std::uint16_t get_line_attributes() const;
+
+		/// @brief Sets the object ID of the line attributes used to draw lines and borders.
+		/// Does not perform any error checking on the type of the object specified.
+		/// @param[in] lineAttributesObject The object ID of the line attributes, or NULL_OBJECT_ID
+		void set_line_attributes(std::uint16_t lineAttributesObject);
+
+		/// @brief Returns the object ID of the fill attributes used to fill shapes
+		/// @returns The object ID of the fill attributes, or NULL_OBJECT_ID
+		std::uint16_t get_fill_attributes() const;
+
+		/// @brief Sets the object ID of the fill attributes used to fill shapes.
+		/// Does not perform any error checking on the type of the object specified.
+		/// @param[in] fillAttributesObject The object ID of the fill attributes, or NULL_OBJECT_ID
+		void set_fill_attributes(std::uint16_t fillAttributesObject);
+
+		/// @brief Returns the colour format of the canvas
+		/// @returns The colour format of the canvas
+		Format get_format() const;
+
+		/// @brief Sets the colour format of the canvas
+		/// @param[in] value The colour format of the canvas
+		void set_format(Format value);
+
+		/// @brief Returns the options bitfield
+		/// @returns The options bitfield (see Options)
+		std::uint8_t get_options() const;
+
+		/// @brief Sets the options bitfield
+		/// @param[in] value The options bitfield (see Options)
+		void set_options(std::uint8_t value);
+
+		/// @brief Returns the state of a single option in the options bitfield
+		/// @param[in] option The option to check
+		/// @returns The state of the option
+		bool get_option(Options option) const;
+
+		/// @brief Sets a single option in the options bitfield
+		/// @param[in] option The option to set
+		/// @param[in] value The value to set the option to
+		void set_option(Options option, bool value);
+
+		/// @brief Returns the colour index that is drawn transparent when the transparent option is set
+		/// @returns The transparency colour index
+		std::uint8_t get_transparency_colour() const;
+
+		/// @brief Sets the colour index that is drawn transparent when the transparent option is set
+		/// @param[in] value The transparency colour index
+		void set_transparency_colour(std::uint8_t value);
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 34; ///< The fewest bytes of IOP data that can represent this object
+
+		float viewportZoom = 1.0f; ///< The viewport magnification
+		std::uint16_t canvasWidth = 0; ///< The width of the canvas in pixels
+		std::uint16_t canvasHeight = 0; ///< The height of the canvas in pixels
+		std::uint16_t fontAttributes = NULL_OBJECT_ID; ///< Object ID of the font attributes used to draw text
+		std::uint16_t lineAttributes = NULL_OBJECT_ID; ///< Object ID of the line attributes used to draw lines
+		std::uint16_t fillAttributes = NULL_OBJECT_ID; ///< Object ID of the fill attributes used to fill shapes
+		std::int16_t viewportX = 0; ///< X position of the viewport on the canvas
+		std::int16_t viewportY = 0; ///< Y position of the viewport on the canvas
+		std::int16_t graphicsCursorX = 0; ///< X position of the graphics cursor on the canvas
+		std::int16_t graphicsCursorY = 0; ///< Y position of the graphics cursor on the canvas
+		Format format = Format::Monochrome; ///< The colour format of the canvas
+		std::uint8_t foregroundColour = 0; ///< The foreground colour index
+		std::uint8_t optionsBitfield = 0; ///< The options bitfield
+		std::uint8_t transparencyColour = 0; ///< The transparency colour index
+	};
+
 	/// @brief Defines a window mask object
 	class WindowMask : public VTObject
 	{
