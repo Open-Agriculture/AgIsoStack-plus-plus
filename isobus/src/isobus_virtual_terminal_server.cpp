@@ -465,6 +465,11 @@ namespace isobus
 	{
 	}
 
+	bool VirtualTerminalServer::get_is_audio_device_busy(std::shared_ptr<ControlFunction>) const
+	{
+		return false;
+	}
+
 	void VirtualTerminalServer::set_audio_volume(std::uint8_t, std::shared_ptr<ControlFunction>)
 	{
 	}
@@ -2829,12 +2834,19 @@ namespace isobus
 
 			case Function::ControlAudioSignalCommand:
 			{
-				control_audio_signal(data[1],
-				                     get_little_endian_uint16(data, 2),
-				                     get_little_endian_uint16(data, 4),
-				                     get_little_endian_uint16(data, 6),
-				                     message.get_source_control_function());
-				send_audio_signal_successful(message.get_source_control_function());
+				if (get_is_audio_device_busy(message.get_source_control_function()))
+				{
+					send_audio_signal_response(get_bit(static_cast<std::uint8_t>(ControlAudioSignalErrorBit::AudioDeviceIsBusy)), message.get_source_control_function());
+				}
+				else
+				{
+					control_audio_signal(data[1],
+					                     get_little_endian_uint16(data, 2),
+					                     get_little_endian_uint16(data, 4),
+					                     get_little_endian_uint16(data, 6),
+					                     message.get_source_control_function());
+					send_audio_signal_successful(message.get_source_control_function());
+				}
 			}
 			break;
 
@@ -4145,7 +4157,24 @@ namespace isobus
 
 	bool VirtualTerminalServer::send_audio_signal_successful(std::shared_ptr<ControlFunction> destination) const
 	{
-		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+		return send_audio_signal_response(0, destination);
+	}
+
+	bool VirtualTerminalServer::send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(Function::VTControlAudioSignalTerminationMessage), 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+		return (nullptr != destination) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), errorBitfield, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 		return (0 == number_of_running_macros()) &&
 		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                 buffer.data(),
