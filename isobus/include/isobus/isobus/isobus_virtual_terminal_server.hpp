@@ -177,6 +177,10 @@ namespace isobus
 
 		/// @brief This function is called when the client wants to know if the server has enough memory to store the object pool.
 		/// You should return true if the server has enough memory to store the object pool, otherwise false.
+		/// @details From VT version 4 the requested memory includes the estimated storage of the Graphics Context objects in the pool,
+		/// so compare it with all the memory the pool can use, also for their canvases (ISO 11783-6:2018 D.2). For an update of the pool at runtime
+		/// it is only the size of the update (C.2.6). Any control function can send Get Memory, so a VT that reserves memory here should not do it
+		/// for a request of 0 or for a control function that is not a working set master yet (C.2.2, D.2). The canvases can also be reserved later, in reserve_object_pool_memory().
 		/// @param[in] requestedMemory The amount of memory requested by the client
 		/// @returns True if the server has enough memory to store the object pool, otherwise false
 		virtual bool get_is_enough_memory(std::uint32_t requestedMemory) const = 0;
@@ -216,6 +220,8 @@ namespace isobus
 		/// @brief This function is called from update() when an End of Object Pool message was answered with an error
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
 		/// It is not called for a pool deleted by a Delete Object Pool command.
+		/// When reserve_object_pool_memory() returned false, errorCodes has bit 1 set and objectPoolErrorCodes has "object pool was deleted from volatile memory" set,
+		/// also for a pool that a Load Version restored, whose Load Version response reports "insufficient memory available" instead.
 		/// @param[in] workingSet The working set that is suspended
 		/// @param[in] errorCodes Byte 2 of the response: bit 0 = errors in the object pool, bit 1 = the VT ran out of memory, bit 4 = any other error
 		/// @param[in] parentIDOfFaultingObject The parent object ID of the faulty object, or NULL_OBJECT_ID
@@ -406,6 +412,18 @@ namespace isobus
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
 
+		/// @brief This function is called from update() when a transferred, updated or restored object pool has been parsed, before it is answered
+		/// @details Reserve here the memory the pool needs besides its objects, like the canvases of its Graphics Context objects.
+		/// The object tree already contains the parsed objects. For an update at runtime, those that were in the pool before are there too.
+		/// It is only called for a pool with a working set object. When it returns false, the server deletes the whole pool,
+		/// answers the End of Object Pool message with "VT ran out of memory during transfer" and "object pool was deleted from volatile memory",
+		/// or a Load Version with "insufficient memory available" (ISO 11783-6:2018 C.2.5, C.2.6, E.7, E.15),
+		/// and the next update() reports it with object_pool_deleted() and suspend_working_set().
+		/// Release what was reserved before returning false, or in object_pool_deleted().
+		/// @param[in] workingSet The working set whose object pool was parsed
+		/// @returns True if the memory is reserved and the pool can be accepted, false if the VT ran out of memory. The default returns true.
+		virtual bool reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief This function is called from update() when an object pool is accepted while no working set is active,
 		/// and its Working Set object is selectable
 		/// @details By default the server makes it the active working set. If an override leaves it inactive, the next accepted pool is offered too.
@@ -413,8 +431,8 @@ namespace isobus
 		/// @param[in] workingSet The working set that can become active
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
-		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true
-		/// or because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size())
+		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
+		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), or because reserve_object_pool_memory() returned false
 		/// @details This is the place to stop presenting the working set. For a Delete Object Pool command, delete_object_pool() is called before the pool is deleted.
 		/// The active working set is already cleared, and a new object pool from the same client is only answered after this call.
 		/// @param[in] workingSet The working set whose object pool was deleted
@@ -1225,6 +1243,10 @@ namespace isobus
 		/// @brief Passes each shut down working set whose object pool parsing has finished to handle_unexpected_working_set_shutdown()
 		/// @details Waiting here instead of joining the parsing thread right away keeps a long parse from blocking update()
 		void report_shut_down_working_sets();
+
+		/// @brief Deletes an object pool that reserve_object_pool_memory() could not get the memory for, and answers it with the memory error
+		/// @param[in] workingSet The working set whose object pool is deleted
+		void delete_object_pool_out_of_memory(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
 
 		/// @brief Passes a failed End of Object Pool response to suspend_working_set(), when there was one
 		/// @param[in] workingSet The working set that the response was sent to
