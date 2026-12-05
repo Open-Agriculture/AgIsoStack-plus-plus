@@ -3898,9 +3898,10 @@ namespace isobus
 		// The result is not checked, as nothing may be stored under the label yet
 		delete_version(versionLabel, clientNAME);
 
+		// The objects are stored as they are, with their current attributes and values (ISO 11783-6:2018 E.4, E.12)
 		for (std::size_t i = 0; i < workingSet.get_number_iop_files(); i++)
 		{
-			if (!save_version(workingSet.get_iop_raw_data(i), versionLabel, clientNAME))
+			if (!save_version(workingSet.get_iop_raw_data_with_current_state(i), versionLabel, clientNAME))
 			{
 				LOG_ERROR("[VT Server]: Object pool " + isobus::to_string(i) + " for NAME " + nameString.str() + " could not be stored.");
 				return false;
