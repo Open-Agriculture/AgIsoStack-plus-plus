@@ -123,6 +123,8 @@ namespace isobus
 		bool send_select_input_object_message(std::uint16_t objectId, bool isObjectSelected, bool isObjectOpenForInput, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the VT ESC message, when the operator or the VT aborts input
+		/// @details When the operator aborts the input, also run the object's On ESC macros with process_macro() and EventID::OnESC.
+		/// The server does that itself for an input it aborts through abort_input().
 		/// @param[in] objectId Object ID where input was aborted, or NULL_OBJECT_ID if an error bit is set
 		/// @param[in] errorBitfield 0, bit 0 if no input field is open, or bit 4 for any other error
 		/// @param[in] destination The control function to send the message to
@@ -334,6 +336,7 @@ namespace isobus
 		/// and send VT Select Input Object with the object deselected, but not the VT ESC message. If no input is open, send nothing and
 		/// return NULL_OBJECT_ID, the server then deselects the focused object itself.
 		/// @param[in] workingSet The working set that sent the ESC command
+		/// The server runs the On ESC macros of the object returned.
 		/// @returns The object ID of the object whose input was aborted, or NULL_OBJECT_ID if no object was open for input
 		virtual std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) = 0;
 
@@ -373,6 +376,14 @@ namespace isobus
 		/// @param[in] requestor The control function requesting screen capture
 		virtual void screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor);
 
+		/// @brief Tells if the VT shows one of its own User-Layout Data Masks (ISO 11783-6 4.7.2)
+		/// @details While it does, the VT owns the Data Mask: Select Input Object commands fail with "any other error"
+		/// (4.7.13 a), and a working set whose object pool was accepted is not made the active working set by update().
+		/// update() offers such a working set only once, when its pool is accepted, so it is not selected later either:
+		/// when the operator leaves the User-Layout Data Mask, the application calls select_working_set() itself.
+		/// @returns true while a User-Layout Data Mask is shown. The default implementation returns false.
+		virtual bool get_is_user_layout_shown() const;
+
 		/// @brief This function returns the Background colour of VT’s User-Layout Data Masks
 		/// Used in the Get Window Mask Data response
 		/// @returns The background color on the datamasks
@@ -389,7 +400,8 @@ namespace isobus
 		virtual void transferred_object_pool_parse_start(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &ws) const;
 
 		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
-		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it.
+		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it,
+		/// unless get_is_user_layout_shown() returned true; then the application selects it when it leaves the User-Layout.
 		/// @param[in] workingSet The working set whose object pool was parsed
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
@@ -452,6 +464,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> &get_on_change_active_softkey_mask_event_dispatcher();
 
 		/// @brief Returns the event dispatcher for when an object is focused
+		/// The object ID is NULL_OBJECT_ID when the working set removed the focus.
 		/// When the bool is true the working set asked to open the object for input. If you open it, call
 		/// set_object_open_for_input() on the working set, otherwise the server does not know an input is open.
 		/// @returns The event dispatcher for when an object is focused
@@ -1055,6 +1068,7 @@ namespace isobus
 		static constexpr std::uint8_t VERSION_LABEL_LENGTH = 7; ///< The length of a standard object pool version label
 		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
+		static constexpr std::uint32_t STATUS_MESSAGE_INTERVAL_MS = 1000; ///< The VT Status message is sent once per this period (ISO 11783-6 Annex G.2)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events
@@ -1113,6 +1127,11 @@ namespace isobus
 		/// @details The open input is closed through abort_input() and a VT ESC message is sent for the object it returns, otherwise a focused object is deselected.
 		/// @param[in] workingSet The working set that lost its focus
 		void notify_focus_lost(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Runs the On ESC macros of an object whose input abort_input() aborted
+		/// @param[in] workingSet The working set of the object
+		/// @param[in] objectId The object returned by abort_input(), nothing runs for NULL_OBJECT_ID
+		void process_esc_macros(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId);
 
 		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown on the active mask,
 		/// or replaced by the pool parse that just finished
@@ -1180,6 +1199,18 @@ namespace isobus
 		/// @param[in] source The control function that sent the command
 		/// @returns The control function to send the response to
 		std::shared_ptr<ControlFunction> get_response_destination(const std::shared_ptr<ControlFunction> &source) const;
+
+		/// @brief Returns the height of the largest font size this server reports in Get Text Font Data,
+		/// which is also the tallest proportional font it accepts
+		/// @returns The largest supported font height in pixels
+		std::uint8_t get_largest_font_height() const;
+
+		/// @brief Checks a font size and style against this VT's own capabilities.
+		/// A proportional font needs this VT to report proportional support, and can be no taller than its largest font.
+		/// @param[in] fontSize The font size attribute, a pixel height when the style is proportional
+		/// @param[in] fontStyle The font style attribute
+		/// @returns true if this VT can show the font, false if it is proportional and this VT can't
+		bool get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const;
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()

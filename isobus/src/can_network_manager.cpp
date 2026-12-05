@@ -1297,10 +1297,14 @@ namespace isobus
 	void CANNetworkManager::process_rx_messages()
 	{
 		std::shared_ptr<CANMessage> message = nullptr;
+		const std::uint32_t maxMessages = configuration.get_max_number_of_received_messages_per_update();
+		std::uint32_t processedMessages = 0;
 
 		// We may miss a message without locking the mutex when checking if empty, but that's okay. It will be picked up on the next iteration
-		while (receivedMessageQueue.pop(&message))
+		while (((0 == maxMessages) || (processedMessages < maxMessages)) &&
+		       receivedMessageQueue.pop(&message))
 		{
+			processedMessages++;
 			update_address_table(*message);
 			process_can_message_for_address_violations(*message);
 			process_rx_message_for_address_claiming(*message);

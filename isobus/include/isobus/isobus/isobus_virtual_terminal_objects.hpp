@@ -305,7 +305,7 @@ namespace isobus
 		/// @param[in] xOffset The relative amount to offset the object(s) by in the X axis
 		/// @param[in] yOffset The relative amount to offset the object(s) by in the Y axis
 		/// @returns true if any child matched the specified object ID, otherwise false if no children were found with the specified ID.
-		bool offset_all_children_with_id(std::uint16_t childObjectID, std::int8_t xOffset, std::int8_t yOffset);
+		bool offset_all_children_with_id(std::uint16_t childObjectID, std::int16_t xOffset, std::int16_t yOffset);
 
 		/// @brief Removes an object reference from another object. All fields must exactly match for the object to be removed.
 		/// This is because objects can have multiple of the same child at different places, so we can't infer which one to
@@ -452,6 +452,14 @@ namespace isobus
 		/// @brief Sets the object id of the active mask for this working set
 		/// @param[in] value The object ID of the active mask for this working set
 		void set_active_mask(std::uint16_t value);
+
+		/// @brief Returns the languages the working set supports, as listed in its object (ISO 11783-6 Table B.2)
+		/// @returns The two-letter language codes, like "en", in the order of the object pool
+		const std::vector<std::string> &get_language_codes() const;
+
+		/// @brief Sets the languages the working set supports
+		/// @param[in] codes The two-letter language codes, like "en"
+		void set_language_codes(std::vector<std::string> codes);
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 10; ///< The fewest bytes of IOP data that can represent this object
@@ -1738,8 +1746,9 @@ namespace isobus
 			NumberOfDecimals = 9,
 			Format = 10,
 			Justification = 11,
+			Value = 12, ///< Read-only, only accessible with the Get Attribute Value message
 
-			NumberOfAttributes = 12
+			NumberOfAttributes = 13
 		};
 
 		/// @brief Constructor for an output number object
@@ -3215,6 +3224,18 @@ namespace isobus
 		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
 		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
 
+		/// @brief Checks a font type is neither reserved nor proprietary.
+		/// This VT supports no proprietary type (240-255), so they are refused, as the pool parser does
+		/// @param[in] type The font type to check
+		/// @returns true if the font type is neither reserved nor proprietary
+		static bool get_is_valid_type(std::uint8_t type);
+
+		/// @brief Checks a font size against the font style it is used with
+		/// @param[in] size The font size to check
+		/// @param[in] style The font style bitfield the size is used with
+		/// @returns true for a size index of 0 to 14, or a pixel height of 8 or more when style bit 7 (proportional) is set
+		static bool get_is_valid_size(std::uint8_t size, std::uint8_t style);
+
 		/// @brief Returns the font type associated to this font attributes object
 		/// @returns The font type associated to this font attributes object
 		FontType get_type() const;
@@ -3258,11 +3279,11 @@ namespace isobus
 		void set_colour(std::uint8_t value);
 
 		/// @brief Returns the width of the associated font size in pixels
-		/// @returns The width of the associated font size in pixels
+		/// @returns The width of the associated font size in pixels, or 0 for a proportional font, whose character width varies
 		std::uint8_t get_font_width_pixels() const;
 
 		/// @brief Returns the height of the associated font size in pixels
-		/// @returns The height of the associated font size in pixels
+		/// @returns The height of the associated font size in pixels, which for a proportional font is the size attribute itself
 		std::uint8_t get_font_height_pixels() const;
 
 	private:
