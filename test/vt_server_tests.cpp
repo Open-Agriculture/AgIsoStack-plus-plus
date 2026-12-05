@@ -4006,7 +4006,7 @@ TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheActiveMaskAbortsTheOpenInp
 
 	const auto frames = send({ 0xAD, 0x00, 0x00, 0xEA, 0x03, 0xFF, 0xFF, 0xFF }); // Change the active mask to Data Mask 1002, which shows Input Number 20 too
 
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x04, 0xAD }), functions_of(frames));
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x04, 0x03, 0xAD }), functions_of(frames));
 	EXPECT_EQ(20, frames[0].data[1]);
 	EXPECT_EQ(0x00, frames[0].data[3]);
 	EXPECT_EQ(20, frames[1].data[1]);
@@ -4087,7 +4087,7 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingTheOpenInputInAPoolUpdateAbo
 	ASSERT_TRUE(pool_update_succeeded());
 	const auto frames = read_vt_frames();
 
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x04 }), functions_of(frames));
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x04, 0x03 }), functions_of(frames));
 	EXPECT_EQ(20, frames[0].data[1]);
 	EXPECT_EQ(0x00, frames[0].data[3]);
 	EXPECT_EQ(20, frames[1].data[1]);
@@ -4175,7 +4175,7 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingTheListItemThatHoldsTheOpenI
 
 	const auto frames = send({ 0xB1, 0x28, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Set item 0 of Output List 40 to empty
 
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1, 0x03, 0x04 }), functions_of(frames));
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1, 0x04, 0x03 }), functions_of(frames));
 	EXPECT_EQ(20, frames[2].data[1]);
 	EXPECT_EQ(1, server->abortInputCount);
 	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());

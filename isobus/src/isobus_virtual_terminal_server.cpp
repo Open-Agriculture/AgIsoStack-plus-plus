@@ -191,13 +191,23 @@ namespace isobus
 	void VirtualTerminalServer::notify_focus_lost(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint16_t focus = workingSet->get_object_focus();
-		// Only the application knows which input it really closed, and it sends the deselect, so the ESC follows that
+		// ISO 11783-6 4.6.17 Table 5: the VT ESC message comes before the VT Select Input Object that deselects the
+		// input, which the application sends from abort_input(). So the ESC goes out first for the input known to be open.
+		const std::uint16_t openForInput = workingSet->get_object_open_for_input();
+		if (NULL_OBJECT_ID != openForInput)
+		{
+			send_esc_message(openForInput, 0, workingSet->get_control_function());
+		}
 		const std::uint16_t aborted = abort_input(workingSet);
 		workingSet->set_object_focus(NULL_OBJECT_ID);
 
 		if (NULL_OBJECT_ID != aborted)
 		{
-			send_esc_message(aborted, 0, workingSet->get_control_function());
+			// An application that kept an input open without telling the server: its ESC can only follow the deselect
+			if (aborted != openForInput)
+			{
+				send_esc_message(aborted, 0, workingSet->get_control_function());
+			}
 			process_esc_macros(workingSet, aborted);
 		}
 		else if (NULL_OBJECT_ID != focus)
