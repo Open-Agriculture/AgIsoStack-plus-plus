@@ -125,6 +125,48 @@ TEST(SOCKET_CAN_DEVICE_LIST_TESTS, UsesTheDriverWhenTheUSBProductIsEmpty)
 	EXPECT_EQ("peak_usb", devices[0].description);
 }
 
+TEST(SOCKET_CAN_DEVICE_LIST_TESTS, NumbersTheChannelsOfAMultiChannelAdapter)
+{
+	FakeSysClassNet sysfs;
+	// A dual-channel candleLight: both interfaces belong to one USB interface, numbered in dev_port
+	sysfs.write("devices/usb1/1-1/serial", "0042003A5743500920373639\n");
+	sysfs.write("devices/usb1/1-1/product", "candleLight USB to CAN adapter\n");
+	sysfs.add_interface("can0", "280\n", "devices/usb1/1-1/1-1:1.0");
+	sysfs.add_interface("can1", "280\n", "devices/usb1/1-1/1-1:1.0");
+	sysfs.write("devices/virtual/net/can0/dev_port", "0\n");
+	sysfs.write("devices/virtual/net/can1/dev_port", "1\n");
+	sysfs.write("devices/virtual/net/can0/dev_id", "0x0\n");
+	sysfs.write("devices/virtual/net/can1/dev_id", "0x0\n");
+	// A PCAN-USB Pro: peak_usb numbers its channels in dev_id (hexadecimal), dev_port stays 0
+	sysfs.write("devices/usb1/1-2/serial", "PEAK0001\n");
+	sysfs.add_interface("can2", "280\n", "devices/usb1/1-2/1-2:1.0");
+	sysfs.add_interface("can3", "280\n", "devices/usb1/1-2/1-2:1.0");
+	sysfs.write("devices/virtual/net/can2/dev_port", "0\n");
+	sysfs.write("devices/virtual/net/can3/dev_port", "0\n");
+	sysfs.write("devices/virtual/net/can2/dev_id", "0x0\n");
+	sysfs.write("devices/virtual/net/can3/dev_id", "0x1\n");
+	// A driver that doesn't number its channels, and one whose attributes can't be parsed
+	sysfs.write("devices/usb1/1-3/serial", "PLAIN\n");
+	sysfs.add_interface("can4", "280\n", "devices/usb1/1-3/1-3:1.0");
+	sysfs.add_interface("can5", "280\n", "devices/usb1/1-3/1-3:1.0");
+	sysfs.write("devices/virtual/net/can5/dev_port", "1x\n");
+	// Channel numbers of interfaces without a serial number are not used
+	sysfs.add_interface("can6", "280\n", "devices/platform/spi0/spi0.1");
+	sysfs.write("devices/virtual/net/can6/dev_port", "1\n");
+
+	const std::vector<isobus::CANDeviceInfo> devices = isobus::detail::list_socket_can_devices(sysfs.net_path());
+
+	ASSERT_EQ(7u, devices.size());
+	EXPECT_EQ("0042003A5743500920373639", devices[0].serial);
+	EXPECT_EQ("0042003A5743500920373639:1", devices[1].serial);
+	EXPECT_EQ("candleLight USB to CAN adapter", devices[1].description);
+	EXPECT_EQ("PEAK0001", devices[2].serial);
+	EXPECT_EQ("PEAK0001:1", devices[3].serial);
+	EXPECT_EQ("PLAIN", devices[4].serial);
+	EXPECT_EQ("PLAIN", devices[5].serial);
+	EXPECT_EQ("", devices[6].serial);
+}
+
 TEST(SOCKET_CAN_DEVICE_LIST_TESTS, SortsByNameAndSkipsUnreadableTypes)
 {
 	FakeSysClassNet sysfs;

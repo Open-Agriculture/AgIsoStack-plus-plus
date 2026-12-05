@@ -13,11 +13,13 @@
 #define SOCKET_CAN_DEVICE_LIST_HPP
 
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
+#include "isobus/utility/to_string.hpp"
 
 #include <dirent.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -61,10 +63,39 @@ namespace isobus
 			return (std::string::npos == slash) ? link : link.substr(slash + 1);
 		}
 
+		/// @brief Reads the channel number of a network interface on a device with several channels
+		/// @details Drivers that create several interfaces for one device number them in `dev_port`
+		/// (gs_usb, kvaser_usb) or, in older drivers, in `dev_id` (peak_usb). Both are 0 for the first
+		/// channel and for drivers that don't number their channels.
+		/// @param[in] interfacePath The sysfs directory of the interface
+		/// @returns The channel number, or 0 if the driver doesn't tell
+		inline unsigned long read_channel_number(const std::string &interfacePath)
+		{
+			const std::array<const char *, 2> attributes = { { "/dev_port", "/dev_id" } };
+
+			for (const char *attribute : attributes)
+			{
+				std::string text;
+				if (read_sysfs_attribute(interfacePath + attribute, text) && !text.empty())
+				{
+					char *end = nullptr;
+					// dev_port is decimal, dev_id hexadecimal with a "0x" prefix
+					const unsigned long channel = std::strtoul(text.c_str(), &end, 0);
+					if (('\0' == *end) && (0 != channel))
+					{
+						return channel;
+					}
+				}
+			}
+			return 0;
+		}
+
 		/// @brief Lists the CAN interfaces found in a sysfs `class/net` directory
 		/// @details An interface is a CAN interface if its `type` attribute is 280 (ARPHRD_CAN).
 		/// For USB adapters the serial number and product name are read from the USB device
-		/// the interface belongs to. Otherwise the description is the kernel driver name, if any.
+		/// the interface belongs to. The channels of a USB adapter with several CAN channels share that
+		/// serial number, so for every channel but the first the channel number is appended, like
+		/// "0042003A:1", when the driver tells it. Otherwise the description is the kernel driver name, if any.
 		/// @param[in] sysClassNetPath The sysfs directory of the network interfaces, normally "/sys/class/net"
 		/// @returns The CAN interfaces sorted by name, or an empty list if the directory can't be read
 		inline std::vector<CANDeviceInfo> list_socket_can_devices(const std::string &sysClassNetPath)
@@ -95,6 +126,14 @@ namespace isobus
 				device.name = interfaceName;
 				// For a USB adapter, "device" is the USB interface and its parent the USB device
 				read_sysfs_attribute(interfacePath + "/device/../serial", device.serial);
+				if (!device.serial.empty())
+				{
+					const unsigned long channel = read_channel_number(interfacePath);
+					if (0 != channel)
+					{
+						device.serial += ":" + isobus::to_string(channel);
+					}
+				}
 				if ((!read_sysfs_attribute(interfacePath + "/device/../product", device.description)) ||
 				    device.description.empty())
 				{
