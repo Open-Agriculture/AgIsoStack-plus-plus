@@ -434,7 +434,7 @@ namespace isobus
 
 	void VirtualTerminalServer::identify_vt()
 	{
-		LOG_ERROR("[VT Server]: The Identify VT command is not implemented");
+		LOG_INFO("[VT Server]: Identify VT received, override identify_vt() to show the VT Number");
 	}
 
 	void VirtualTerminalServer::screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor)
@@ -1052,6 +1052,23 @@ namespace isobus
 			{
 				send_get_window_mask_data_response(get_response_destination(message.get_source_control_function()));
 				retVal = true;
+			}
+			break;
+
+			// Any ECU can ask all VTs to show their VT Number, also one without a working set (ISO 11783-6:2018 D.18)
+			case Function::IdentifyVTMessage:
+			{
+				if (get_vt_version_byte(get_version()) >= 4)
+				{
+					identify_vt();
+
+					// Only a destination-specific Identify VT message is answered (D.19)
+					if (!message.is_broadcast())
+					{
+						send_identify_vt_response(message.get_source_control_function());
+					}
+					retVal = true;
+				}
 			}
 			break;
 
@@ -2847,12 +2864,6 @@ namespace isobus
 			}
 			break;
 
-			case Function::IdentifyVTMessage:
-			{
-				identify_vt();
-			}
-			break;
-
 			case Function::ScreenCapture:
 			{
 				screen_capture(data[1], data[2], message.get_source_control_function());
@@ -2880,6 +2891,7 @@ namespace isobus
 			break;
 
 			// Already answered by process_stateless_messages, and a received 0xFD must never be answered
+			case Function::IdentifyVTMessage:
 			case Function::GetSupportedWidecharsMessage:
 			case Function::GetNumberOfSoftKeysMessage:
 			case Function::GetTextFontDataMessage:
@@ -4147,6 +4159,27 @@ namespace isobus
 	{
 		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 		return (0 == number_of_running_macros()) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_identify_vt_response(std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::IdentifyVTMessage),
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF
+		};
+		return (nullptr != destination) &&
 		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                 buffer.data(),
 		                                                 CAN_DATA_LENGTH,
