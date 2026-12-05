@@ -440,6 +440,21 @@ namespace isobus
 		/// @param[in] source The control function that sent the command
 		virtual void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source);
 
+		/// @brief This function is called from update() when a client sends a Preferred Assignment command, to decide the response
+		/// @details Override it to validate the command against the auxiliary inputs and functions the application knows (ISO 11783-6 J.5, J.7.7).
+		/// The server sends exactly one Preferred Assignment response (J.7.8) built from the returned values, right after this function returns,
+		/// so the application must not send its own response. A command with any error has to be ignored as a whole. If the command is accepted,
+		/// the application starts its assignment process only after the response, for example once update() has returned.
+		/// The default implementation accepts every command.
+		/// @param[in] workingSet The working set that sent the command
+		/// @param[in] data The complete command, starting with the VT function byte. It can carry padding after the announced assignments.
+		/// @param[out] faultyFunctionObjectID The Auxiliary Function object ID of the first faulty assignment. It is NULL_OBJECT_ID when called,
+		/// and the server sends NULL_OBJECT_ID if no error bit is returned.
+		/// @returns The PreferredAssignmentErrorBit flags, 0 if the command is accepted
+		virtual std::uint8_t check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+		                                                const std::vector<std::uint8_t> &data,
+		                                                std::uint16_t &faultyFunctionObjectID);
+
 		/// @brief Called when update() has new work: a received message was queued while none was waiting, or an object pool finished parsing
 		/// @details This is the only function of this class that is called outside the thread that calls update(): on the thread that
 		/// receives CAN messages and on each thread that parses an object pool, so it can run on several threads at once. Override it to wake
@@ -669,6 +684,16 @@ namespace isobus
 			UnknownObjectReference = 1,
 			AnyOtherError = 2,
 			ObjectPoolWasDeletedFromVolatileMemory = 3
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a preferred assignment response
+		enum class PreferredAssignmentErrorBit : std::uint8_t
+		{
+			AuxiliaryInputUnitNotValid = 0, ///< Unknown input unit NAME or Model Identification Code
+			FunctionObjectIDNotValid = 1,
+			InputObjectIDNotValid = 2,
+			DuplicateFunctionObjectID = 3,
+			AnyOtherError = 4
 		};
 
 		/// @brief Enumerates the possible values of the Screen Capture command Item Requested field
@@ -1008,6 +1033,13 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_change_priority_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t priority, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the preferred assignment command
+		/// @param[in] errorBitfield The PreferredAssignmentErrorBit flags, 0 if accepted
+		/// @param[in] faultyFunctionObjectID The first faulty function, or NULL_OBJECT_ID
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_preferred_assignment_response(std::uint8_t errorBitfield, std::uint16_t faultyFunctionObjectID, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to the select input object command
 		/// @param[in] objectID The object ID for the object

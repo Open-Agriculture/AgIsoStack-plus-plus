@@ -259,6 +259,21 @@ public:
 		updateNeededCalls++;
 	}
 
+	std::uint8_t check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+	                                        const std::vector<std::uint8_t> &data,
+	                                        std::uint16_t &faultyFunctionObjectID) override
+	{
+		preferredAssignmentWorkingSets.push_back(workingSet);
+		preferredAssignmentCommands.push_back(data);
+		preferredAssignmentFaultyIDsWhenCalled.push_back(faultyFunctionObjectID);
+		if (!preferredAssignmentIsChecked)
+		{
+			return VirtualTerminalServer::check_preferred_assignment(workingSet, data, faultyFunctionObjectID);
+		}
+		faultyFunctionObjectID = preferredAssignmentFaultyFunctionObjectID;
+		return preferredAssignmentErrorBitfield;
+	}
+
 	void run_update()
 	{
 		update();
@@ -292,6 +307,7 @@ public:
 	using VirtualTerminalServer::busyCodesBitfield;
 	using VirtualTerminalServer::DEFAULT_MAX_RX_QUEUE_SIZE_BYTES;
 	using VirtualTerminalServer::managedWorkingSetList;
+	using VirtualTerminalServer::PreferredAssignmentErrorBit;
 	using VirtualTerminalServer::process_rx_messages;
 	using VirtualTerminalServer::send_capture_screen_response;
 	using VirtualTerminalServer::send_status_message;
@@ -334,6 +350,12 @@ public:
 	std::vector<std::uint8_t> audioVolumes;
 	std::vector<std::shared_ptr<ControlFunction>> audioVolumeSources;
 	std::atomic<std::uint32_t> updateNeededCalls = { 0 };
+	bool preferredAssignmentIsChecked = false; ///< False to leave check_preferred_assignment() to the base class
+	std::uint8_t preferredAssignmentErrorBitfield = 0;
+	std::uint16_t preferredAssignmentFaultyFunctionObjectID = NULL_OBJECT_ID;
+	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> preferredAssignmentWorkingSets;
+	std::vector<std::vector<std::uint8_t>> preferredAssignmentCommands;
+	std::vector<std::uint16_t> preferredAssignmentFaultyIDsWhenCalled;
 };
 
 class VirtualTerminalServerMessagingTest : public AgIsoStackTestFixture
@@ -2964,6 +2986,62 @@ TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)
 	CANMessageFrame response = {};
 
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	const bool answered = send_and_poll({ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(1U, server->preferredAssignmentCommands.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentIsAnsweredOnceWithTheApplicationsResult)
+{
+	// One input unit with two assignments: function 0x0010 to input 0x0020 and function 0x0011 to input 0x0021
+	const std::vector<std::uint8_t> command = { 0x22, 0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x17, 0x00, 0x02, 0x10, 0x00, 0x20, 0x00, 0x11, 0x00, 0x21, 0x00, 0xFF, 0xFF, 0xFF };
+	std::vector<std::vector<std::uint8_t>> responses;
+	std::uint32_t otherFramesToClient = 0;
+	CANMessageFrame frame = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentErrorBitfield = static_cast<std::uint8_t>((1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::InputObjectIDNotValid)) |
+	                                                                     (1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::AnyOtherError)));
+	server->preferredAssignmentFaultyFunctionObjectID = 0x0011;
+	testPlugin.clear_queue();
+	receive_tp_from_client(internalECU, client, command);
+	for (std::uint_fast8_t attempt = 0; attempt < 10; attempt++)
+	{
+		server->run_update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0x22 == frame.data[0]))
+			{
+				responses.push_back(payload_of(frame));
+			}
+			else if (((0xE6 == get_pdu_format(frame)) || (0xE8 == get_pdu_format(frame))) && (0x81 == static_cast<std::uint8_t>(frame.identifier >> 8)))
+			{
+				otherFramesToClient++;
+			}
+		}
+	}
+
+	ASSERT_EQ(1U, server->preferredAssignmentCommands.size());
+	EXPECT_EQ(command, server->preferredAssignmentCommands.front());
+	EXPECT_EQ(server->managedWorkingSetList.front(), server->preferredAssignmentWorkingSets.front());
+	EXPECT_EQ(NULL_OBJECT_ID, server->preferredAssignmentFaultyIDsWhenCalled.front());
+	ASSERT_EQ(1U, responses.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x14, 0x11, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), responses.front());
+	EXPECT_EQ(0U, otherFramesToClient);
+}
+
+TEST_F(VirtualTerminalServerBusTest, AcceptedPreferredAssignmentReportsTheNullObjectID)
+{
+	CANMessageFrame response = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentFaultyFunctionObjectID = 0x0010;
 	testPlugin.clear_queue();
 	const bool answered = send_and_poll({ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
 

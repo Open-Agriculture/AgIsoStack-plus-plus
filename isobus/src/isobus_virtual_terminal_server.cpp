@@ -469,6 +469,11 @@ namespace isobus
 	{
 	}
 
+	std::uint8_t VirtualTerminalServer::check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, const std::vector<std::uint8_t> &, std::uint16_t &)
+	{
+		return 0;
+	}
+
 	void VirtualTerminalServer::on_update_needed()
 	{
 	}
@@ -2571,22 +2576,15 @@ namespace isobus
 
 			case Function::PreferredAssignmentCommand:
 			{
-				const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
-					static_cast<std::uint8_t>(Function::PreferredAssignmentCommand),
-					0x00,
-					get_low_byte(NULL_OBJECT_ID),
-					get_high_byte(NULL_OBJECT_ID),
-					0xFF,
-					0xFF,
-					0xFF,
-					0xFF
-				};
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-				                                               buffer.data(),
-				                                               CAN_DATA_LENGTH,
-				                                               serverInternalControlFunction,
-				                                               message.get_source_control_function(),
-				                                               get_priority());
+				// The application validates the command, the server sends the only response (ISO 11783-6 J.5, J.7.8)
+				std::uint16_t faultyFunctionObjectID = NULL_OBJECT_ID;
+				const std::uint8_t errorBitfield = check_preferred_assignment(managedWorkingSet, data, faultyFunctionObjectID);
+
+				if (0 == errorBitfield)
+				{
+					faultyFunctionObjectID = NULL_OBJECT_ID;
+				}
+				send_preferred_assignment_response(errorBitfield, faultyFunctionObjectID, message.get_source_control_function());
 			}
 			break;
 
@@ -4067,6 +4065,27 @@ namespace isobus
 		                                                 serverInternalControlFunction,
 		                                                 destination,
 		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_preferred_assignment_response(std::uint8_t errorBitfield, std::uint16_t faultyFunctionObjectID, std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::PreferredAssignmentCommand),
+			errorBitfield,
+			get_low_byte(faultyFunctionObjectID),
+			get_high_byte(faultyFunctionObjectID),
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF
+		};
+
+		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                      buffer.data(),
+		                                                      CAN_DATA_LENGTH,
+		                                                      serverInternalControlFunction,
+		                                                      destination,
+		                                                      get_priority());
 	}
 
 	bool VirtualTerminalServer::send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
