@@ -2847,30 +2847,52 @@ TEST_F(VirtualTerminalServerBusTest, ESCCommandIsAnsweredWithTheObjectWhoseInput
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(inputAbortedResponse));
 }
 
-TEST_F(VirtualTerminalServerBusTest, EnableDisableObjectRunsOnEnableAndOnDisableWhenTheStateChanges)
+TEST_F(VirtualTerminalServerBusTest, EnableDisableObjectRunsOnEnableAndOnDisableEveryTime)
 {
 	CANMessageFrame response = {};
 
 	const bool connected = upload_pool(MACRO_EVENT_OBJECT_POOL);
 	auto polygon = server->managedWorkingSetList.front()->get_object_by_id(2);
 
-	// Input Boolean 4 is already enabled, so enabling it is no change and runs no macro
+	// Input Boolean 4 is already enabled; enabling it again still runs its On Enable macro (ISO 11783-6:2018 F.4)
 	const bool enableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
-	const std::uint16_t widthAfterNoChange = polygon->get_width();
+	const std::uint8_t enableError = response.data[4];
+	const std::uint16_t widthAfterRepeatedEnable = polygon->get_width();
 	const bool disableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, response);
 	const std::uint16_t widthAfterDisable = polygon->get_width();
 	const std::uint16_t heightAfterDisable = polygon->get_height();
+	polygon->set_width(100);
+	polygon->set_height(50);
+	// Disabling the disabled object again answers without error and runs On Disable again
+	const bool redisableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint8_t redisableError = response.data[4];
+	const std::uint16_t widthAfterRepeatedDisable = polygon->get_width();
+	const bool stillDisabled = !std::static_pointer_cast<InputBoolean>(server->managedWorkingSetList.front()->get_object_by_id(4))->get_enabled();
 	const bool reenableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint16_t widthAfterReenable = polygon->get_width();
+	const std::uint16_t heightAfterReenable = polygon->get_height();
+	polygon->set_width(100);
+	// An invalid command value is rejected and runs no macro
+	const bool invalidAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint8_t invalidError = response.data[4];
 
 	ASSERT_TRUE(connected);
 	ASSERT_TRUE(enableAnswered);
-	EXPECT_EQ(100, widthAfterNoChange);
+	EXPECT_EQ(0, enableError);
+	EXPECT_EQ(7, widthAfterRepeatedEnable);
 	ASSERT_TRUE(disableAnswered);
 	EXPECT_EQ(9, widthAfterDisable);
 	EXPECT_EQ(10, heightAfterDisable);
+	ASSERT_TRUE(redisableAnswered);
+	EXPECT_EQ(0, redisableError);
+	EXPECT_EQ(9, widthAfterRepeatedDisable);
+	EXPECT_TRUE(stillDisabled);
 	ASSERT_TRUE(reenableAnswered);
-	EXPECT_EQ(7, polygon->get_width());
-	EXPECT_EQ(8, polygon->get_height());
+	EXPECT_EQ(7, widthAfterReenable);
+	EXPECT_EQ(8, heightAfterReenable);
+	ASSERT_TRUE(invalidAnswered);
+	EXPECT_NE(0, invalidError);
+	EXPECT_EQ(100, polygon->get_width());
 }
 
 TEST_F(VirtualTerminalServerBusTest, ChangeFontLineAndFillAttributesRunTheirMacros)

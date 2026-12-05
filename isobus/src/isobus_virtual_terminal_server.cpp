@@ -1506,7 +1506,7 @@ namespace isobus
 				// Cleared on the failure paths below, as only a disable that succeeded takes the focus away
 				bool disabled = (0 == data[3]);
 				const bool enable = (0 != data[3]);
-				bool stateChanged = false;
+				bool accepted = true;
 
 				if ((nullptr != lTargetObject) && disabled && (objectId == managedWorkingSet->get_object_open_for_input()))
 				{
@@ -1521,7 +1521,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputBoolean:
 							{
 								auto inputBoolean = std::static_pointer_cast<InputBoolean>(lTargetObject);
-								stateChanged = (enable != inputBoolean->get_enabled());
 								inputBoolean->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1531,7 +1530,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputList:
 							{
 								auto inputList = std::static_pointer_cast<InputList>(lTargetObject);
-								stateChanged = (enable != inputList->get_option(InputList::Options::Enabled));
 								inputList->set_option(InputList::Options::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1541,7 +1539,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputString:
 							{
 								auto inputString = std::static_pointer_cast<InputString>(lTargetObject);
-								stateChanged = (enable != inputString->get_enabled());
 								inputString->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1551,7 +1548,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputNumber:
 							{
 								auto inputNumber = std::static_pointer_cast<InputNumber>(lTargetObject);
-								stateChanged = (enable != inputNumber->get_option2(InputNumber::Options2::Enabled));
 								inputNumber->set_option2(InputNumber::Options2::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1564,7 +1560,6 @@ namespace isobus
 								if (get_vt_version_byte(get_version()) > 3)
 								{
 									auto button = std::static_pointer_cast<Button>(lTargetObject);
-									stateChanged = (enable == button->get_option(Button::Options::Disabled));
 									button->set_option(Button::Options::Disabled, !enable);
 									send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 									onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1572,6 +1567,7 @@ namespace isobus
 								else
 								{
 									disabled = false;
+									accepted = false;
 									send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
 								}
 							}
@@ -1580,6 +1576,7 @@ namespace isobus
 							default:
 							{
 								disabled = false;
+								accepted = false;
 								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
 							}
 							break;
@@ -1590,8 +1587,8 @@ namespace isobus
 							notify_focus_lost(managedWorkingSet);
 						}
 
-						// The events are for a change of state, so enabling an enabled object runs no macro
-						if (stateChanged)
+						// Also enabling an enabled or disabling a disabled object runs the macros (ISO 11783-6:2018 F.4, 4.6.22.1)
+						if (accepted)
 						{
 							process_macro(lTargetObject, enable ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 						}
