@@ -3012,6 +3012,77 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ExtendedInputAttributesTests)
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::ExtendedInputAttributes));
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputAttributesValidateCharacters)
+{
+	InputAttributes inputAttributes;
+	inputAttributes.set_validation_string("0123456789");
+
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::ValidCharactersAreListed);
+	EXPECT_TRUE(inputAttributes.is_character_valid('5'));
+	EXPECT_FALSE(inputAttributes.is_character_valid('a'));
+	EXPECT_FALSE(inputAttributes.is_character_valid(0xE4));
+
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::InvalidCharactersAreListed);
+	EXPECT_FALSE(inputAttributes.is_character_valid('5'));
+	EXPECT_TRUE(inputAttributes.is_character_valid('a'));
+	EXPECT_TRUE(inputAttributes.is_character_valid(0xE4));
+
+	// Characters above 0x7F are compared as 8-bit codes, not as UTF-8
+	inputAttributes.set_validation_string(std::string(1, static_cast<char>(0xE4)));
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::ValidCharactersAreListed);
+	EXPECT_TRUE(inputAttributes.is_character_valid(0xE4));
+	EXPECT_FALSE(inputAttributes.is_character_valid(0xC3));
+
+	// An empty list of valid characters allows nothing, an empty list of invalid characters allows everything
+	inputAttributes.set_validation_string("");
+	EXPECT_FALSE(inputAttributes.is_character_valid('a'));
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::InvalidCharactersAreListed);
+	EXPECT_TRUE(inputAttributes.is_character_valid('a'));
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ExtendedInputAttributesValidateCharacters)
+{
+	ExtendedInputAttributes extendedInputAttributes;
+	extendedInputAttributes.add_character_range(0, 0x0041, 0x004F);
+	extendedInputAttributes.add_character_range(0, 0x006F, 0x0061);
+	extendedInputAttributes.add_character_range(1, 0xAB12, 0xAB1F);
+
+	EXPECT_EQ(2, extendedInputAttributes.get_number_of_code_planes());
+	EXPECT_EQ(0, extendedInputAttributes.get_code_plane_number(0));
+	EXPECT_EQ(1, extendedInputAttributes.get_code_plane_number(1));
+	EXPECT_EQ(0, extendedInputAttributes.get_code_plane_number(2));
+
+	const auto planeZero = extendedInputAttributes.get_character_ranges(0);
+	ASSERT_EQ(2U, planeZero.size());
+	EXPECT_EQ(0x0041, planeZero[0].firstCharacter);
+	EXPECT_EQ(0x004F, planeZero[0].lastCharacter);
+	// A range given backwards is stored with the first character not greater than the last
+	EXPECT_EQ(0x0061, planeZero[1].firstCharacter);
+	EXPECT_EQ(0x006F, planeZero[1].lastCharacter);
+	EXPECT_EQ(1U, extendedInputAttributes.get_character_ranges(1).size());
+	EXPECT_TRUE(extendedInputAttributes.get_character_ranges(2).empty());
+
+	extendedInputAttributes.set_validation_type(ExtendedInputAttributes::ValidationType::ValidCharactersAreListed);
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x0041));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x004F));
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0x0050));
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0x0040));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x0068));
+	// The same 16-bit value in another code plane is a different character
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(1, 0x0041));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(1, 0xAB15));
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0xAB15));
+	EXPECT_TRUE(extendedInputAttributes.is_code_point_valid(0x1AB15));
+	EXPECT_TRUE(extendedInputAttributes.is_code_point_valid(0x0042));
+	EXPECT_FALSE(extendedInputAttributes.is_code_point_valid(0x2AB15));
+
+	extendedInputAttributes.set_validation_type(ExtendedInputAttributes::ValidationType::InvalidCharactersAreListed);
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0x0041));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x0050));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(2, 0x0041));
+	EXPECT_FALSE(extendedInputAttributes.is_code_point_valid(0x1AB12));
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, MacroTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
