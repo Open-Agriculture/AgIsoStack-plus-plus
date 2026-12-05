@@ -511,6 +511,181 @@ namespace isobus
 		return onFocusObjectEventDispatcher;
 	}
 
+	EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &VirtualTerminalServer::get_on_mask_lock_event_dispatcher()
+	{
+		return onMaskLockEventDispatcher;
+	}
+
+	bool VirtualTerminalServer::get_is_mask_locked(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t maskObjectID) const
+	{
+		return std::any_of(maskLocks.begin(), maskLocks.end(), [&workingSet, maskObjectID](const MaskLock &lock) {
+			return (lock.workingSet == workingSet) && (lock.maskObjectID == maskObjectID);
+		});
+	}
+
+	bool VirtualTerminalServer::release_mask_lock(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		bool retVal = false;
+
+		for (std::size_t i = 0; i < maskLocks.size(); i++)
+		{
+			if (maskLocks[i].workingSet == workingSet)
+			{
+				end_mask_lock(i, LockUnlockMaskErrorBit::UnsolicitedUnlockOperatorInduced);
+				retVal = true;
+				break;
+			}
+		}
+		return retVal;
+	}
+
+	std::uint16_t VirtualTerminalServer::get_visible_data_mask(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) const
+	{
+		std::uint16_t retVal = NULL_OBJECT_ID;
+
+		if ((nullptr != workingSet) && (workingSet == activeWorkingSet))
+		{
+			const auto workingSetObject = workingSet->get_working_set_object();
+
+			if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+			{
+				const auto activeMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+				const auto activeMask = workingSet->get_object_by_id(activeMaskObjectID);
+
+				if ((nullptr != activeMask) && (VirtualTerminalObjectType::DataMask == activeMask->get_object_type()))
+				{
+					retVal = activeMaskObjectID;
+				}
+			}
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::get_is_alarm_mask_shown() const
+	{
+		bool retVal = false;
+
+		if (nullptr != activeWorkingSet)
+		{
+			const auto workingSetObject = activeWorkingSet->get_working_set_object();
+
+			if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+			{
+				const auto activeMask = activeWorkingSet->get_object_by_id(std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask());
+				retVal = (nullptr != activeMask) && (VirtualTerminalObjectType::AlarmMask == activeMask->get_object_type());
+			}
+		}
+		return retVal;
+	}
+
+	void VirtualTerminalServer::process_lock_unlock_mask_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const auto &data = message.get_data();
+		const std::uint8_t command = data.at(1);
+		const std::uint16_t maskObjectID = get_little_endian_uint16(data, 2);
+		const std::uint16_t timeout_ms = get_little_endian_uint16(data, 4);
+		const bool isTheVisibleMask = (NULL_OBJECT_ID != maskObjectID) && (get_visible_data_mask(workingSet) == maskObjectID);
+		const auto lock = std::find_if(maskLocks.begin(), maskLocks.end(), [&workingSet](const MaskLock &existingLock) {
+			return existingLock.workingSet == workingSet;
+		});
+		std::uint8_t errorBitfield = 0;
+
+		if (static_cast<std::uint8_t>(LockUnlockMaskCommand::Lock) == command)
+		{
+			// An Alarm Mask is shown in the same area as the Data Masks
+			if (get_is_alarm_mask_shown())
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::LockIgnoredAlarmMaskActive));
+			}
+			else if (!isTheVisibleMask)
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::NoMaskVisibleOrNotTheVisibleMask));
+			}
+			else if (maskLocks.end() != lock)
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::LockIgnoredAlreadyLocked));
+			}
+			else
+			{
+				maskLocks.push_back({ workingSet, maskObjectID, timeout_ms, SystemTiming::get_timestamp_ms() });
+				LOG_DEBUG("[VT Server]: Client %u locked mask %u, timeout %u ms", workingSet->get_control_function()->get_address(), maskObjectID, timeout_ms);
+				onMaskLockEventDispatcher.call(workingSet, maskObjectID, true);
+			}
+		}
+		else if (static_cast<std::uint8_t>(LockUnlockMaskCommand::Unlock) == command)
+		{
+			if (!isTheVisibleMask)
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::NoMaskVisibleOrNotTheVisibleMask));
+			}
+			else if ((maskLocks.end() == lock) || (lock->maskObjectID != maskObjectID))
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::UnlockIgnoredNotLocked));
+			}
+			else
+			{
+				maskLocks.erase(lock);
+				LOG_DEBUG("[VT Server]: Client %u unlocked mask %u", workingSet->get_control_function()->get_address(), maskObjectID);
+				// The response tells the working set that its changes are shown, so the mask is refreshed first
+				onMaskLockEventDispatcher.call(workingSet, maskObjectID, false);
+				onRepaintEventDispatcher.call(workingSet);
+			}
+		}
+		else
+		{
+			errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::AnyOtherError));
+		}
+
+		if (0 != errorBitfield)
+		{
+			LOG_WARNING("[VT Server]: Client %u lock/unlock mask command %u for mask %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), command, maskObjectID, errorBitfield);
+		}
+		send_lock_unlock_mask_response(command, errorBitfield, message.get_source_control_function());
+	}
+
+	void VirtualTerminalServer::end_mask_lock(std::size_t lockIndex, LockUnlockMaskErrorBit errorBit)
+	{
+		const MaskLock lock = maskLocks.at(lockIndex);
+
+		maskLocks.erase(maskLocks.begin() + static_cast<std::ptrdiff_t>(lockIndex));
+		LOG_DEBUG("[VT Server]: Mask %u of client %u is unlocked, error bit %u", lock.maskObjectID, lock.workingSet->get_control_function()->get_address(), static_cast<std::uint8_t>(errorBit));
+		onMaskLockEventDispatcher.call(lock.workingSet, lock.maskObjectID, false);
+		if (LockUnlockMaskErrorBit::UnsolicitedUnlockMaskHidden != errorBit)
+		{
+			onRepaintEventDispatcher.call(lock.workingSet);
+		}
+		send_lock_unlock_mask_response(static_cast<std::uint8_t>(LockUnlockMaskCommand::Unlock), get_bit(static_cast<std::uint8_t>(errorBit)), lock.workingSet->get_control_function(), true);
+	}
+
+	void VirtualTerminalServer::end_expired_or_hidden_mask_locks()
+	{
+		std::size_t i = 0;
+
+		while (i < maskLocks.size())
+		{
+			const MaskLock &lock = maskLocks[i];
+
+			if (managedWorkingSetList.end() == std::find(managedWorkingSetList.begin(), managedWorkingSetList.end(), lock.workingSet))
+			{
+				const MaskLock endedLock = lock;
+				maskLocks.erase(maskLocks.begin() + static_cast<std::ptrdiff_t>(i));
+				onMaskLockEventDispatcher.call(endedLock.workingSet, endedLock.maskObjectID, false);
+			}
+			else if (get_visible_data_mask(lock.workingSet) != lock.maskObjectID)
+			{
+				end_mask_lock(i, LockUnlockMaskErrorBit::UnsolicitedUnlockMaskHidden);
+			}
+			else if ((0 != lock.timeout_ms) && (SystemTiming::time_expired_ms(lock.lockTimestamp_ms, lock.timeout_ms)))
+			{
+				end_mask_lock(i, LockUnlockMaskErrorBit::UnsolicitedUnlockTimeout);
+			}
+			else
+			{
+				i++;
+			}
+		}
+	}
+
 	LanguageCommandInterface &VirtualTerminalServer::get_language_command_interface()
 	{
 		return languageCommandInterface;
@@ -1720,6 +1895,16 @@ namespace isobus
 			}
 			break;
 
+			case Function::LockUnlockMaskCommand:
+			{
+				// VT version 4 and later, an older VT does not answer it (ISO 11783-6:2018 F.46)
+				if (4 <= get_vt_version_byte(get_version()))
+				{
+					process_lock_unlock_mask_command(message, managedWorkingSet);
+				}
+			}
+			break;
+
 			case Function::GetSupportedObjectsMessage:
 			{
 				send_supported_objects(message.get_source_control_function());
@@ -2542,6 +2727,8 @@ namespace isobus
 					else
 					{
 						send_select_input_object_response(objectID, 0, openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
+						// Navigating to or activating an input object ends a mask lock like operator input does (ISO 11783-6:2018 F.46, F.47 byte 3 bit 6)
+						release_mask_lock(managedWorkingSet);
 						process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
 					}
 				}
@@ -2889,7 +3076,6 @@ namespace isobus
 				break;
 
 			// TODO: implement these, until then they are answered as unsupported
-			case Function::LockUnlockMaskCommand:
 			case Function::ChangeObjectLabelCommand:
 			case Function::GetAttributeValueMessage:
 			case Function::SelectColourMapCommand:
@@ -2997,6 +3183,8 @@ namespace isobus
 		{
 			rxMessageArrivalTimestamp_ms = entry.arrivalTimestamp_ms;
 			process_rx_message(entry.message, this);
+			// A command can hide a locked mask, and the working set is told before its next command is answered
+			end_expired_or_hidden_mask_locks();
 		}
 
 		// After the batch, as nothing from these clients was queued after their dropped transfer
@@ -4025,6 +4213,33 @@ namespace isobus
 		                                                 get_priority());
 	}
 
+	bool VirtualTerminalServer::send_lock_unlock_mask_response(std::uint8_t command, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination, bool unsolicited) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (unsolicited || (0 == number_of_running_macros())))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::LockUnlockMaskCommand),
+				command,
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
+			};
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalServer::send_change_priority_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t priority, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
@@ -4241,6 +4456,7 @@ namespace isobus
 			shut_down_working_set(ws, UnexpectedShutdownReason::MaintenanceTimeout);
 		}
 		report_shut_down_working_sets();
+		end_expired_or_hidden_mask_locks();
 
 		// The working set master can change its address, for example after a Commanded Address,
 		// and the VT Status message has to report the address it has now (ISO 11783-6:2018 G.2)
@@ -4363,6 +4579,7 @@ namespace isobus
 			object_pool_parse_finished(parsed.workingSet, parsed.success);
 			report_suspension(parsed.workingSet, parsed.failure);
 		}
+		end_expired_or_hidden_mask_locks();
 	}
 }
 #endif // !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
