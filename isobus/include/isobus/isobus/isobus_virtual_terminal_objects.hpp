@@ -1746,8 +1746,9 @@ namespace isobus
 			NumberOfDecimals = 9,
 			Format = 10,
 			Justification = 11,
+			Value = 12, ///< Read-only, only accessible with the Get Attribute Value message
 
-			NumberOfAttributes = 12
+			NumberOfAttributes = 13
 		};
 
 		/// @brief Constructor for an output number object
