@@ -3128,6 +3128,35 @@ TEST_F(VirtualTerminalServerAuxiliaryControlTest, PreferredAssignmentEnablesTheI
 	EXPECT_EQ(VirtualTerminalServer::AuxiliaryAssignmentEvent::Assigned, events.front().second);
 }
 
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, NoAssignmentsAreMadeWhenTheApplicationHandlesThem)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame enableCommand = {};
+	std::vector<std::uint8_t> assignmentCommand;
+	ASSERT_TRUE(start(0x5F, 0xE9, 0xEA));
+	EXPECT_FALSE(server->get_auxiliary_assignments_handled_by_application());
+	server->set_auxiliary_assignments_handled_by_application(true);
+	EXPECT_TRUE(server->get_auxiliary_assignments_handled_by_application());
+	ASSERT_TRUE(send_preferred_assignment(preferred_assignment_of_the_input(), response));
+	const bool isEnableSent = read_command(inputUnit, 0x25, enableCommand);
+	const bool isAssignmentSent = read_assignment_command(assignmentCommand);
+
+	// The Preferred Assignment is still answered and stored for the application
+	EXPECT_EQ(0x00, response.data[1]);
+	const auto implementWorkingSet = get_working_set(implement);
+	ASSERT_NE(nullptr, implementWorkingSet);
+	EXPECT_TRUE(implementWorkingSet->get_was_preferred_assignment_received());
+	EXPECT_EQ(1U, implementWorkingSet->get_preferred_auxiliary_assignments().size());
+	EXPECT_FALSE(isEnableSent);
+	EXPECT_FALSE(isAssignmentSent);
+	EXPECT_TRUE(server->get_auxiliary_assignments().empty());
+	EXPECT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::HandledByApplication, server->check_auxiliary_assignment(implementWorkingSet, FUNCTION_OBJECT_ID, get_working_set(inputUnit), INPUT_OBJECT_ID));
+	EXPECT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::HandledByApplication, server->assign_auxiliary_function(implementWorkingSet, FUNCTION_OBJECT_ID, get_working_set(inputUnit), INPUT_OBJECT_ID));
+	EXPECT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::HandledByApplication, server->unassign_auxiliary_function(implementWorkingSet, FUNCTION_OBJECT_ID));
+	EXPECT_FALSE(read_assignment_command(assignmentCommand));
+	EXPECT_TRUE(events.empty());
+}
+
 TEST_F(VirtualTerminalServerAuxiliaryControlTest, FunctionWithoutAPreferredAssignmentIsUnassignedOnce)
 {
 	std::vector<std::uint8_t> removal;
