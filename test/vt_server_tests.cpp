@@ -4280,6 +4280,68 @@ TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWithTheOpenOptionIsRefus
 	EXPECT_EQ(11, workingSet->get_object_focus());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectIsClosedByTheESCCommand)
+{
+	bool openRequested = false;
+	server->get_on_focus_object_event_dispatcher().add_listener([&openRequested](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool openForInput) {
+		openRequested = openForInput;
+	});
+
+	const auto openFrames = send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+	const std::uint16_t openAfterSelect = workingSet->get_object_open_for_input();
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(openFrames));
+	EXPECT_EQ(0x02, openFrames[0].data[3]); // Opened for edit
+	EXPECT_EQ(0x00, openFrames[0].data[4]);
+	EXPECT_TRUE(openRequested);
+	EXPECT_EQ(20, openAfterSelect);
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x92 }), functions_of(escFrames));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames[1]));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectCannotBeDisabled)
+{
+	send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+
+	const auto frames = send({ 0xA1, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Disable it
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA1 }), functions_of(frames));
+	EXPECT_EQ(0x08, frames[0].data[4]); // Input object is being modified
+	EXPECT_TRUE(std::static_pointer_cast<InputNumber>(workingSet->get_object_by_id(20))->get_option2(InputNumber::Options2::Enabled));
+	EXPECT_EQ(20, workingSet->get_object_focus());
+	EXPECT_EQ(20, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputTheApplicationDoesNotOpenIsReportedSelected)
+{
+	server->get_on_focus_object_event_dispatcher().add_listener([](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t, bool) {
+		ws->set_object_open_for_input(NULL_OBJECT_ID);
+	});
+
+	const auto frames = send({ 0xA2, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Boolean 11 for data input
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x01, frames[0].data[3]); // Selected
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(11, workingSet->get_object_focus());
+	ASSERT_FALSE(escFrames.empty());
+	EXPECT_EQ(0x92, escFrames.back().data[0]);
+	EXPECT_EQ(0x01, escFrames.back().data[3]); // No input field is open
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectInputObjectWithTheFocusOptionOpensNoInput)
+{
+	const auto frames = send({ 0xA2, 0x14, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Select Input Number 20
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x01, frames[0].data[3]); // Selected
+	EXPECT_EQ(20, workingSet->get_object_focus());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueLongerThanTheObjectIsRefused)
 {
 	add_command_check_objects();
