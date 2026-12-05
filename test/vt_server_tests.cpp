@@ -188,6 +188,11 @@ public:
 		shutdownReasons.push_back(reason);
 	}
 
+	bool get_is_user_layout_shown() const override
+	{
+		return userLayoutShown;
+	}
+
 	std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws) override
 	{
 		abortInputCount++;
@@ -313,6 +318,7 @@ public:
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> activeWorkingSetsWhenParsed;
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> workingSetsOfferedForSelection;
 	bool selectOfferedWorkingSets = true;
+	bool userLayoutShown = false;
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> deletedObjectPools;
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> activeWorkingSetsWhenDeleted;
 	std::vector<Suspension> suspensions;
@@ -1225,6 +1231,22 @@ TEST_F(VirtualTerminalServerBusTest, ApplicationCanLeaveAnAcceptedWorkingSetInac
 	EXPECT_EQ(nullptr, server->activeWorkingSetsWhenParsed.front());
 	ASSERT_TRUE(foundStatus);
 	EXPECT_EQ(0xFF, statusFrame.data[1]);
+}
+
+TEST_F(VirtualTerminalServerBusTest, NoWorkingSetIsSelectedWhileAUserLayoutDataMaskIsShown)
+{
+	server->userLayoutShown = true;
+
+	CANMessageFrame statusFrame = {};
+
+	const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL);
+	const bool foundStatus = read_status_message(*server, testPlugin, statusFrame);
+
+	ASSERT_TRUE(poolLoaded);
+	EXPECT_TRUE(server->workingSetsOfferedForSelection.empty());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	ASSERT_TRUE(foundStatus);
+	EXPECT_EQ(0xFF, statusFrame.data[1]); // No active working set (#997)
 }
 
 TEST_F(VirtualTerminalServerBusTest, ExtendingTheActiveObjectPoolDoesNotSelectTheWorkingSetAgain)
@@ -3902,6 +3924,19 @@ TEST_F(VirtualTerminalServerOpenInputTest, SelectingAnotherObjectWhileAnInputIsO
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
 	EXPECT_EQ(0x08, frames[0].data[4]); // Another field is being modified
 	EXPECT_EQ(20, workingSet->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectInputObjectFailsWhileAUserLayoutDataMaskIsShown)
+{
+	server->userLayoutShown = true;
+	const auto focusBefore = workingSet->get_object_focus();
+
+	const auto frames = send({ 0xA2, 0x0B, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Select Input Boolean 11
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[3]); // Not selected
+	EXPECT_EQ(0x10, frames[0].data[4]); // Any other error
+	EXPECT_EQ(focusBefore, workingSet->get_object_focus());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheValueOfTheOpenInputIsRefused)
