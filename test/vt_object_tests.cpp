@@ -1529,6 +1529,37 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputNumberTests)
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::OutputNumber));
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputNumberValueIsReadableWithAttributeID12)
+{
+	// The value of an Output Number is the read-only AID 12 (ISO 11783-6 Table B.23)
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto outputNumber = std::make_shared<OutputNumber>();
+	outputNumber->set_id(0x000C);
+	outputNumber->set_width(24);
+	outputNumber->set_height(8);
+	outputNumber->set_background_color(1);
+	outputNumber->set_options(0x04);
+	outputNumber->set_value(0x18FE);
+	outputNumber->set_scale(1.0f);
+	outputNumber->set_justification_bitfield(0);
+	objects[outputNumber->get_id()] = outputNumber;
+
+	std::uint32_t testValue = 0;
+	EXPECT_TRUE(outputNumber->get_attribute(12, testValue));
+	EXPECT_EQ(testValue, 0x18FEU);
+	EXPECT_EQ(12, static_cast<std::uint8_t>(OutputNumber::AttributeName::Value));
+
+	EXPECT_TRUE(outputNumber->get_attribute(11, testValue));
+	EXPECT_EQ(testValue, 0U);
+	EXPECT_FALSE(outputNumber->get_attribute(13, testValue));
+
+	// Read-only attributes cannot be changed with Change Attribute
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(outputNumber->set_attribute(12, 5, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+	EXPECT_EQ(outputNumber->get_value(), 0x18FEU);
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputListTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
@@ -3550,4 +3581,19 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2Tests)
 
 	auxiliaryControlDesignator->get_attribute(static_cast<std::uint8_t>(AuxiliaryControlDesignatorType2::AttributeName::PointerType), testValue);
 	EXPECT_EQ(3, testValue);
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2WithANullReferenceIsValid)
+{
+	// A NULL auxiliary object reference is valid; checking it must not look up a missing object
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto designator = std::make_shared<AuxiliaryControlDesignatorType2>();
+	designator->set_id(10);
+	designator->set_auxiliary_object_id(NULL_OBJECT_ID);
+	objects[designator->get_id()] = designator;
+
+	EXPECT_TRUE(designator->get_is_valid(objects));
+
+	designator->set_auxiliary_object_id(99); // Missing object
+	EXPECT_FALSE(designator->get_is_valid(objects));
 }
