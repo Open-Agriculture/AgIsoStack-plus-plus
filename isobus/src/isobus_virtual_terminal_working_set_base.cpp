@@ -228,11 +228,11 @@ namespace isobus
 											languageCodes.push_back(std::move(langCode));
 										}
 										tempObject->set_language_codes(std::move(languageCodes));
-										retVal = true;
 									}
 									else
 									{
 										LOG_ERROR("[WS]: Not enough IOP data to parse working set language codes for object " + isobus::to_string(static_cast<int>(decodedID)));
+										retVal = false;
 									}
 								}
 							}
