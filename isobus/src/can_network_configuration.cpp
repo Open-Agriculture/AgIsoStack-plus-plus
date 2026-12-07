@@ -91,4 +91,14 @@ namespace isobus
 	{
 		return numberOfPacketsPerETPCTSMessage;
 	}
+
+	void CANNetworkConfiguration::set_max_number_of_received_messages_per_update(std::uint32_t numberMessages)
+	{
+		maxReceivedMessagesPerUpdate = numberMessages;
+	}
+
+	std::uint32_t CANNetworkConfiguration::get_max_number_of_received_messages_per_update() const
+	{
+		return maxReceivedMessagesPerUpdate;
+	}
 }
