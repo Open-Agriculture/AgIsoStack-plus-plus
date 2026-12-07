@@ -2065,9 +2065,11 @@ namespace isobus
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 				auto newObject = managedWorkingSet->get_object_by_id(newObjectID);
 
-				// A list item is not the value of an Input List, so the change is accepted
-				// while the list is open for input, and the VT updates its editor
-				// (ISO 11783-6:2018 4.6.10.2, F.43).
+				// The change is accepted while the list is open for input, as a version 6 VT
+				// does (ISO 11783-6:2018 4.6.10.2; F.43 bit 3 is reserved from version 6).
+				// Version 4 and 5 may refuse it with "value in use", but need not. The
+				// repaint lets the application show the change at once or when the editing
+				// ends (4.6.10.2 footnote 1).
 				if (nullptr != targetObject)
 				{
 					if ((NULL_OBJECT_ID == newObjectID) || (nullptr != newObject))
