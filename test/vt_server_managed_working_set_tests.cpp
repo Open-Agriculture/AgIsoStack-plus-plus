@@ -469,6 +469,84 @@ TEST(VirtualTerminalServerTest, WorkingSetKeepsItsLanguageCodes)
 	EXPECT_EQ((std::vector<std::string>{ "fr" }), noLanguagesObject->get_language_codes());
 }
 
+TEST(VirtualTerminalServerTest, PoolWithAGraphicsContextIsAccepted)
+{
+	// Graphics Context 0x0024: viewport 50x50 at 5,5, canvas 100x100, zoom 1.0, cursor 0,0,
+	// foreground 0, background 10, no attribute objects, 4 bit colour, opaque, transparency colour 0
+	const std::vector<std::uint8_t> graphicsContext = { 0x24, 0x00, 0x24, 0x32, 0x00, 0x32, 0x00, 0x05, 0x00, 0x05, 0x00, 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00 };
+	ASSERT_EQ(34u, graphicsContext.size());
+
+	// Working Set 1 with active mask 1000, then Data Mask 1000 with the Graphics Context at 10,20
+	std::vector<std::uint8_t> pool = {
+		0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSet), 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00, 0xE8, 0x03, static_cast<std::uint8_t>(VirtualTerminalObjectType::DataMask), 0x01, 0xFF, 0xFF, 0x01, 0x00, 0x24, 0x00, 0x0A, 0x00, 0x14, 0x00
+	};
+	pool.insert(pool.end(), graphicsContext.begin(), graphicsContext.end());
+
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	std::uint32_t objectsLength = 0;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(pool.data(), static_cast<std::uint32_t>(pool.size()), &objectsLength));
+	EXPECT_EQ(pool.size(), objectsLength);
+
+	auto dataMask = workingSet.get_object_by_id(1000);
+	ASSERT_NE(nullptr, dataMask);
+	ASSERT_EQ(1, dataMask->get_number_children());
+	EXPECT_EQ(0x0024, dataMask->get_child_id(0));
+	EXPECT_TRUE(dataMask->get_is_valid(workingSet.get_object_tree()));
+
+	auto object = workingSet.get_object_by_id(0x0024);
+	ASSERT_NE(nullptr, object);
+	ASSERT_EQ(VirtualTerminalObjectType::GraphicsContext, object->get_object_type());
+	auto gc = std::static_pointer_cast<GraphicsContext>(object);
+	EXPECT_TRUE(gc->get_is_valid(workingSet.get_object_tree()));
+	EXPECT_EQ(50, gc->get_width());
+	EXPECT_EQ(50, gc->get_height());
+	EXPECT_EQ(5, gc->get_viewport_x());
+	EXPECT_EQ(5, gc->get_viewport_y());
+	EXPECT_EQ(100, gc->get_canvas_width());
+	EXPECT_EQ(100, gc->get_canvas_height());
+	EXPECT_FLOAT_EQ(1.0f, gc->get_viewport_zoom());
+	EXPECT_EQ(0, gc->get_graphics_cursor_x());
+	EXPECT_EQ(0, gc->get_graphics_cursor_y());
+	EXPECT_EQ(0, gc->get_foreground_colour());
+	EXPECT_EQ(10, gc->get_background_color());
+	EXPECT_EQ(NULL_OBJECT_ID, gc->get_font_attributes());
+	EXPECT_EQ(NULL_OBJECT_ID, gc->get_line_attributes());
+	EXPECT_EQ(NULL_OBJECT_ID, gc->get_fill_attributes());
+	EXPECT_EQ(GraphicsContext::Format::FourBitColour, gc->get_format());
+	EXPECT_EQ(0, gc->get_options());
+	EXPECT_EQ(0, gc->get_transparency_colour());
+
+	std::uint32_t zoomBits = 0;
+	EXPECT_TRUE(gc->get_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportZoom), zoomBits));
+	EXPECT_EQ(0x3F800000u, zoomBits);
+
+	// The viewport can be changed, the canvas size cannot
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_TRUE(gc->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportWidth), 60, workingSet.get_object_tree(), error));
+	EXPECT_EQ(60, gc->get_width());
+	EXPECT_FALSE(gc->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::CanvasWidth), 60, workingSet.get_object_tree(), error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(100, gc->get_canvas_width());
+}
+
+TEST(VirtualTerminalServerTest, MalformedGraphicsContextIsRejected)
+{
+	const std::vector<std::uint8_t> graphicsContext = { 0x24, 0x00, 0x24, 0x32, 0x00, 0x32, 0x00, 0x05, 0x00, 0x05, 0x00, 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00 };
+
+	// One byte short
+	std::vector<std::uint8_t> truncated(graphicsContext.begin(), graphicsContext.end() - 1);
+	VirtualTerminalServerManagedWorkingSet truncatedWorkingSet;
+	EXPECT_FALSE(truncatedWorkingSet.parse_iop_into_objects(truncated.data(), static_cast<std::uint32_t>(truncated.size())));
+	EXPECT_EQ(nullptr, truncatedWorkingSet.get_object_by_id(0x0024));
+
+	// Format 3 is not defined
+	std::vector<std::uint8_t> badFormat = graphicsContext;
+	badFormat[31] = 0x03;
+	VirtualTerminalServerManagedWorkingSet badFormatWorkingSet;
+	EXPECT_FALSE(badFormatWorkingSet.parse_iop_into_objects(badFormat.data(), static_cast<std::uint32_t>(badFormat.size())));
+	EXPECT_EQ(nullptr, badFormatWorkingSet.get_object_by_id(0x0024));
+}
+
 TEST(VirtualTerminalServerTest, ObjectOfAnotherTypeDoesNotReplaceAnObject)
 {
 	// Container 1 (10x10), then a Number Variable with the same ID

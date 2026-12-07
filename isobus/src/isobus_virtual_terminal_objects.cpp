@@ -9,6 +9,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 
+#include <cstring>
 #include <limits>
 
 namespace isobus
@@ -3446,6 +3447,13 @@ namespace isobus
 				case static_cast<std::uint8_t>(AttributeName::Justification):
 				{
 					returnedAttributeData = justificationBitfield;
+					retVal = true;
+				}
+				break;
+
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
 					retVal = true;
 				}
 				break;
@@ -7559,6 +7567,482 @@ namespace isobus
 		return retVal;
 	}
 
+	/// @brief Checks that an attribute object reference is NULL or an object of the expected type
+	/// @param[in] objectID The referenced object ID
+	/// @param[in] expectedType The object type the reference has to point to
+	/// @param[in] objectPool The object pool to look the reference up in
+	/// @returns true if the reference is NULL or points to an object of the expected type
+	static bool is_null_or_object_of_type(std::uint16_t objectID, VirtualTerminalObjectType expectedType, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
+	{
+		bool retVal = (NULL_OBJECT_ID == objectID);
+
+		if (!retVal)
+		{
+			auto object = VTObject::get_object_by_id(objectID, objectPool);
+			retVal = ((nullptr != object) && (expectedType == object->get_object_type()));
+		}
+		return retVal;
+	}
+
+	VirtualTerminalObjectType GraphicsContext::get_object_type() const
+	{
+		return VirtualTerminalObjectType::GraphicsContext;
+	}
+
+	std::uint32_t GraphicsContext::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool GraphicsContext::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
+	{
+		return (is_null_or_object_of_type(fontAttributes, VirtualTerminalObjectType::FontAttributes, objectPool) &&
+		        is_null_or_object_of_type(lineAttributes, VirtualTerminalObjectType::LineAttributes, objectPool) &&
+		        is_null_or_object_of_type(fillAttributes, VirtualTerminalObjectType::FillAttributes, objectPool) &&
+		        (format <= Format::EightBitColour) &&
+		        (0 == get_number_children()));
+	}
+
+	bool GraphicsContext::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
+	{
+		constexpr std::uint32_t MAX_VIEWPORT_SIZE = 32767; // ISO 11783-6 Table B.59
+		constexpr float MAX_ZOOM = 32.0f; // ISO 11783-6 Table B.59
+		constexpr std::uint8_t VALID_OPTIONS_MASK = 0x03; // Bits 2-7 are reserved
+		bool retVal = false;
+		returnedError = AttributeError::InvalidValue;
+
+		if (attributeID < static_cast<std::uint8_t>(AttributeName::NumberOfAttributes))
+		{
+			switch (static_cast<AttributeName>(attributeID))
+			{
+				case AttributeName::ViewportWidth:
+				{
+					if (rawAttributeData <= MAX_VIEWPORT_SIZE)
+					{
+						set_width(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::ViewportHeight:
+				{
+					if (rawAttributeData <= MAX_VIEWPORT_SIZE)
+					{
+						set_height(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::ViewportX:
+				{
+					set_viewport_x(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ViewportY:
+				{
+					set_viewport_y(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ViewportZoom:
+				{
+					float zoom = 0.0f;
+					std::memcpy(&zoom, &rawAttributeData, sizeof(zoom));
+
+					// The comparison is false for NaN, so NaN is rejected too
+					if ((zoom >= -MAX_ZOOM) && (zoom <= MAX_ZOOM))
+					{
+						set_viewport_zoom(zoom);
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::GraphicsCursorX:
+				{
+					set_graphics_cursor_x(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::GraphicsCursorY:
+				{
+					set_graphics_cursor_y(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ForegroundColour:
+				{
+					set_foreground_colour(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::BackgroundColour:
+				{
+					set_background_color(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::FontAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::FontAttributes, objectPool))
+					{
+						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::LineAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::LineAttributes, objectPool))
+					{
+						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::FillAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::FillAttributes, objectPool))
+					{
+						set_fill_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::Format:
+				{
+					if (rawAttributeData <= static_cast<std::uint8_t>(Format::EightBitColour))
+					{
+						set_format(static_cast<Format>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::Options:
+				{
+					if (rawAttributeData <= VALID_OPTIONS_MASK)
+					{
+						set_options(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::TransparencyColour:
+				{
+					set_transparency_colour(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				default:
+				{
+					// Type, Canvas Width and Canvas Height are read-only
+					returnedError = AttributeError::InvalidAttributeID;
+				}
+				break;
+			}
+		}
+		else
+		{
+			returnedError = AttributeError::InvalidAttributeID;
+		}
+		return retVal;
+	}
+
+	bool GraphicsContext::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (attributeID)
+		{
+			case static_cast<std::uint8_t>(AttributeName::Type):
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_object_type());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportWidth):
+			{
+				returnedAttributeData = get_width();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportHeight):
+			{
+				returnedAttributeData = get_height();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportX):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_viewport_x());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportY):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_viewport_y());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::CanvasWidth):
+			{
+				returnedAttributeData = get_canvas_width();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::CanvasHeight):
+			{
+				returnedAttributeData = get_canvas_height();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportZoom):
+			{
+				std::memcpy(&returnedAttributeData, &viewportZoom, sizeof(returnedAttributeData));
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::GraphicsCursorX):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_graphics_cursor_x());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::GraphicsCursorY):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_graphics_cursor_y());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ForegroundColour):
+			{
+				returnedAttributeData = get_foreground_colour();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::BackgroundColour):
+			{
+				returnedAttributeData = get_background_color();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::FontAttributesObject):
+			{
+				returnedAttributeData = get_font_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::LineAttributesObject):
+			{
+				returnedAttributeData = get_line_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::FillAttributesObject):
+			{
+				returnedAttributeData = get_fill_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::Format):
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_format());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::Options):
+			{
+				returnedAttributeData = get_options();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::TransparencyColour):
+			{
+				returnedAttributeData = get_transparency_colour();
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	std::int16_t GraphicsContext::get_viewport_x() const
+	{
+		return viewportX;
+	}
+
+	void GraphicsContext::set_viewport_x(std::int16_t value)
+	{
+		viewportX = value;
+	}
+
+	std::int16_t GraphicsContext::get_viewport_y() const
+	{
+		return viewportY;
+	}
+
+	void GraphicsContext::set_viewport_y(std::int16_t value)
+	{
+		viewportY = value;
+	}
+
+	std::uint16_t GraphicsContext::get_canvas_width() const
+	{
+		return canvasWidth;
+	}
+
+	void GraphicsContext::set_canvas_width(std::uint16_t value)
+	{
+		canvasWidth = value;
+	}
+
+	std::uint16_t GraphicsContext::get_canvas_height() const
+	{
+		return canvasHeight;
+	}
+
+	void GraphicsContext::set_canvas_height(std::uint16_t value)
+	{
+		canvasHeight = value;
+	}
+
+	float GraphicsContext::get_viewport_zoom() const
+	{
+		return viewportZoom;
+	}
+
+	void GraphicsContext::set_viewport_zoom(float value)
+	{
+		viewportZoom = value;
+	}
+
+	std::int16_t GraphicsContext::get_graphics_cursor_x() const
+	{
+		return graphicsCursorX;
+	}
+
+	void GraphicsContext::set_graphics_cursor_x(std::int16_t value)
+	{
+		graphicsCursorX = value;
+	}
+
+	std::int16_t GraphicsContext::get_graphics_cursor_y() const
+	{
+		return graphicsCursorY;
+	}
+
+	void GraphicsContext::set_graphics_cursor_y(std::int16_t value)
+	{
+		graphicsCursorY = value;
+	}
+
+	std::uint8_t GraphicsContext::get_foreground_colour() const
+	{
+		return foregroundColour;
+	}
+
+	void GraphicsContext::set_foreground_colour(std::uint8_t value)
+	{
+		foregroundColour = value;
+	}
+
+	std::uint16_t GraphicsContext::get_font_attributes() const
+	{
+		return fontAttributes;
+	}
+
+	void GraphicsContext::set_font_attributes(std::uint16_t fontAttributesObject)
+	{
+		fontAttributes = fontAttributesObject;
+	}
+
+	std::uint16_t GraphicsContext::get_line_attributes() const
+	{
+		return lineAttributes;
+	}
+
+	void GraphicsContext::set_line_attributes(std::uint16_t lineAttributesObject)
+	{
+		lineAttributes = lineAttributesObject;
+	}
+
+	std::uint16_t GraphicsContext::get_fill_attributes() const
+	{
+		return fillAttributes;
+	}
+
+	void GraphicsContext::set_fill_attributes(std::uint16_t fillAttributesObject)
+	{
+		fillAttributes = fillAttributesObject;
+	}
+
+	GraphicsContext::Format GraphicsContext::get_format() const
+	{
+		return format;
+	}
+
+	void GraphicsContext::set_format(Format value)
+	{
+		format = value;
+	}
+
+	std::uint8_t GraphicsContext::get_options() const
+	{
+		return optionsBitfield;
+	}
+
+	void GraphicsContext::set_options(std::uint8_t value)
+	{
+		optionsBitfield = value;
+	}
+
+	bool GraphicsContext::get_option(Options option) const
+	{
+		return (0 != ((1 << static_cast<std::uint8_t>(option)) & optionsBitfield));
+	}
+
+	void GraphicsContext::set_option(Options option, bool value)
+	{
+		if (value)
+		{
+			optionsBitfield |= (1 << static_cast<std::uint8_t>(option));
+		}
+		else
+		{
+			optionsBitfield &= ~(1 << static_cast<std::uint8_t>(option));
+		}
+	}
+
+	std::uint8_t GraphicsContext::get_transparency_colour() const
+	{
+		return transparencyColour;
+	}
+
+	void GraphicsContext::set_transparency_colour(std::uint8_t value)
+	{
+		transparencyColour = value;
+	}
+
 	ObjectLabelReferenceList::ObjectLabel::ObjectLabel(std::uint16_t labelledObject, std::uint16_t labelString, std::uint8_t labelFontType, std::uint16_t labelGraphic) :
 	  objectID(labelledObject),
 	  stringVariableID(labelString),
@@ -8708,7 +9192,8 @@ namespace isobus
 	{
 		bool retVal = (((NULL_OBJECT_ID == auxiliaryObjectID) || ((nullptr != get_object_by_id(auxiliaryObjectID, objectPool)))) && (pointerType <= 3));
 
-		if (retVal)
+		// A NULL reference is valid and has no object to check
+		if (retVal && (NULL_OBJECT_ID != auxiliaryObjectID))
 		{
 			// Check the referenced object is valid
 			auto object = get_object_by_id(auxiliaryObjectID, objectPool);
