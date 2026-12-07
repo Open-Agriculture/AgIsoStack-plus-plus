@@ -38,7 +38,8 @@ set(HARDWARE_INTEGRATION_INCLUDE
 
 # Add the source/include files based on the CAN driver chosen
 if("SocketCAN" IN_LIST CAN_DRIVER)
-  list(APPEND HARDWARE_INTEGRATION_SRC "socket_can_interface.cpp")
+  list(APPEND HARDWARE_INTEGRATION_SRC "socket_can_interface.cpp"
+       "socket_can_device_list.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "socket_can_interface.hpp")
 endif()
 if("WindowsCandleLight" IN_LIST CAN_DRIVER)

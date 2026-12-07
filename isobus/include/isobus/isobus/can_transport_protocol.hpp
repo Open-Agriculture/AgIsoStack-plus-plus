@@ -160,7 +160,16 @@ namespace isobus
 			/// @return The total number of packets that will be sent or received in this session
 			std::uint8_t get_total_number_of_packets() const;
 
+			/// @brief Sets whether the receiver holds the connection open (CTS with 0 packets)
+			/// @param[in] value true while the connection is on hold
+			void set_connection_on_hold(bool value);
+
+			/// @brief Tells whether the receiver holds the connection open (CTS with 0 packets)
+			/// @return true while the connection is on hold
+			bool get_connection_on_hold() const;
+
 		private:
+			bool connectionOnHold = false; ///< The receiver sent a CTS with 0 packets and keeps the connection open
 			std::atomic<StateMachineState> state{ StateMachineState::None }; ///< The state machine state for this session, read by update() while the thread that started a transmit sets it
 
 			std::atomic<std::uint8_t> lastSequenceNumber = { 0 }; ///< The last processed sequence number for this set of packets, read by other threads to report progress
