@@ -248,6 +248,11 @@ public:
 		audioSignalSources.push_back(source);
 	}
 
+	bool get_is_audio_device_busy(std::shared_ptr<ControlFunction>) const override
+	{
+		return audioDeviceBusy;
+	}
+
 	void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source) override
 	{
 		audioVolumes.push_back(volumePercent);
@@ -294,6 +299,7 @@ public:
 	using VirtualTerminalServer::managedWorkingSetList;
 	using VirtualTerminalServer::process_rx_messages;
 	using VirtualTerminalServer::send_capture_screen_response;
+	using VirtualTerminalServer::send_control_audio_signal_termination;
 	using VirtualTerminalServer::send_status_message;
 	using VirtualTerminalServer::store_rx_message;
 
@@ -329,6 +335,7 @@ public:
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onSuspendWorkingSet;
 	std::uint_fast8_t objectPoolDeletionRequests = 0;
 	std::vector<std::uint8_t> supportedObjects;
+	bool audioDeviceBusy = false;
 	std::vector<std::array<std::uint16_t, 4>> audioSignals;
 	std::vector<std::shared_ptr<ControlFunction>> audioSignalSources;
 	std::vector<std::uint8_t> audioVolumes;
@@ -3197,6 +3204,45 @@ TEST_F(VirtualTerminalServerBusTest, AudioCommandsAreForwardedToTheApplication)
 	ASSERT_TRUE(audioSignalAnswered);
 	EXPECT_EQ(0x00, audioSignalResponse.data[1]);
 	ASSERT_TRUE(audioVolumeAnswered);
+}
+
+TEST_F(VirtualTerminalServerBusTest, BusyAudioDeviceAnswersControlAudioSignalWithBusy)
+{
+	CANMessageFrame response = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	server->audioDeviceBusy = true;
+	ASSERT_TRUE(send_and_poll({ 0xA3, 0x01, 0x2C, 0x01, 0xE8, 0x03, 0x00, 0x00 }, response));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA3, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_TRUE(server->audioSignals.empty());
+
+	server->audioDeviceBusy = false;
+	ASSERT_TRUE(send_and_poll({ 0xA3, 0x01, 0x2C, 0x01, 0xE8, 0x03, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[1]);
+	EXPECT_EQ(1U, server->audioSignals.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ControlAudioSignalTerminationIsNotSentBeforeVersion4)
+{
+	CANMessageFrame frame = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	testPlugin.clear_queue();
+	EXPECT_FALSE(server->send_control_audio_signal_termination(client));
+	EXPECT_FALSE(poll_for_response(*server, testPlugin, 0x0A, frame));
+}
+
+TEST_F(VirtualTerminalServerBusTest, ControlAudioSignalTerminationIsSentToTheClient)
+{
+	CANMessageFrame frame = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	testPlugin.clear_queue();
+	ASSERT_TRUE(server->send_control_audio_signal_termination(client));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x0A, frame));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(frame));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>((frame.identifier >> 8) & 0xFF)); // Destination specific
 }
 
 TEST_F(VirtualTerminalServerBusTest, ScreenCaptureIsAnsweredNotEnabledByDefault)
