@@ -481,6 +481,11 @@ namespace isobus
 		activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSet->get_working_set_object())->get_active_mask();
 	}
 
+	bool VirtualTerminalServer::get_is_user_layout_shown() const
+	{
+		return false;
+	}
+
 	std::uint8_t VirtualTerminalServer::get_user_layout_datamask_bg_color() const
 	{
 		LOG_ERROR("[VT Server]: The Get User Layout Datamask background color is not implemented, returning with black");
@@ -1872,13 +1877,25 @@ namespace isobus
 
 						case VirtualTerminalObjectType::ObjectPointer:
 						{
-							std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
-							notify_focus_lost_if_removed(managedWorkingSet);
-							if (is_shown_on_active_mask(managedWorkingSet, objectId))
+							const std::uint16_t pointedObjectId = get_low_16_bits(value);
+
+							// The VT may detect an invalid reference right away and then answers "invalid value" (ISO 11783-6 4.6.11.5)
+							if ((NULL_OBJECT_ID == pointedObjectId) || (nullptr != managedWorkingSet->get_object_by_id(pointedObjectId)))
 							{
-								request_shown_mask_validation(managedWorkingSet);
+								std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(pointedObjectId);
+								onRepaintEventDispatcher.call(managedWorkingSet);
+								send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+								notify_focus_lost_if_removed(managedWorkingSet);
+								if (is_shown_on_active_mask(managedWorkingSet, objectId))
+								{
+									request_shown_mask_validation(managedWorkingSet);
+								}
+							}
+							else
+							{
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, managedWorkingSet->get_control_function());
+								LOG_WARNING("[VT Server]: Client %u change numeric value for object pointer %u refused, object %u does not exist", managedWorkingSet->get_control_function()->get_address(), objectId, pointedObjectId);
+								logSuccess = false;
 							}
 						}
 						break;
@@ -2224,6 +2241,12 @@ namespace isobus
 							}
 							break;
 
+							case VirtualTerminalObjectType::InputAttributes:
+							{
+								currentValue = std::static_pointer_cast<InputAttributes>(stringObject)->get_validation_string();
+							}
+							break;
+
 							case VirtualTerminalObjectType::OutputString:
 							{
 								currentValue = std::static_pointer_cast<OutputString>(stringObject)->get_value();
@@ -2276,6 +2299,12 @@ namespace isobus
 								}
 								break;
 
+								case VirtualTerminalObjectType::InputAttributes:
+								{
+									std::static_pointer_cast<InputAttributes>(stringObject)->set_validation_string(newStringValue);
+								}
+								break;
+
 								case VirtualTerminalObjectType::OutputString:
 								{
 									std::static_pointer_cast<OutputString>(stringObject)->set_value(newStringValue);
@@ -2294,6 +2323,7 @@ namespace isobus
 							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
 							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+							process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 						}
 					}
 					else
@@ -2967,7 +2997,12 @@ namespace isobus
 
 				std::uint8_t errorBitfield = 0;
 
-				if (!isInputObject)
+				// The VT owns a shown User-Layout Data Mask, so no working set selects an input object (ISO 11783-6 4.7.13 a)
+				if (get_is_user_layout_shown())
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::AnyOtherError));
+				}
+				else if (!isInputObject)
 				{
 					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::InvalidObjectID));
 				}
@@ -4758,10 +4793,20 @@ namespace isobus
 			activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
 		}
 
-		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, 1000)) &&
+		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
-			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+			// Keep a fixed grid, so the period does not grow by the latency of each update() call.
+			// After a pause of more than one period, the grid starts again from now.
+			const std::uint32_t elapsed_ms = isobus::SystemTiming::get_time_elapsed_ms(statusMessageTimestamp_ms);
+			if (elapsed_ms < (2 * STATUS_MESSAGE_INTERVAL_MS))
+			{
+				statusMessageTimestamp_ms += STATUS_MESSAGE_INTERVAL_MS;
+			}
+			else
+			{
+				statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+			}
 		}
 
 		struct ParsedWorkingSet
@@ -4860,7 +4905,8 @@ namespace isobus
 		// Called after the loop, so the application can change the working set list. Offers first, as a parse callback can delete a pool
 		for (const auto &ws : selectableWorkingSets)
 		{
-			if (NULL_CAN_ADDRESS == activeWorkingSetMasterAddress)
+			// Not while the VT shows its own User-Layout Data Mask (ISO 11783-6 4.7.2)
+			if ((NULL_CAN_ADDRESS == activeWorkingSetMasterAddress) && (!get_is_user_layout_shown()))
 			{
 				select_working_set(ws);
 			}
