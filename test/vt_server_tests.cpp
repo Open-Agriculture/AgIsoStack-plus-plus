@@ -3071,10 +3071,21 @@ TEST_F(VirtualTerminalServerBusTest, BusyAudioDeviceAnswersControlAudioSignalWit
 	EXPECT_EQ(1U, server->audioSignals.size());
 }
 
+TEST_F(VirtualTerminalServerBusTest, ControlAudioSignalTerminationIsNotSentBeforeVersion4)
+{
+	CANMessageFrame frame = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	testPlugin.clear_queue();
+	EXPECT_FALSE(server->send_control_audio_signal_termination(client));
+	EXPECT_FALSE(poll_for_response(*server, testPlugin, 0x0A, frame));
+}
+
 TEST_F(VirtualTerminalServerBusTest, ControlAudioSignalTerminationIsSentToTheClient)
 {
 	CANMessageFrame frame = {};
 
+	server->version = VirtualTerminalBase::VTVersion::Version4;
 	testPlugin.clear_queue();
 	ASSERT_TRUE(server->send_control_audio_signal_termination(client));
 	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x0A, frame));

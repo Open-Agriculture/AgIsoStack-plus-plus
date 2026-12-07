@@ -428,6 +428,7 @@ namespace isobus
 		/// @brief This function is called before a Control Audio Signal command is passed to control_audio_signal()
 		/// @details Override it to report that the audio device is busy, for example while it plays the signal of another
 		/// working set. The command is then answered with the "audio device is busy" error and not passed on (ISO 11783-6 F.11).
+		/// Return false for the working set whose signal is playing, so it can replace or stop its own signal (F.10).
 		/// @param[in] source The control function that sent the command
 		/// @returns true if the audio device cannot take the command now, otherwise false
 		virtual bool get_is_audio_device_busy(std::shared_ptr<ControlFunction> source) const;
@@ -1058,8 +1059,9 @@ namespace isobus
 		/// @details A version 4 and later VT sends it when it ends a Control Audio Signal before completion,
 		/// for example to play the acoustic signal of an Alarm Mask (ISO 11783-6 4.6.14, H.22).
 		/// It is not sent when only the signal of a lower priority Alarm Mask ends.
+		/// The message is defined from VT version 4 on; an older VT doesn't send it.
 		/// @param[in] destination The control function whose audio signal was terminated
-		/// @returns true if the message was sent, otherwise false.
+		/// @returns true if the message was sent, otherwise false (also on a VT older than version 4).
 		bool send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the Set Audio Volume response to the client with "No error" error code

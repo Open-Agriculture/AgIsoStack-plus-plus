@@ -4127,8 +4127,10 @@ namespace isobus
 
 	bool VirtualTerminalServer::send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const
 	{
+		// TODO: TAN, version 6 (H.22 byte 3 bits 7-4)
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(Function::VTControlAudioSignalTerminationMessage), 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 		return (nullptr != destination) &&
+		  (get_vt_version_byte(get_version()) >= 4) &&
 		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                 buffer.data(),
 		                                                 CAN_DATA_LENGTH,
