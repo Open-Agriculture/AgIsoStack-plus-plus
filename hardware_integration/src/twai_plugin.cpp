@@ -128,10 +128,18 @@ namespace isobus
 		if (ESP_OK == error)
 		{
 			retVal = true;
+			failedTransmits = 0;
 		}
 		else
 		{
-			LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)));
+			// Without a partner on the bus nothing is acknowledged, so every retry times out.
+			// Log the first timeout and then every 100th, so the log isn't flooded.
+			if ((ESP_ERR_TIMEOUT != error) || (0 == (failedTransmits % 100)))
+			{
+				LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)) +
+				          " (" + isobus::to_string(failedTransmits + 1) + " failed in a row)");
+			}
+			failedTransmits++;
 		}
 		return retVal;
 	}
