@@ -663,6 +663,29 @@ static const std::vector<std::uint8_t> MACRO_CHAIN_OBJECT_POOL = { 0x11, 0x00, 0
 class VirtualTerminalServerBusTest : public VirtualTerminalServerMessagingTest
 {
 protected:
+	void expect_vt_to_client_frame(const CANMessageFrame &frame) const
+	{
+		const CANIdentifier identifier(frame.identifier);
+		EXPECT_TRUE(frame.isExtendedFrame);
+		EXPECT_EQ(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), identifier.get_parameter_group_number());
+		EXPECT_EQ(internalECU->get_address(), identifier.get_source_address());
+		EXPECT_EQ(client->get_address(), identifier.get_destination_address());
+	}
+
+	void expect_select_input_object_message(bool selected, bool openForInput, const std::vector<std::uint8_t> &expected)
+	{
+		testPlugin.clear_queue();
+		ASSERT_TRUE(server->send_select_input_object_message(0x1234, selected, openForInput, client));
+		time_source.update_for_ms(5);
+
+		CANMessageFrame frame = {};
+		ASSERT_TRUE(testPlugin.read_frame(frame));
+		ASSERT_EQ(CAN_DATA_LENGTH, frame.dataLength);
+		expect_vt_to_client_frame(frame);
+		const std::vector<std::uint8_t> actual(frame.data, frame.data + expected.size());
+		EXPECT_EQ(expected, actual);
+	}
+
 	void SetUp() override
 	{
 		VirtualTerminalServerMessagingTest::SetUp();
@@ -2815,6 +2838,55 @@ TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 	EXPECT_EQ(0xE6, get_pdu_format(frame)); // VT to ECU
 	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(frame.identifier >> 8));
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x04, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(frame));
+}
+
+TEST_F(VirtualTerminalServerBusTest, SelectInputObjectUsesReservedByteThroughVT3)
+{
+	using VTVersion = VirtualTerminalBase::VTVersion;
+	const std::vector<std::uint8_t> expected = { 0x03, 0x34, 0x12, 0x01, 0xFF, 0xFF, 0xFF, 0xFF };
+	// H.8 reserves protocol byte 5 through VT version 3, regardless of editor state.
+	{
+		SCOPED_TRACE("VT2 or earlier, selected and closed");
+		server->version = VTVersion::Version2OrOlder;
+		expect_select_input_object_message(true, false, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, selected and closed");
+		server->version = VTVersion::Version3;
+		expect_select_input_object_message(true, false, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, selected and open");
+		expect_select_input_object_message(true, true, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+}
+
+TEST_F(VirtualTerminalServerBusTest, SelectInputObjectReportsOpenStateFromVT4)
+{
+	using VTVersion = VirtualTerminalBase::VTVersion;
+	server->version = VTVersion::Version4;
+	{
+		SCOPED_TRACE("VT4, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0x00, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT4, selected and closed");
+		expect_select_input_object_message(true, false, { 0x03, 0x34, 0x12, 0x01, 0x00, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT4, selected and open");
+		expect_select_input_object_message(true, true, { 0x03, 0x34, 0x12, 0x01, 0x01, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT6, selected and open");
+		server->version = VTVersion::Version6;
+		// VT6 uses byte 8 for TAN. Only check bytes 1-7 here.
+		expect_select_input_object_message(true, true, { 0x03, 0x34, 0x12, 0x01, 0x01, 0xFF, 0xFF });
+	}
 }
 
 TEST_F(VirtualTerminalServerBusTest, PointingEventMessageMatchesTheVTVersion)
