@@ -2835,26 +2835,32 @@ TEST_F(VirtualTerminalServerBusTest, ESCCommandRunsTheOnESCMacroOfTheAbortedInpu
 	EXPECT_EQ(12, server->managedWorkingSetList.front()->get_object_by_id(2)->get_height());
 }
 
-TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsShownAndAnsweredAlsoWithoutAWorkingSet)
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsShownAndAnsweredToTheRequesterWithoutAWorkingSet)
 {
 	server->version = VirtualTerminalBase::VTVersion::Version4;
 	CANMessageFrame response = {};
-	std::uint32_t responses = 0;
-	std::uint32_t nacks = 0;
 
 	const bool answered = send_and_poll({ 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
-	const std::uint32_t responseIdentifier = response.identifier;
-	const std::uint_fast8_t shown = server->identifyCount;
-	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	count_responses_and_nacks(0xBB, responses, nacks);
 
 	ASSERT_TRUE(answered);
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
-	EXPECT_EQ(client->get_address(), (responseIdentifier >> 8) & 0xFFU); // Destination-specific to the requester
-	EXPECT_EQ(1U, shown);
+	EXPECT_EQ(client->get_address(), (response.identifier >> 8) & 0xFFU); // Destination-specific to the requester
+	EXPECT_EQ(1U, server->identifyCount);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsAnsweredOnceWithoutANack)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
 	EXPECT_EQ(1U, responses);
 	EXPECT_EQ(0U, nacks);
-	EXPECT_EQ(2U, server->identifyCount);
+	EXPECT_EQ(1U, server->identifyCount);
 }
 
 TEST_F(VirtualTerminalServerBusTest, IdentifyVTBroadcastIsShownButNotAnswered)
