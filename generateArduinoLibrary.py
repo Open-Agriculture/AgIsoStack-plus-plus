@@ -92,6 +92,8 @@ filePruneList = [
 "canal_a.h",
 "innomaker_usb2can_windows_plugin.hpp",
 "InnoMakerUsb2CanLib.h",
+"kvaser_canlib_windows_plugin.hpp",
+"kvaser_canlib_windows_plugin.cpp",
 "libusb.h",
 "mac_can_pcan_plugin.hpp",
 "mcp2515_can_interface.hpp",
