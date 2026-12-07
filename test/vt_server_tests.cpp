@@ -2852,6 +2852,10 @@ TEST_F(VirtualTerminalServerBusTest, SelectInputObjectUsesReservedByteThroughVT3
 		SCOPED_TRACE("VT3, selected and open");
 		expect_select_input_object_message(true, true, expected);
 	}
+	{
+		SCOPED_TRACE("VT3, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
 }
 
 TEST_F(VirtualTerminalServerBusTest, SelectInputObjectReportsOpenStateFromVT4)
@@ -4053,35 +4057,6 @@ TEST_F(VirtualTerminalServerOpenInputTest, DisablingTheFocusedObjectDeselectsItA
 	EXPECT_EQ(0x00, frames[1].data[3]); // Not selected
 	EXPECT_EQ(0x00, frames[1].data[4]); // Not open for input
 	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_focus());
-}
-
-TEST_F(VirtualTerminalServerOpenInputTest, DisablingTheFocusedObjectUsesTheVT3ReservedByte)
-{
-	server->version = VirtualTerminalBase::VTVersion::Version3;
-	ASSERT_EQ(workingSet, server->get_active_working_set());
-	ASSERT_EQ(client, workingSet->get_control_function());
-
-	const auto input = std::dynamic_pointer_cast<InputBoolean>(workingSet->get_object_by_id(11));
-	ASSERT_NE(nullptr, input);
-	ASSERT_TRUE(input->get_enabled());
-	ASSERT_TRUE(VirtualTerminalServer::is_shown_on_active_mask(workingSet, 11));
-	ASSERT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
-	workingSet->set_object_focus(11);
-	ASSERT_EQ(11, workingSet->get_object_focus());
-
-	const auto frames = send({ 0xA1, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
-
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA1, 0x03 }), functions_of(frames));
-	for (const auto &frame : frames)
-	{
-		ASSERT_EQ(CAN_DATA_LENGTH, frame.dataLength);
-		expect_vt_to_client_frame(frame);
-	}
-	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA1, 0x0B, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF }), payload_of(frames[0]));
-	EXPECT_EQ((std::vector<std::uint8_t>{ 0x03, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(frames[1]));
-	EXPECT_FALSE(input->get_enabled());
-	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_focus());
-	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheActiveMaskDeselectsTheFocusedObjectBeforeTheResponse)

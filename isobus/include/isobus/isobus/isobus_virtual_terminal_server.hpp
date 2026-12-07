@@ -117,7 +117,8 @@ namespace isobus
 		/// deselected (loses focus), opened for edit or closed after edit by the operator or an ESC command.
 		/// @param[in] objectId The object ID of the affected object
 		/// @param[in] isObjectSelected True of the object has focus, false if the object has been deselected
-		/// @param[in] isObjectOpenForInput True if the object is open for data input (only is object is selected!), otherwise false
+		/// @param[in] isObjectOpenForInput True if the object is open for data input (only if the object is selected!), otherwise false.
+		/// This flag is only sent from VT version 4 onward; the parameter is ignored for earlier VT versions.
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_message(std::uint16_t objectId, bool isObjectSelected, bool isObjectOpenForInput, std::shared_ptr<ControlFunction> destination) const;
