@@ -9,8 +9,13 @@
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 
+#include <cstring>
+
 namespace isobus
 {
+	constexpr std::uint8_t MIN_PROPORTIONAL_FONT_HEIGHT = 8; ///< Smallest proportional font height in pixels
+	constexpr std::uint8_t MAX_ANGLE = 180; ///< Largest start or end angle, in units of 2 degrees
+
 	VTColourTable::VTColourTable()
 	{
 		// The table can be altered at runtime. Init here to VT standard
@@ -179,7 +184,7 @@ namespace isobus
 		}
 	}
 
-	bool VTObject::offset_all_children_with_id(std::uint16_t childObjectID, std::int8_t xOffset, std::int8_t yOffset)
+	bool VTObject::offset_all_children_with_id(std::uint16_t childObjectID, std::int16_t xOffset, std::int16_t yOffset)
 	{
 		bool retVal = false;
 
@@ -383,6 +388,16 @@ namespace isobus
 	void WorkingSet::set_active_mask(std::uint16_t value)
 	{
 		activeMask = value;
+	}
+
+	const std::vector<std::string> &WorkingSet::get_language_codes() const
+	{
+		return languageCodes;
+	}
+
+	void WorkingSet::set_language_codes(std::vector<std::string> codes)
+	{
+		languageCodes = std::move(codes);
 	}
 
 	VirtualTerminalObjectType DataMask::get_object_type() const
@@ -664,7 +679,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -678,7 +693,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -1101,8 +1116,15 @@ namespace isobus
 
 				case AttributeName::KeyCode:
 				{
-					set_key_code(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (0 != static_cast<std::uint8_t>(rawAttributeData))
+					{
+						set_key_code(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -1723,65 +1745,35 @@ namespace isobus
 
 				case AttributeName::ForegroundColour:
 				{
-					returnedError = AttributeError::AnyOtherError;
+					auto fontAttributesObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if (NULL_OBJECT_ID == rawAttributeData)
+					if ((nullptr != fontAttributesObject) && (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type()))
 					{
 						set_foreground_colour_object_id(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
 					}
-					else if (objectPool.find(static_cast<std::uint16_t>(rawAttributeData)) != objectPool.end())
+					else
 					{
-						if (nullptr != objectPool.at(static_cast<std::uint16_t>(rawAttributeData)) &&
-						    (VirtualTerminalObjectType::FontAttributes == objectPool.at(static_cast<std::uint16_t>(rawAttributeData))->get_object_type()))
-						{
-							set_foreground_colour_object_id(static_cast<std::uint16_t>(rawAttributeData));
-							retVal = true;
-						}
-						else
-						{
-							returnedError = AttributeError::InvalidValue;
-						}
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
 
 				case AttributeName::VariableReference:
 				{
-					returnedError = AttributeError::AnyOtherError;
+					auto variableObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if (NULL_OBJECT_ID == rawAttributeData)
+					if ((NULL_OBJECT_ID == rawAttributeData) ||
+					    ((nullptr != variableObject) &&
+					     (VirtualTerminalObjectType::NumberVariable == variableObject->get_object_type())))
 					{
 						set_variable_reference(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
 					}
-					else if (objectPool.find(static_cast<std::uint16_t>(rawAttributeData)) != objectPool.end())
+					else
 					{
-						if (nullptr != objectPool.at(static_cast<std::uint16_t>(rawAttributeData)) &&
-						    (VirtualTerminalObjectType::NumberVariable == objectPool.at(static_cast<std::uint16_t>(rawAttributeData))->get_object_type()))
-						{
-							set_variable_reference(static_cast<std::uint16_t>(rawAttributeData));
-							retVal = true;
-						}
-						else
-						{
-							returnedError = AttributeError::InvalidValue;
-						}
+						returnedError = AttributeError::InvalidValue;
 					}
-				}
-				break;
-
-				case AttributeName::Value:
-				{
-					set_value(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
-				}
-				break;
-
-				case AttributeName::Enabled:
-				{
-					set_enabled(0 != rawAttributeData);
-					retVal = true;
 				}
 				break;
 
@@ -2036,9 +2028,8 @@ namespace isobus
 				{
 					auto fontAttributesObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != fontAttributesObject) &&
-					     (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type())))
+					if ((nullptr != fontAttributesObject) &&
+					    (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type()))
 					{
 						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -2097,13 +2088,6 @@ namespace isobus
 				case AttributeName::Justification:
 				{
 					set_justification_bitfield(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
-				}
-				break;
-
-				case AttributeName::Enabled:
-				{
-					set_enabled(0 != rawAttributeData);
 					retVal = true;
 				}
 				break;
@@ -2354,9 +2338,8 @@ namespace isobus
 				{
 					auto fontAttributesObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != fontAttributesObject) &&
-					     (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type())))
+					if ((nullptr != fontAttributesObject) &&
+					    (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type()))
 					{
 						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -2779,20 +2762,6 @@ namespace isobus
 				}
 				break;
 
-				case AttributeName::Value:
-				{
-					set_value(rawAttributeData);
-					retVal = true;
-				}
-				break;
-
-				case AttributeName::Options:
-				{
-					set_options(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
-				}
-				break;
-
 				default:
 				{
 					returnedError = AttributeError::InvalidAttributeID;
@@ -3037,9 +3006,8 @@ namespace isobus
 				{
 					auto fontAttributesObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != fontAttributesObject) &&
-					     (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type())))
+					if ((nullptr != fontAttributesObject) &&
+					    (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type()))
 					{
 						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -3299,9 +3267,8 @@ namespace isobus
 				{
 					auto fontAttributesObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != fontAttributesObject) &&
-					     (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type())))
+					if ((nullptr != fontAttributesObject) &&
+					    (VirtualTerminalObjectType::FontAttributes == fontAttributesObject->get_object_type()))
 					{
 						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -3479,6 +3446,13 @@ namespace isobus
 				case static_cast<std::uint8_t>(AttributeName::Justification):
 				{
 					returnedAttributeData = justificationBitfield;
+					retVal = true;
+				}
+				break;
+
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
 					retVal = true;
 				}
 				break;
@@ -3674,13 +3648,6 @@ namespace isobus
 				}
 				break;
 
-				case AttributeName::Value:
-				{
-					set_value(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
-				}
-				break;
-
 				default:
 				{
 					returnedError = AttributeError::InvalidAttributeID;
@@ -3836,9 +3803,8 @@ namespace isobus
 				{
 					auto lineAttributeObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != lineAttributeObject) &&
-					     (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type())))
+					if ((nullptr != lineAttributeObject) &&
+					    (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type()))
 					{
 						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -3873,7 +3839,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -4046,9 +4012,8 @@ namespace isobus
 				{
 					auto lineAttributeObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != lineAttributeObject) &&
-					     (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type())))
+					if ((nullptr != lineAttributeObject) &&
+					    (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type()))
 					{
 						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -4279,9 +4244,8 @@ namespace isobus
 				{
 					auto lineAttributeObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != lineAttributeObject) &&
-					     (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type())))
+					if ((nullptr != lineAttributeObject) &&
+					    (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type()))
 					{
 						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -4316,22 +4280,36 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
 
 				case AttributeName::StartAngle:
 				{
-					set_start_angle(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (rawAttributeData <= MAX_ANGLE)
+					{
+						set_start_angle(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
 				case AttributeName::EndAngle:
 				{
-					set_end_angle(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (rawAttributeData <= MAX_ANGLE)
+					{
+						set_end_angle(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -4581,9 +4559,8 @@ namespace isobus
 				{
 					auto lineAttributeObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
 
-					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    ((nullptr != lineAttributeObject) &&
-					     (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type())))
+					if ((nullptr != lineAttributeObject) &&
+					    (VirtualTerminalObjectType::LineAttributes == lineAttributeObject->get_object_type()))
 					{
 						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -4622,7 +4599,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -4865,15 +4842,29 @@ namespace isobus
 
 				case AttributeName::StartAngle:
 				{
-					set_start_angle(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (rawAttributeData <= MAX_ANGLE)
+					{
+						set_start_angle(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
 				case AttributeName::EndAngle:
 				{
-					set_end_angle(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (rawAttributeData <= MAX_ANGLE)
+					{
+						set_end_angle(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -4906,13 +4897,6 @@ namespace isobus
 					{
 						returnedError = AttributeError::InvalidValue;
 					}
-				}
-				break;
-
-				case AttributeName::Value:
-				{
-					set_value(static_cast<std::uint16_t>(rawAttributeData));
-					retVal = true;
 				}
 				break;
 
@@ -5299,21 +5283,25 @@ namespace isobus
 
 				case AttributeName::TargetValueVariableReference:
 				{
-					set_target_value_reference(static_cast<std::uint16_t>(rawAttributeData));
-					retVal = true;
+					auto targetValueObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
+
+					if ((NULL_OBJECT_ID == rawAttributeData) ||
+					    ((nullptr != targetValueObject) &&
+					     (VirtualTerminalObjectType::NumberVariable == targetValueObject->get_object_type())))
+					{
+						set_target_value_reference(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
 				case AttributeName::TargetValue:
 				{
 					set_target_value(static_cast<std::uint16_t>(rawAttributeData));
-					retVal = true;
-				}
-				break;
-
-				case AttributeName::Value:
-				{
-					set_value(static_cast<std::uint16_t>(rawAttributeData));
 					retVal = true;
 				}
 				break;
@@ -5652,15 +5640,29 @@ namespace isobus
 
 				case AttributeName::StartAngle:
 				{
-					set_start_angle(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (rawAttributeData <= MAX_ANGLE)
+					{
+						set_start_angle(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
 				case AttributeName::EndAngle:
 				{
-					set_end_angle(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (rawAttributeData <= MAX_ANGLE)
+					{
+						set_end_angle(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -5705,8 +5707,19 @@ namespace isobus
 
 				case AttributeName::TargetValueVariableReference:
 				{
-					set_target_value_reference(static_cast<std::uint16_t>(rawAttributeData));
-					retVal = true;
+					auto targetValueObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
+
+					if ((NULL_OBJECT_ID == rawAttributeData) ||
+					    ((nullptr != targetValueObject) &&
+					     (VirtualTerminalObjectType::NumberVariable == targetValueObject->get_object_type())))
+					{
+						set_target_value_reference(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -6001,7 +6014,8 @@ namespace isobus
 
 				case AttributeName::Options:
 				{
-					set_options(static_cast<std::uint8_t>(rawAttributeData));
+					const auto runLengthEncodedBit = static_cast<std::uint8_t>(1 << static_cast<std::uint8_t>(Options::RunLengthEncoded));
+					set_options(static_cast<std::uint8_t>((optionsBitfield & runLengthEncodedBit) | (static_cast<std::uint8_t>(rawAttributeData) & ~runLengthEncodedBit)));
 					retVal = true;
 				}
 				break;
@@ -6346,29 +6360,43 @@ namespace isobus
 
 				case AttributeName::FontSize:
 				{
-					if (rawAttributeData <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))
+					if (get_is_valid_size(static_cast<std::uint8_t>(rawAttributeData), get_style()))
 					{
 						set_size(static_cast<FontAttributes::FontSize>(rawAttributeData));
 						retVal = true;
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
 
 				case AttributeName::FontType:
 				{
-					set_type(static_cast<FontAttributes::FontType>(rawAttributeData));
-					retVal = true;
+					if (get_is_valid_type(static_cast<std::uint8_t>(rawAttributeData)))
+					{
+						set_type(static_cast<FontAttributes::FontType>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
 				case AttributeName::FontStyle:
 				{
-					set_style(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					if (get_is_valid_size(static_cast<std::uint8_t>(get_size()), static_cast<std::uint8_t>(rawAttributeData)))
+					{
+						set_style(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -6437,6 +6465,19 @@ namespace isobus
 			}
 		}
 		return retVal;
+	}
+
+	bool FontAttributes::get_is_valid_type(std::uint8_t type)
+	{
+		return ((type <= static_cast<std::uint8_t>(FontType::ISO8859_7)) &&
+		        (static_cast<std::uint8_t>(FontType::Reserved_1) != type) &&
+		        (static_cast<std::uint8_t>(FontType::Reserved_2) != type));
+	}
+
+	bool FontAttributes::get_is_valid_size(std::uint8_t size, std::uint8_t style)
+	{
+		const auto proportionalBit = static_cast<std::uint8_t>(1U << static_cast<std::uint8_t>(FontStyleBits::ProportionalFontRendering));
+		return (0 != (style & proportionalBit)) ? (size >= MIN_PROPORTIONAL_FONT_HEIGHT) : (size <= static_cast<std::uint8_t>(FontSize::Size128x192));
 	}
 
 	FontAttributes::FontType FontAttributes::get_type() const
@@ -6563,6 +6604,10 @@ namespace isobus
 			default:
 				break;
 		}
+		if (get_style(FontStyleBits::ProportionalFontRendering))
+		{
+			retVal = 0;
+		}
 		return retVal;
 	}
 
@@ -6639,6 +6684,10 @@ namespace isobus
 
 			default:
 				break;
+		}
+		if (get_style(FontStyleBits::ProportionalFontRendering))
+		{
+			retVal = size;
 		}
 		return retVal;
 	}
@@ -6791,7 +6840,7 @@ namespace isobus
 					}
 					else
 					{
-						returnedError = AttributeError::AnyOtherError;
+						returnedError = AttributeError::InvalidValue;
 					}
 				}
 				break;
@@ -7517,6 +7566,482 @@ namespace isobus
 		return retVal;
 	}
 
+	/// @brief Checks that an attribute object reference is NULL or an object of the expected type
+	/// @param[in] objectID The referenced object ID
+	/// @param[in] expectedType The object type the reference has to point to
+	/// @param[in] objectPool The object pool to look the reference up in
+	/// @returns true if the reference is NULL or points to an object of the expected type
+	static bool is_null_or_object_of_type(std::uint16_t objectID, VirtualTerminalObjectType expectedType, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
+	{
+		bool retVal = (NULL_OBJECT_ID == objectID);
+
+		if (!retVal)
+		{
+			auto object = VTObject::get_object_by_id(objectID, objectPool);
+			retVal = ((nullptr != object) && (expectedType == object->get_object_type()));
+		}
+		return retVal;
+	}
+
+	VirtualTerminalObjectType GraphicsContext::get_object_type() const
+	{
+		return VirtualTerminalObjectType::GraphicsContext;
+	}
+
+	std::uint32_t GraphicsContext::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool GraphicsContext::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
+	{
+		return (is_null_or_object_of_type(fontAttributes, VirtualTerminalObjectType::FontAttributes, objectPool) &&
+		        is_null_or_object_of_type(lineAttributes, VirtualTerminalObjectType::LineAttributes, objectPool) &&
+		        is_null_or_object_of_type(fillAttributes, VirtualTerminalObjectType::FillAttributes, objectPool) &&
+		        (format <= Format::EightBitColour) &&
+		        (0 == get_number_children()));
+	}
+
+	bool GraphicsContext::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
+	{
+		constexpr std::uint32_t MAX_VIEWPORT_SIZE = 32767; // ISO 11783-6 Table B.59
+		constexpr float MAX_ZOOM = 32.0f; // ISO 11783-6 Table B.59
+		constexpr std::uint8_t VALID_OPTIONS_MASK = 0x03; // Bits 2-7 are reserved
+		bool retVal = false;
+		returnedError = AttributeError::InvalidValue;
+
+		if (attributeID < static_cast<std::uint8_t>(AttributeName::NumberOfAttributes))
+		{
+			switch (static_cast<AttributeName>(attributeID))
+			{
+				case AttributeName::ViewportWidth:
+				{
+					if (rawAttributeData <= MAX_VIEWPORT_SIZE)
+					{
+						set_width(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::ViewportHeight:
+				{
+					if (rawAttributeData <= MAX_VIEWPORT_SIZE)
+					{
+						set_height(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::ViewportX:
+				{
+					set_viewport_x(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ViewportY:
+				{
+					set_viewport_y(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ViewportZoom:
+				{
+					float zoom = 0.0f;
+					std::memcpy(&zoom, &rawAttributeData, sizeof(zoom));
+
+					// The comparison is false for NaN, so NaN is rejected too
+					if ((zoom >= -MAX_ZOOM) && (zoom <= MAX_ZOOM))
+					{
+						set_viewport_zoom(zoom);
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::GraphicsCursorX:
+				{
+					set_graphics_cursor_x(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::GraphicsCursorY:
+				{
+					set_graphics_cursor_y(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ForegroundColour:
+				{
+					set_foreground_colour(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::BackgroundColour:
+				{
+					set_background_color(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::FontAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::FontAttributes, objectPool))
+					{
+						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::LineAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::LineAttributes, objectPool))
+					{
+						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::FillAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::FillAttributes, objectPool))
+					{
+						set_fill_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::Format:
+				{
+					if (rawAttributeData <= static_cast<std::uint8_t>(Format::EightBitColour))
+					{
+						set_format(static_cast<Format>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::Options:
+				{
+					if (rawAttributeData <= VALID_OPTIONS_MASK)
+					{
+						set_options(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::TransparencyColour:
+				{
+					set_transparency_colour(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				default:
+				{
+					// Type, Canvas Width and Canvas Height are read-only
+					returnedError = AttributeError::InvalidAttributeID;
+				}
+				break;
+			}
+		}
+		else
+		{
+			returnedError = AttributeError::InvalidAttributeID;
+		}
+		return retVal;
+	}
+
+	bool GraphicsContext::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (attributeID)
+		{
+			case static_cast<std::uint8_t>(AttributeName::Type):
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_object_type());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportWidth):
+			{
+				returnedAttributeData = get_width();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportHeight):
+			{
+				returnedAttributeData = get_height();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportX):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_viewport_x());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportY):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_viewport_y());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::CanvasWidth):
+			{
+				returnedAttributeData = get_canvas_width();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::CanvasHeight):
+			{
+				returnedAttributeData = get_canvas_height();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportZoom):
+			{
+				std::memcpy(&returnedAttributeData, &viewportZoom, sizeof(returnedAttributeData));
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::GraphicsCursorX):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_graphics_cursor_x());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::GraphicsCursorY):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_graphics_cursor_y());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ForegroundColour):
+			{
+				returnedAttributeData = get_foreground_colour();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::BackgroundColour):
+			{
+				returnedAttributeData = get_background_color();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::FontAttributesObject):
+			{
+				returnedAttributeData = get_font_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::LineAttributesObject):
+			{
+				returnedAttributeData = get_line_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::FillAttributesObject):
+			{
+				returnedAttributeData = get_fill_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::Format):
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_format());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::Options):
+			{
+				returnedAttributeData = get_options();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::TransparencyColour):
+			{
+				returnedAttributeData = get_transparency_colour();
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	std::int16_t GraphicsContext::get_viewport_x() const
+	{
+		return viewportX;
+	}
+
+	void GraphicsContext::set_viewport_x(std::int16_t value)
+	{
+		viewportX = value;
+	}
+
+	std::int16_t GraphicsContext::get_viewport_y() const
+	{
+		return viewportY;
+	}
+
+	void GraphicsContext::set_viewport_y(std::int16_t value)
+	{
+		viewportY = value;
+	}
+
+	std::uint16_t GraphicsContext::get_canvas_width() const
+	{
+		return canvasWidth;
+	}
+
+	void GraphicsContext::set_canvas_width(std::uint16_t value)
+	{
+		canvasWidth = value;
+	}
+
+	std::uint16_t GraphicsContext::get_canvas_height() const
+	{
+		return canvasHeight;
+	}
+
+	void GraphicsContext::set_canvas_height(std::uint16_t value)
+	{
+		canvasHeight = value;
+	}
+
+	float GraphicsContext::get_viewport_zoom() const
+	{
+		return viewportZoom;
+	}
+
+	void GraphicsContext::set_viewport_zoom(float value)
+	{
+		viewportZoom = value;
+	}
+
+	std::int16_t GraphicsContext::get_graphics_cursor_x() const
+	{
+		return graphicsCursorX;
+	}
+
+	void GraphicsContext::set_graphics_cursor_x(std::int16_t value)
+	{
+		graphicsCursorX = value;
+	}
+
+	std::int16_t GraphicsContext::get_graphics_cursor_y() const
+	{
+		return graphicsCursorY;
+	}
+
+	void GraphicsContext::set_graphics_cursor_y(std::int16_t value)
+	{
+		graphicsCursorY = value;
+	}
+
+	std::uint8_t GraphicsContext::get_foreground_colour() const
+	{
+		return foregroundColour;
+	}
+
+	void GraphicsContext::set_foreground_colour(std::uint8_t value)
+	{
+		foregroundColour = value;
+	}
+
+	std::uint16_t GraphicsContext::get_font_attributes() const
+	{
+		return fontAttributes;
+	}
+
+	void GraphicsContext::set_font_attributes(std::uint16_t fontAttributesObject)
+	{
+		fontAttributes = fontAttributesObject;
+	}
+
+	std::uint16_t GraphicsContext::get_line_attributes() const
+	{
+		return lineAttributes;
+	}
+
+	void GraphicsContext::set_line_attributes(std::uint16_t lineAttributesObject)
+	{
+		lineAttributes = lineAttributesObject;
+	}
+
+	std::uint16_t GraphicsContext::get_fill_attributes() const
+	{
+		return fillAttributes;
+	}
+
+	void GraphicsContext::set_fill_attributes(std::uint16_t fillAttributesObject)
+	{
+		fillAttributes = fillAttributesObject;
+	}
+
+	GraphicsContext::Format GraphicsContext::get_format() const
+	{
+		return format;
+	}
+
+	void GraphicsContext::set_format(Format value)
+	{
+		format = value;
+	}
+
+	std::uint8_t GraphicsContext::get_options() const
+	{
+		return optionsBitfield;
+	}
+
+	void GraphicsContext::set_options(std::uint8_t value)
+	{
+		optionsBitfield = value;
+	}
+
+	bool GraphicsContext::get_option(Options option) const
+	{
+		return (0 != ((1 << static_cast<std::uint8_t>(option)) & optionsBitfield));
+	}
+
+	void GraphicsContext::set_option(Options option, bool value)
+	{
+		if (value)
+		{
+			optionsBitfield |= (1 << static_cast<std::uint8_t>(option));
+		}
+		else
+		{
+			optionsBitfield &= ~(1 << static_cast<std::uint8_t>(option));
+		}
+	}
+
+	std::uint8_t GraphicsContext::get_transparency_colour() const
+	{
+		return transparencyColour;
+	}
+
+	void GraphicsContext::set_transparency_colour(std::uint8_t value)
+	{
+		transparencyColour = value;
+	}
+
 	VirtualTerminalObjectType WindowMask::get_object_type() const
 	{
 		return VirtualTerminalObjectType::WindowMask;
@@ -7884,7 +8409,7 @@ namespace isobus
 		return !anyWrongChildType;
 	}
 
-	bool WindowMask::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	bool WindowMask::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
 	{
 		bool retVal = false;
 
@@ -7908,8 +8433,31 @@ namespace isobus
 
 				case AttributeName::Name:
 				{
-					set_name_object_id(static_cast<std::uint16_t>(rawAttributeData));
-					retVal = true;
+					auto nameObject = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
+					bool isValidName = false;
+
+					if (nullptr != nameObject)
+					{
+						if (VirtualTerminalObjectType::OutputString == nameObject->get_object_type())
+						{
+							isValidName = true;
+						}
+						else if (VirtualTerminalObjectType::ObjectPointer == nameObject->get_object_type())
+						{
+							auto pointedObject = get_object_by_id(std::static_pointer_cast<ObjectPointer>(nameObject)->get_value(), objectPool);
+							isValidName = (nullptr != pointedObject) && (VirtualTerminalObjectType::OutputString == pointedObject->get_object_type());
+						}
+					}
+
+					if (isValidName)
+					{
+						set_name_object_id(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -8410,27 +8958,14 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		switch (attributeID)
+		if (static_cast<std::uint8_t>(AttributeName::BackgroundColour) == attributeID)
 		{
-			case static_cast<std::uint8_t>(AttributeName::BackgroundColour):
-			{
-				set_background_color(static_cast<std::uint8_t>(rawAttributeData));
-				retVal = true;
-			}
-			break;
-
-			case static_cast<std::uint8_t>(AttributeName::FunctionAttributes):
-			{
-				functionAttributesBitfield = (static_cast<std::uint8_t>(rawAttributeData));
-				retVal = true;
-			}
-			break;
-
-			default:
-			{
-				returnedError = AttributeError::InvalidAttributeID;
-			}
-			break;
+			set_background_color(static_cast<std::uint8_t>(rawAttributeData));
+			retVal = true;
+		}
+		else
+		{
+			returnedError = AttributeError::InvalidAttributeID;
 		}
 		return retVal;
 	}
@@ -8513,7 +9048,8 @@ namespace isobus
 	{
 		bool retVal = (((NULL_OBJECT_ID == auxiliaryObjectID) || ((nullptr != get_object_by_id(auxiliaryObjectID, objectPool)))) && (pointerType <= 3));
 
-		if (retVal)
+		// A NULL reference is valid and has no object to check
+		if (retVal && (NULL_OBJECT_ID != auxiliaryObjectID))
 		{
 			// Check the referenced object is valid
 			auto object = get_object_by_id(auxiliaryObjectID, objectPool);

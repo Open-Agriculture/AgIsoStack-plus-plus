@@ -1,7 +1,15 @@
 #include <gtest/gtest.h>
 
+#include "isobus/hardware_integration/can_hardware_interface.hpp"
+#include "isobus/hardware_integration/virtual_can_plugin.hpp"
+#include "isobus/isobus/can_general_parameter_group_numbers.hpp"
+#include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_base.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
+
+#include "helpers/control_function_helpers.hpp"
+#include "helpers/messaging_helpers.hpp"
+#include "helpers/test_fixture.hpp"
 
 using namespace isobus;
 
@@ -389,6 +397,108 @@ TEST(VirtualTerminalServerTest, WorkingSetSpecialControlsReadsEachLanguagePairOn
 	EXPECT_EQ("DE", codes[1].countryCode);
 }
 
+TEST(VirtualTerminalServerTest, WorkingSetKeepsItsLanguageCodes)
+{
+	// Working Set 1 with no children or macros, and the languages "en", "DE" and "xY"
+	std::vector<std::uint8_t> object = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSet), 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x03, 'e', 'n', 'D', 'E', 'x', 'Y' };
+
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(object.data(), static_cast<std::uint32_t>(object.size())));
+
+	auto workingSetObject = std::static_pointer_cast<WorkingSet>(workingSet.get_object_by_id(1));
+	ASSERT_NE(nullptr, workingSetObject);
+	// Any pair of letters is accepted, not only the codes of ISO 639 (ISO 11783-6 Table B.2)
+	EXPECT_EQ((std::vector<std::string>{ "en", "DE", "xY" }), workingSetObject->get_language_codes());
+
+	std::vector<std::uint8_t> noLanguages = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSet), 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+	VirtualTerminalServerManagedWorkingSet noLanguagesWorkingSet;
+	ASSERT_TRUE(noLanguagesWorkingSet.parse_iop_into_objects(noLanguages.data(), static_cast<std::uint32_t>(noLanguages.size())));
+	auto noLanguagesObject = std::static_pointer_cast<WorkingSet>(noLanguagesWorkingSet.get_object_by_id(1));
+	ASSERT_NE(nullptr, noLanguagesObject);
+	EXPECT_TRUE(noLanguagesObject->get_language_codes().empty());
+
+	noLanguagesObject->set_language_codes({ "fr" });
+	EXPECT_EQ((std::vector<std::string>{ "fr" }), noLanguagesObject->get_language_codes());
+}
+
+TEST(VirtualTerminalServerTest, PoolWithAGraphicsContextIsAccepted)
+{
+	// Graphics Context 0x0024: viewport 50x50 at 5,5, canvas 100x100, zoom 1.0, cursor 0,0,
+	// foreground 0, background 10, no attribute objects, 4 bit colour, opaque, transparency colour 0
+	const std::vector<std::uint8_t> graphicsContext = { 0x24, 0x00, 0x24, 0x32, 0x00, 0x32, 0x00, 0x05, 0x00, 0x05, 0x00, 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00 };
+	ASSERT_EQ(34u, graphicsContext.size());
+
+	// Working Set 1 with active mask 1000, then Data Mask 1000 with the Graphics Context at 10,20
+	std::vector<std::uint8_t> pool = {
+		0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSet), 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00, 0xE8, 0x03, static_cast<std::uint8_t>(VirtualTerminalObjectType::DataMask), 0x01, 0xFF, 0xFF, 0x01, 0x00, 0x24, 0x00, 0x0A, 0x00, 0x14, 0x00
+	};
+	pool.insert(pool.end(), graphicsContext.begin(), graphicsContext.end());
+
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	std::uint32_t objectsLength = 0;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(pool.data(), static_cast<std::uint32_t>(pool.size()), &objectsLength));
+	EXPECT_EQ(pool.size(), objectsLength);
+
+	auto dataMask = workingSet.get_object_by_id(1000);
+	ASSERT_NE(nullptr, dataMask);
+	ASSERT_EQ(1, dataMask->get_number_children());
+	EXPECT_EQ(0x0024, dataMask->get_child_id(0));
+	EXPECT_TRUE(dataMask->get_is_valid(workingSet.get_object_tree()));
+
+	auto object = workingSet.get_object_by_id(0x0024);
+	ASSERT_NE(nullptr, object);
+	ASSERT_EQ(VirtualTerminalObjectType::GraphicsContext, object->get_object_type());
+	auto gc = std::static_pointer_cast<GraphicsContext>(object);
+	EXPECT_TRUE(gc->get_is_valid(workingSet.get_object_tree()));
+	EXPECT_EQ(50, gc->get_width());
+	EXPECT_EQ(50, gc->get_height());
+	EXPECT_EQ(5, gc->get_viewport_x());
+	EXPECT_EQ(5, gc->get_viewport_y());
+	EXPECT_EQ(100, gc->get_canvas_width());
+	EXPECT_EQ(100, gc->get_canvas_height());
+	EXPECT_FLOAT_EQ(1.0f, gc->get_viewport_zoom());
+	EXPECT_EQ(0, gc->get_graphics_cursor_x());
+	EXPECT_EQ(0, gc->get_graphics_cursor_y());
+	EXPECT_EQ(0, gc->get_foreground_colour());
+	EXPECT_EQ(10, gc->get_background_color());
+	EXPECT_EQ(NULL_OBJECT_ID, gc->get_font_attributes());
+	EXPECT_EQ(NULL_OBJECT_ID, gc->get_line_attributes());
+	EXPECT_EQ(NULL_OBJECT_ID, gc->get_fill_attributes());
+	EXPECT_EQ(GraphicsContext::Format::FourBitColour, gc->get_format());
+	EXPECT_EQ(0, gc->get_options());
+	EXPECT_EQ(0, gc->get_transparency_colour());
+
+	std::uint32_t zoomBits = 0;
+	EXPECT_TRUE(gc->get_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportZoom), zoomBits));
+	EXPECT_EQ(0x3F800000u, zoomBits);
+
+	// The viewport can be changed, the canvas size cannot
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_TRUE(gc->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportWidth), 60, workingSet.get_object_tree(), error));
+	EXPECT_EQ(60, gc->get_width());
+	EXPECT_FALSE(gc->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::CanvasWidth), 60, workingSet.get_object_tree(), error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(100, gc->get_canvas_width());
+}
+
+TEST(VirtualTerminalServerTest, MalformedGraphicsContextIsRejected)
+{
+	const std::vector<std::uint8_t> graphicsContext = { 0x24, 0x00, 0x24, 0x32, 0x00, 0x32, 0x00, 0x05, 0x00, 0x05, 0x00, 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00 };
+
+	// One byte short
+	std::vector<std::uint8_t> truncated(graphicsContext.begin(), graphicsContext.end() - 1);
+	VirtualTerminalServerManagedWorkingSet truncatedWorkingSet;
+	EXPECT_FALSE(truncatedWorkingSet.parse_iop_into_objects(truncated.data(), static_cast<std::uint32_t>(truncated.size())));
+	EXPECT_EQ(nullptr, truncatedWorkingSet.get_object_by_id(0x0024));
+
+	// Format 3 is not defined
+	std::vector<std::uint8_t> badFormat = graphicsContext;
+	badFormat[31] = 0x03;
+	VirtualTerminalServerManagedWorkingSet badFormatWorkingSet;
+	EXPECT_FALSE(badFormatWorkingSet.parse_iop_into_objects(badFormat.data(), static_cast<std::uint32_t>(badFormat.size())));
+	EXPECT_EQ(nullptr, badFormatWorkingSet.get_object_by_id(0x0024));
+}
+
 TEST(VirtualTerminalServerTest, ObjectOfAnotherTypeDoesNotReplaceAnObject)
 {
 	// Container 1 (10x10), then a Number Variable with the same ID
@@ -413,4 +523,133 @@ TEST(VirtualTerminalServerTest, LookingUpAnUnknownObjectDoesNotAddItToTheObjectT
 
 	EXPECT_EQ(nullptr, workingSet.get_object_by_id(0x1234));
 	EXPECT_TRUE(workingSet.get_object_tree().empty());
+}
+
+TEST(VirtualTerminalServerTest, ObjectPoolLoadIsNotInProgressOnceTheParsingThreadIsJoined)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet(test_helpers::create_mock_control_function(0x80));
+	std::vector<std::uint8_t> segment = {
+		0x34, 0x12, static_cast<std::uint8_t>(VirtualTerminalObjectType::Container), 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00
+	};
+
+	workingSet.set_iop_size(20);
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+
+	workingSet.add_iop_raw_data(segment);
+	EXPECT_FLOAT_EQ(50.0f, workingSet.iop_load_percentage());
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+
+	workingSet.start_parsing_thread();
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+
+	workingSet.join_parsing_thread();
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+}
+
+TEST(VirtualTerminalServerTest, LoadProgressWithoutAControlFunctionCountsTheReceivedBytes)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	workingSet.set_iop_size(20);
+	workingSet.add_iop_raw_data(std::vector<std::uint8_t>(10, 0x00));
+	EXPECT_FLOAT_EQ(50.0f, workingSet.iop_load_percentage());
+}
+
+class VirtualTerminalServerLoadProgressTest : public AgIsoStackTestFixture
+{
+protected:
+	static constexpr std::uint8_t OBJECT_POOL_TRANSFER_FUNCTION = 0x11;
+	static constexpr std::uint8_t EXTENDED_LOAD_VERSION_FUNCTION = 0xD5;
+
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		CANHardwareInterface::set_number_of_can_channels(1);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::start(false);
+
+		server = test_helpers::claim_internal_control_function(0x31, 0, time_source);
+		client = test_helpers::force_claim_partnered_control_function(0x32, 0);
+	}
+
+	void receive(std::uint32_t parameterGroupNumber, std::initializer_list<std::uint8_t> data)
+	{
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(7, parameterGroupNumber, server, client, data));
+		CANNetworkManager::CANNetwork.update();
+	}
+
+	void receive_tp_request_to_send(std::uint16_t size)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		        { 0x10, static_cast<std::uint8_t>(size & 0xFF), static_cast<std::uint8_t>(size >> 8), static_cast<std::uint8_t>((size + 6) / 7), 0xFF, 0x00, 0xE7, 0x00 });
+	}
+
+	void receive_tp_data_packet(std::uint8_t sequenceNumber, std::uint8_t firstByte)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolDataTransfer),
+		        { sequenceNumber, firstByte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void receive_etp_request_to_send(std::uint32_t size)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement),
+		        { 20, static_cast<std::uint8_t>(size & 0xFF), static_cast<std::uint8_t>((size >> 8) & 0xFF), static_cast<std::uint8_t>((size >> 16) & 0xFF), static_cast<std::uint8_t>(size >> 24), 0x00, 0xE7, 0x00 });
+	}
+
+	void receive_etp_first_data_packet(std::uint8_t firstByte)
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement),
+		        { 22, 1, 0, 0, 0, 0x00, 0xE7, 0x00 });
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolDataTransfer),
+		        { 1, firstByte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void receive_etp_abort()
+	{
+		receive(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ExtendedTransportProtocolConnectionManagement),
+		        { 255, 0x03, 0xFF, 0xFF, 0xFF, 0x00, 0xE7, 0x00 });
+	}
+
+	std::shared_ptr<InternalControlFunction> server;
+	std::shared_ptr<PartneredControlFunction> client;
+};
+
+TEST_F(VirtualTerminalServerLoadProgressTest, ObjectPoolLoadProgressCountsOnlyObjectPoolTransferSessions)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet(client);
+	workingSet.set_iop_size(1000);
+
+	receive_tp_request_to_send(14);
+	receive_tp_data_packet(1, OBJECT_POOL_TRANSFER_FUNCTION);
+	EXPECT_LT(0.0f, workingSet.iop_load_percentage());
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+	receive_tp_data_packet(2, 0xFF);
+
+	receive_tp_request_to_send(33);
+	receive_tp_data_packet(1, EXTENDED_LOAD_VERSION_FUNCTION);
+	EXPECT_FLOAT_EQ(0.0f, workingSet.iop_load_percentage());
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+	for (std::uint8_t sequenceNumber = 2; sequenceNumber <= 5; sequenceNumber++)
+	{
+		receive_tp_data_packet(sequenceNumber, 0xFF);
+	}
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0).empty());
+}
+
+TEST_F(VirtualTerminalServerLoadProgressTest, ObjectPoolLoadProgressCountsOnlyObjectPoolTransferEtpSessions)
+{
+	VirtualTerminalServerManagedWorkingSet workingSet(client);
+	workingSet.set_iop_size(100000);
+
+	receive_etp_request_to_send(1786);
+	receive_etp_first_data_packet(OBJECT_POOL_TRANSFER_FUNCTION);
+	EXPECT_LT(0.0f, workingSet.iop_load_percentage());
+	EXPECT_TRUE(workingSet.is_object_pool_transfer_in_progress());
+	receive_etp_abort();
+
+	receive_etp_request_to_send(1786);
+	receive_etp_first_data_packet(EXTENDED_LOAD_VERSION_FUNCTION);
+	EXPECT_FLOAT_EQ(0.0f, workingSet.iop_load_percentage());
+	EXPECT_FALSE(workingSet.is_object_pool_transfer_in_progress());
+	receive_etp_abort();
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0).empty());
 }

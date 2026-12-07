@@ -110,7 +110,7 @@ namespace isobus
 
 	void VirtualTerminalWorkingSetBase::add_iop_raw_data(const std::vector<std::uint8_t> &dataToAdd)
 	{
-		transferredIopSize += dataToAdd.size();
+		transferredIopSize += static_cast<std::uint32_t>(dataToAdd.size());
 		iopFilesRawData.push_back(IopDataComponent(dataToAdd));
 	}
 
@@ -214,6 +214,9 @@ namespace isobus
 									// Next, parse language list
 									if (iopLength >= static_cast<std::uint16_t>(numberOfLanguagesToFollow * 2))
 									{
+										// Any two letters are kept, as Table B.2 asks to accept all combinations of a-z and A-Z
+										std::vector<std::string> languageCodes;
+										languageCodes.reserve(numberOfLanguagesToFollow);
 										for (std::uint_fast8_t i = 0; i < numberOfLanguagesToFollow; i++)
 										{
 											std::string langCode;
@@ -222,7 +225,9 @@ namespace isobus
 											iopLength -= 2;
 											iopData += 2;
 											LOG_DEBUG("[WS]: IOP Language parsed: " + langCode);
+											languageCodes.push_back(std::move(langCode));
 										}
+										tempObject->set_language_codes(std::move(languageCodes));
 										retVal = true;
 									}
 									else
@@ -1435,7 +1440,47 @@ namespace isobus
 
 				case VirtualTerminalObjectType::GraphicsContext:
 				{
-					LOG_ERROR("[WS]: Graphics context not supported yet (todo)");
+					// A version 4 and later VT accepts this object even if it does not support it (ISO 11783-6 4.6.28)
+					auto tempObject = std::make_shared<GraphicsContext>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						if (iopData[31] <= static_cast<std::uint8_t>(GraphicsContext::Format::EightBitColour))
+						{
+							tempObject->set_id(decodedID);
+							tempObject->set_width(get_little_endian_uint16(iopData, 3));
+							tempObject->set_height(get_little_endian_uint16(iopData, 5));
+							tempObject->set_viewport_x(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 7)));
+							tempObject->set_viewport_y(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 9)));
+							tempObject->set_canvas_width(get_little_endian_uint16(iopData, 11));
+							tempObject->set_canvas_height(get_little_endian_uint16(iopData, 13));
+							const std::uint32_t zoomBits = get_little_endian_uint32(iopData, 15);
+							float zoom = 0.0f;
+							std::memcpy(&zoom, &zoomBits, sizeof(zoom));
+							tempObject->set_viewport_zoom(zoom);
+							tempObject->set_graphics_cursor_x(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 19)));
+							tempObject->set_graphics_cursor_y(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 21)));
+							tempObject->set_foreground_colour(iopData[23]);
+							tempObject->set_background_color(iopData[24]);
+							tempObject->set_font_attributes(get_little_endian_uint16(iopData, 25));
+							tempObject->set_line_attributes(get_little_endian_uint16(iopData, 27));
+							tempObject->set_fill_attributes(get_little_endian_uint16(iopData, 29));
+							tempObject->set_format(static_cast<GraphicsContext::Format>(iopData[31]));
+							tempObject->set_options(iopData[32]);
+							tempObject->set_transparency_colour(iopData[33]);
+							iopData += 34;
+							iopLength -= 34;
+							retVal = add_or_replace_object(tempObject);
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Invalid graphics context format: " + isobus::to_string(static_cast<int>(iopData[31])));
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse graphics context object");
+					}
 				}
 				break;
 
@@ -1751,9 +1796,7 @@ namespace isobus
 						tempObject->set_colour(iopData[3]);
 						tempObject->set_size(static_cast<FontAttributes::FontSize>(iopData[4]));
 
-						if ((iopData[5] <= static_cast<std::uint8_t>(FontAttributes::FontType::ISO8859_7)) &&
-						    (iopData[5] != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_1)) &&
-						    (iopData[5] != static_cast<std::uint8_t>(FontAttributes::FontType::Reserved_2)))
+						if (FontAttributes::get_is_valid_type(iopData[5]))
 						{
 							tempObject->set_type(static_cast<FontAttributes::FontType>(iopData[5]));
 							tempObject->set_style(iopData[6]);

@@ -47,7 +47,9 @@ set(TEST_SRC
     hardware_interface_tests.cpp
     candlelight_bittiming_tests.cpp
     candlelight_io_tests.cpp
+    socket_can_device_list_tests.cpp
     vt_client_tests.cpp
+    vt_client_state_tracker_tests.cpp
     vt_server_tests.cpp
     language_command_interface_tests.cpp
     tc_client_tests.cpp
@@ -102,4 +104,6 @@ target_compile_definitions(
 )
 
 include(GoogleTest)
-gtest_discover_tests(unit_tests name_tests identifier_tests)
+# Listing the tests takes longer than the default 5 seconds on a slow runner
+gtest_discover_tests(unit_tests name_tests identifier_tests DISCOVERY_TIMEOUT
+                     60)

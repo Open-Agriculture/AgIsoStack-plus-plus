@@ -74,7 +74,7 @@ namespace isobus
 		/// @brief Returns the state of object pool processing, useful when parsing the object pool
 		/// on its own thread.
 		/// @returns The state of object pool processing
-		ObjectPoolProcessingThreadState get_object_pool_processing_state();
+		ObjectPoolProcessingThreadState get_object_pool_processing_state() const;
 
 		/// @brief Returns the control function that is the working set master
 		/// @returns The control function that is the working set master
@@ -179,7 +179,7 @@ namespace isobus
 		float iop_load_percentage() const;
 
 		/// @brief Function to check the IOP loading state
-		/// @returns returns true if the IOP size is known but the transfer is not finished
+		/// @returns true from the first transfer or Load Version of an object pool, and while any object pool is parsed, until the server joins the parsing thread, otherwise false
 		bool is_object_pool_transfer_in_progress() const;
 
 	private:
@@ -202,7 +202,7 @@ namespace isobus
 		std::unique_ptr<ObjectPoolParser> objectPoolParser; ///< Holds the objects that the processing thread parses, until join_parsing_thread() adds them to the object tree
 		std::shared_ptr<ControlFunction> workingSetControlFunction = nullptr; ///< Stores the control function associated with this working set
 		std::vector<isobus::EventCallbackHandle> callbackHandles; ///< A convenient way to associate callback handles to a working set
-		ObjectPoolProcessingThreadState processingState = ObjectPoolProcessingThreadState::None; ///< Stores the state of processing the object pool
+		std::atomic<ObjectPoolProcessingThreadState> processingState = { ObjectPoolProcessingThreadState::None }; ///< Stores the state of processing the object pool, written by the parsing thread
 		std::uint32_t workingSetMaintenanceMessageTimestamp_ms = 0; ///< A timestamp (in ms) to track sending of the maintenance message
 		std::uint8_t workingSetVersion = 0xFF; ///< The VT version the working set master reported in its last maintenance message
 		std::uint32_t auxiliaryInputMaintenanceMessageTimestamp_ms = 0; ///< A timestamp (in ms) to track if/when the working set sent an auxiliary input maintenance message
