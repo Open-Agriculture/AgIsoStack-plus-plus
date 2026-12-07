@@ -15,11 +15,13 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/hardware_integration/virtual_can_plugin.hpp"
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server.hpp"
 #include "isobus/utility/system_timing.hpp"
 
@@ -663,6 +665,29 @@ static const std::vector<std::uint8_t> MACRO_CHAIN_OBJECT_POOL = { 0x11, 0x00, 0
 class VirtualTerminalServerBusTest : public VirtualTerminalServerMessagingTest
 {
 protected:
+	void expect_vt_to_client_frame(const CANMessageFrame &frame) const
+	{
+		const CANIdentifier identifier(frame.identifier);
+		EXPECT_TRUE(frame.isExtendedFrame);
+		EXPECT_EQ(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), identifier.get_parameter_group_number());
+		EXPECT_EQ(internalECU->get_address(), identifier.get_source_address());
+		EXPECT_EQ(client->get_address(), identifier.get_destination_address());
+	}
+
+	void expect_select_input_object_message(bool selected, bool openForInput, const std::vector<std::uint8_t> &expected)
+	{
+		testPlugin.clear_queue();
+		ASSERT_TRUE(server->send_select_input_object_message(0x1234, selected, openForInput, client));
+		time_source.update_for_ms(5);
+
+		CANMessageFrame frame = {};
+		ASSERT_TRUE(testPlugin.read_frame(frame));
+		ASSERT_EQ(CAN_DATA_LENGTH, frame.dataLength);
+		expect_vt_to_client_frame(frame);
+		const std::vector<std::uint8_t> actual(frame.data, frame.data + expected.size());
+		EXPECT_EQ(expected, actual);
+	}
+
 	void SetUp() override
 	{
 		VirtualTerminalServerMessagingTest::SetUp();
@@ -2817,6 +2842,55 @@ TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x04, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(frame));
 }
 
+TEST_F(VirtualTerminalServerBusTest, SelectInputObjectUsesReservedByteThroughVT3)
+{
+	using VTVersion = VirtualTerminalBase::VTVersion;
+	const std::vector<std::uint8_t> expected = { 0x03, 0x34, 0x12, 0x01, 0xFF, 0xFF, 0xFF, 0xFF };
+	// H.8 reserves protocol byte 5 through VT version 3, regardless of editor state.
+	{
+		SCOPED_TRACE("VT2 or earlier, selected and closed");
+		server->version = VTVersion::Version2OrOlder;
+		expect_select_input_object_message(true, false, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, selected and closed");
+		server->version = VTVersion::Version3;
+		expect_select_input_object_message(true, false, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, selected and open");
+		expect_select_input_object_message(true, true, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+}
+
+TEST_F(VirtualTerminalServerBusTest, SelectInputObjectReportsOpenStateFromVT4)
+{
+	using VTVersion = VirtualTerminalBase::VTVersion;
+	server->version = VTVersion::Version4;
+	{
+		SCOPED_TRACE("VT4, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0x00, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT4, selected and closed");
+		expect_select_input_object_message(true, false, { 0x03, 0x34, 0x12, 0x01, 0x00, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT4, selected and open");
+		expect_select_input_object_message(true, true, { 0x03, 0x34, 0x12, 0x01, 0x01, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT6, selected and open");
+		server->version = VTVersion::Version6;
+		// VT6 uses byte 8 for TAN. Only check bytes 1-7 here.
+		expect_select_input_object_message(true, true, { 0x03, 0x34, 0x12, 0x01, 0x01, 0xFF, 0xFF });
+	}
+}
+
 TEST_F(VirtualTerminalServerBusTest, PointingEventMessageMatchesTheVTVersion)
 {
 	CANMessageFrame frame = {};
@@ -2999,6 +3073,146 @@ TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)
 	ASSERT_TRUE(answered);
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
 }
+
+#ifndef DISABLE_CAN_STACK_LOGGER
+
+class VTServerCapturingLogger : public CANStackLogger
+{
+public:
+	explicit VTServerCapturingLogger(CANStackLogger *sinkToRestore) :
+	  previousSink(sinkToRestore),
+	  previousLevel(get_log_level())
+	{
+		set_log_level(LoggingLevel::Debug);
+		set_can_stack_logger_sink(this);
+	}
+	~VTServerCapturingLogger() override
+	{
+		set_can_stack_logger_sink(previousSink);
+		set_log_level(previousLevel);
+	}
+	void sink_CAN_stack_log(LoggingLevel, const std::string &text) override
+	{
+		logs.push_back(text);
+	}
+	std::vector<std::string> logs;
+
+private:
+	CANStackLogger *previousSink;
+	LoggingLevel previousLevel;
+};
+
+class VirtualTerminalStringLoggingTest : public VirtualTerminalServerMessagingTest
+  , public ::testing::WithParamInterface<VirtualTerminalObjectType>
+{
+};
+
+TEST_P(VirtualTerminalStringLoggingTest, ChangedValuesPreserveBytesAndLogEscapedValues)
+{
+	const std::vector<std::pair<std::string, std::string>> payloads = {
+		{ "ASCII", "ASCII" },
+		{ std::string("\xDCzem", 4), "\\xDCzem" },
+		{ std::string("\xFF\xFE\xDC\0z\0", 6), "\\xFF\\xFE\\xDC\\x00z\\x00" },
+		{ "", "" },
+		{ "%s%s%s%s%s%s%s%s%s%s%s%s", "%s%s%s%s%s%s%s%s%s%s%s%s" },
+		{ "\\xDC", "\\\\xDC" },
+		{ std::string("\x1F !~\x7F\x80", 6), "\\x1F !~\\x7F\\x80" }
+	};
+	for (const auto &testCase : payloads)
+	{
+		const auto &payload = testCase.first;
+		SCOPED_TRACE(testCase.second);
+		auto serverCF = test_helpers::create_mock_internal_control_function(0x80);
+		auto clientCF = test_helpers::create_mock_control_function(0x81);
+		DerivedTestVTServer server(serverCF);
+		auto workingSet = std::make_shared<TestWorkingSet>(clientCF);
+		std::shared_ptr<VTObject> object;
+		const auto objectLength = std::max<std::size_t>(8, payload.size());
+		if (VirtualTerminalObjectType::StringVariable == GetParam())
+		{
+			auto stringObject = std::make_shared<StringVariable>();
+			stringObject->set_value(std::string(objectLength, ' '));
+			object = stringObject;
+		}
+		else if (VirtualTerminalObjectType::OutputString == GetParam())
+		{
+			auto stringObject = std::make_shared<OutputString>();
+			stringObject->set_value(std::string(objectLength, ' '));
+			object = stringObject;
+		}
+		else
+		{
+			auto stringObject = std::make_shared<InputString>();
+			stringObject->set_value(std::string(objectLength, ' '));
+			object = stringObject;
+		}
+		object->set_id(0x1234);
+		ASSERT_TRUE(workingSet->add_object(object));
+		auto macro = std::make_shared<Macro>();
+		macro->set_id(0x5678);
+		std::vector<std::uint8_t> command = { static_cast<std::uint8_t>(Macro::Command::ChangeStringValue), 0x34, 0x12, static_cast<std::uint8_t>(payload.size()), 0 };
+		command.insert(command.end(), payload.begin(), payload.end());
+		command.resize(std::max<std::size_t>(8, command.size()), 0xFF);
+		ASSERT_TRUE(macro->add_command_packet(command));
+		ASSERT_TRUE(workingSet->add_object(macro));
+		server.add_managed_working_set(workingSet);
+		VTServerCapturingLogger logger(&discardingLogger);
+		EXPECT_TRUE(server.execute_macro_for_test(macro->get_id(), workingSet));
+		std::string expectedValue = payload;
+		const bool wideString = (payload.size() >= 2) && (static_cast<unsigned char>(payload[0]) == 0xFF) && (static_cast<unsigned char>(payload[1]) == 0xFE);
+		std::string escapedPadding;
+		while (expectedValue.size() < objectLength)
+		{
+			if (wideString && (1 == (expectedValue.size() % 2)))
+			{
+				expectedValue.push_back('\0');
+				escapedPadding += "\\x00";
+			}
+			else
+			{
+				expectedValue.push_back(' ');
+				escapedPadding += ' ';
+			}
+		}
+		if (VirtualTerminalObjectType::StringVariable == GetParam())
+		{
+			EXPECT_EQ(expectedValue, std::static_pointer_cast<StringVariable>(object)->get_value());
+		}
+		else if (VirtualTerminalObjectType::OutputString == GetParam())
+		{
+			EXPECT_EQ(expectedValue, std::static_pointer_cast<OutputString>(object)->get_value());
+		}
+		else
+		{
+			EXPECT_EQ(expectedValue, std::static_pointer_cast<InputString>(object)->get_value());
+		}
+		const auto expectedLog = "[VT Server]: Client 129 change string value command for object 4660. Value: " + testCase.second + escapedPadding;
+		EXPECT_NE(logger.logs.end(), std::find(logger.logs.begin(), logger.logs.end(), expectedLog));
+	}
+}
+
+INSTANTIATE_TEST_SUITE_P(StringObjects, VirtualTerminalStringLoggingTest, ::testing::Values(VirtualTerminalObjectType::StringVariable, VirtualTerminalObjectType::OutputString, VirtualTerminalObjectType::InputString));
+
+TEST_F(VirtualTerminalServerMessagingTest, TruncatedInputWarnsWithEscapedValue)
+{
+	VTServerCapturingLogger logger(&discardingLogger);
+	auto serverCF = test_helpers::create_mock_internal_control_function(0x80);
+	auto clientCF = test_helpers::create_mock_control_function(0x81);
+	DerivedTestVTServer server(serverCF);
+	std::string value;
+	std::string escapedValue;
+	for (std::size_t i = 0; i < 44; ++i)
+	{
+		value += std::string("A%\\\0\xDC\n", 6);
+		escapedValue += "A%\\\\\\x00\\xDC\\x0A";
+	}
+	// The warning is logged before transport; this test does not require a successful send.
+	static_cast<void>(server.send_change_string_value_message(0x1234, value, clientCF));
+	const std::string expectedLog = "[VT Server] Truncated user input string value to the maximum of 255. The string was: " + escapedValue;
+	EXPECT_NE(logger.logs.end(), std::find(logger.logs.begin(), logger.logs.end(), expectedLog));
+}
+
+#endif // DISABLE_CAN_STACK_LOGGER
 
 TEST_F(VirtualTerminalServerMessagingTest, MacroExecutesLongMacro)
 {
