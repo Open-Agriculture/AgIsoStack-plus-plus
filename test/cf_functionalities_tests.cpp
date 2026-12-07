@@ -13,6 +13,39 @@
 
 using namespace isobus;
 
+struct TractorImplementManagementOptionBit
+{
+	ControlFunctionFunctionalities::TractorImplementManagementOptions option;
+	std::uint8_t byteIndex;
+	std::uint8_t mask;
+};
+
+// isobus.net functionality 15 and 16 option bytes 10 to 15, which are byte indices 9 to 14 here
+const std::vector<TractorImplementManagementOptionBit> TIM_OPTION_BITS = {
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontPTODisengagementIsSupported, 9, 0x01 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontPTOEngagementCCWIsSupported, 9, 0x02 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontPTOengagementCWIsSupported, 9, 0x04 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontPTOspeedCCWIsSupported, 9, 0x08 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontPTOspeedCWIsSupported, 9, 0x10 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearPTODisengagementIsSupported, 10, 0x01 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearPTOEngagementCCWIsSupported, 10, 0x02 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearPTOEngagementCWIsSupported, 10, 0x04 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearPTOSpeedCCWIsSupported, 10, 0x08 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearPTOSpeedCWIsSupported, 10, 0x10 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontHitchMotionIsSupported, 11, 0x01 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::FrontHitchPositionIsSupported, 11, 0x02 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearHitchMotionIsSupported, 12, 0x01 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::RearHitchPositionIsSupported, 12, 0x02 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedInForwardDirectionIsSupported, 13, 0x01 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedInReverseDirectionIsSupported, 13, 0x02 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedStartMotionIsSupported, 13, 0x04 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedStopMotionIsSupported, 13, 0x08 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedForwardSetByServerIsSupported, 13, 0x10 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedReverseSetByServerIsSupported, 13, 0x20 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::VehicleSpeedChangeDirectionIsSupported, 13, 0x40 },
+	{ ControlFunctionFunctionalities::TractorImplementManagementOptions::GuidanceCurvatureIsSupported, 14, 0x01 }
+};
+
 class TestControlFunctionFunctionalities : public ControlFunctionFunctionalities
 {
 public:
@@ -350,6 +383,9 @@ TEST_F(ControlFunctionFunctionalitiesTest, CFFunctionalitiesTest)
 	EXPECT_EQ(0, cfFunctionalitiesUnderTest.get_task_controller_geo_client_option());
 	cfFunctionalitiesUnderTest.set_task_controller_geo_client_option(125);
 	EXPECT_EQ(125, cfFunctionalitiesUnderTest.get_task_controller_geo_client_option());
+	// A client that only logs data has no control channels
+	cfFunctionalitiesUnderTest.set_task_controller_geo_client_option(0);
+	EXPECT_EQ(0, cfFunctionalitiesUnderTest.get_task_controller_geo_client_option());
 	cfFunctionalitiesUnderTest.set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TaskControllerGeoClient, 1, false);
 
 	// Test TC section control server functionalities
@@ -736,4 +772,132 @@ TEST_F(ControlFunctionFunctionalitiesTest, TramlineClientOptions)
 
 	CANHardwareInterface::stop();
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+}
+
+TEST_F(ControlFunctionFunctionalitiesTest, TractorImplementManagementServerOptionBits)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x01, 0, time_source);
+	TestControlFunctionFunctionalities cfFunctionalitiesUnderTest(internalECU);
+	cfFunctionalitiesUnderTest.set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TractorImplementManagementServer, 1, true);
+
+	std::vector<std::uint8_t> messageData;
+	for (const auto &expected : TIM_OPTION_BITS)
+	{
+		SCOPED_TRACE(static_cast<int>(expected.option));
+		cfFunctionalitiesUnderTest.set_tractor_implement_management_server_option_state(expected.option, true);
+		EXPECT_TRUE(cfFunctionalitiesUnderTest.get_tractor_implement_management_server_option_state(expected.option));
+
+		std::vector<std::uint8_t> expectedMessage = { 0xFF, 2, 0, 1, 0, 15, 1, static_cast<std::uint8_t>(expected.byteIndex + 1) };
+		expectedMessage.insert(expectedMessage.end(), expected.byteIndex, 0x00);
+		expectedMessage.push_back(expected.mask);
+		cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+		EXPECT_EQ(expectedMessage, messageData);
+
+		cfFunctionalitiesUnderTest.set_tractor_implement_management_server_option_state(expected.option, false);
+	}
+}
+
+TEST_F(ControlFunctionFunctionalitiesTest, TractorImplementManagementClientOptionBits)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x01, 0, time_source);
+	TestControlFunctionFunctionalities cfFunctionalitiesUnderTest(internalECU);
+	cfFunctionalitiesUnderTest.set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TractorImplementManagementClient, 1, true);
+
+	std::vector<std::uint8_t> messageData;
+	for (const auto &expected : TIM_OPTION_BITS)
+	{
+		SCOPED_TRACE(static_cast<int>(expected.option));
+		cfFunctionalitiesUnderTest.set_tractor_implement_management_client_option_state(expected.option, true);
+		EXPECT_TRUE(cfFunctionalitiesUnderTest.get_tractor_implement_management_client_option_state(expected.option));
+
+		std::vector<std::uint8_t> expectedMessage = { 0xFF, 2, 0, 1, 0, 16, 1, static_cast<std::uint8_t>(expected.byteIndex + 1) };
+		expectedMessage.insert(expectedMessage.end(), expected.byteIndex, 0x00);
+		expectedMessage.push_back(expected.mask);
+		cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+		EXPECT_EQ(expectedMessage, messageData);
+
+		cfFunctionalitiesUnderTest.set_tractor_implement_management_client_option_state(expected.option, false);
+	}
+}
+
+TEST_F(ControlFunctionFunctionalitiesTest, TractorImplementManagementAuxValveCount)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x01, 0, time_source);
+	TestControlFunctionFunctionalities cfFunctionalitiesUnderTest(internalECU);
+	cfFunctionalitiesUnderTest.set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TractorImplementManagementServer, 1, true);
+
+	std::vector<std::uint8_t> messageData;
+
+	// Valve 0 with state only and valve 5 with flow only are two valves
+	cfFunctionalitiesUnderTest.set_tractor_implement_management_server_aux_valve_option(0, true, false);
+	cfFunctionalitiesUnderTest.set_tractor_implement_management_server_aux_valve_option(5, false, true);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 15, 1, 9, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 2 }), messageData);
+
+	cfFunctionalitiesUnderTest.set_tractor_implement_management_server_aux_valve_option(0, false, false);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 15, 1, 9, 0x00, 0x08, 0, 0, 0, 0, 0, 0, 1 }), messageData);
+
+	cfFunctionalitiesUnderTest.set_tractor_implement_management_server_aux_valve_option(31, true, true);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 15, 1, 9, 0x00, 0x08, 0, 0, 0, 0, 0, 0xC0, 2 }), messageData);
+
+	cfFunctionalitiesUnderTest.set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TractorImplementManagementClient, 1, true);
+	cfFunctionalitiesUnderTest.set_tractor_implement_management_client_aux_valve_option(3, true, true);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 3, 0, 1, 0, 15, 1, 9, 0x00, 0x08, 0, 0, 0, 0, 0, 0xC0, 2, 16, 1, 9, 0xC0, 0, 0, 0, 0, 0, 0, 0, 1 }), messageData);
+}
+
+TEST_F(ControlFunctionFunctionalitiesTest, TaskControllerGeoServerOptions)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x01, 0, time_source);
+	TestControlFunctionFunctionalities cfFunctionalitiesUnderTest(internalECU);
+
+	using Options = ControlFunctionFunctionalities::TaskControllerGeoServerOptions;
+	std::vector<std::uint8_t> messageData;
+
+	// Options can't be set before the functionality is supported
+	cfFunctionalitiesUnderTest.set_task_controller_geo_server_number_of_control_channels(3);
+	cfFunctionalitiesUnderTest.set_task_controller_geo_server_option_state(Options::PolygonBasedPrescriptionMapsAreSupported, true);
+	EXPECT_EQ(0, cfFunctionalitiesUnderTest.get_task_controller_geo_server_number_of_control_channels());
+	EXPECT_FALSE(cfFunctionalitiesUnderTest.get_task_controller_geo_server_option_state(Options::PolygonBasedPrescriptionMapsAreSupported));
+
+	cfFunctionalitiesUnderTest.set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TaskControllerGeoServer, 1, true);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 9, 1, 1, 0x01 }), messageData);
+	EXPECT_EQ(1, cfFunctionalitiesUnderTest.get_task_controller_geo_server_number_of_control_channels());
+
+	// Option byte 1 is the number of control channels, option byte 2 holds the polygon bit
+	cfFunctionalitiesUnderTest.set_task_controller_geo_server_option_state(Options::PolygonBasedPrescriptionMapsAreSupported, true);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 9, 1, 2, 0x01, 0x01 }), messageData);
+
+	cfFunctionalitiesUnderTest.set_task_controller_geo_server_number_of_control_channels(3);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 9, 1, 2, 0x03, 0x01 }), messageData);
+
+	cfFunctionalitiesUnderTest.set_task_controller_geo_server_option_state(Options::PolygonBasedPrescriptionMapsAreSupported, false);
+	cfFunctionalitiesUnderTest.test_wrapper_get_message_content(messageData);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFF, 2, 0, 1, 0, 9, 1, 1, 0x03 }), messageData);
+	EXPECT_EQ(3, cfFunctionalitiesUnderTest.get_task_controller_geo_server_number_of_control_channels());
+
+	// A TC-GEO server can't report zero control channels
+	cfFunctionalitiesUnderTest.set_task_controller_geo_server_number_of_control_channels(0);
+	EXPECT_EQ(3, cfFunctionalitiesUnderTest.get_task_controller_geo_server_number_of_control_channels());
 }
