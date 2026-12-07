@@ -1634,11 +1634,13 @@ TEST_F(VirtualTerminalServerBusTest, ObjectPointerOfTheShownSoftKeyMaskIsChecked
 	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x08, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
 	EXPECT_TRUE(server->deletedObjectPools.empty());
 
-	// The missing object 99 deletes the pool
+	// The missing object 99 is refused right away as an invalid value (ISO 11783-6 4.6.11.5), so the pool is kept
 	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x63, 0x00, 0x00, 0x00 }, response));
-	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x07, changeSoftKeyMaskMessage));
-	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x24, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
-	EXPECT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(0x02, response.data[3]);
+	changeSoftKeyMaskMessages = 0;
+	count_responses_and_nacks(0x07, changeSoftKeyMaskMessages, nacks);
+	EXPECT_EQ(0U, changeSoftKeyMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
 }
 
 /// @brief Builds the object pool of AEF conformance test 12505 ("Invalid_VariableReference.iop")
