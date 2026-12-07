@@ -89,6 +89,45 @@ The read is cancelled and reaped when the plugin is closed, before its buffer
 and event are released. The CAN channel is reset before initialization so a
 previous process leaving it started does not prevent bit-timing configuration.
 
+Listing the Attached CAN Adapters
+---------------------------------
+
+Plugins that can find the CAN adapters attached to the system list them with a static
+:code:`get_available_devices()` function, so an application can let the user pick an adapter
+before creating the plugin. Each entry is a :code:`isobus::CANDeviceInfo` with:
+
+- :code:`name`: what to pass to the plugin to open the channel, like :code:`"can0"` for SocketCAN
+- :code:`serial`: identifies the adapter, and if the plugin can tell, the channel, across restarts; empty if unknown
+- :code:`description`: a human readable description, like the USB product name, or empty
+
+The format of :code:`name` and :code:`serial` is plugin-specific, and each plugin's
+:code:`get_available_devices()` documents it. To find the same adapter again after a restart, save
+:code:`serial` and :code:`name` and look up the entry whose :code:`serial` matches, since :code:`name`
+can change when adapters are plugged in in another order. If a plugin can't tell the channels of a
+multi-channel adapter apart, they share a serial, so match on :code:`serial` together with :code:`name` then.
+
+Plugins that can't list adapters don't provide the function. Currently it is provided by:
+
+- :code:`SocketCANInterface`: lists the interfaces in :code:`/sys/class/net` whose type is CAN
+  (:code:`ARPHRD_CAN`), physical and virtual, whether they are up or not. :code:`name` is the interface
+  name. For USB adapters, :code:`serial` and :code:`description` are the serial number and product name
+  of the USB device; for every channel but the first of a multi-channel adapter, the channel number the
+  driver reports (:code:`dev_port`, or :code:`dev_id` for older drivers) is appended, like
+  :code:`"0042003A:1"`. Otherwise :code:`description` is the kernel driver name, if any.
+
+.. code-block:: c++
+
+	const std::vector<isobus::CANDeviceInfo> devices = isobus::SocketCANInterface::get_available_devices();
+	for (const isobus::CANDeviceInfo &device : devices)
+	{
+		std::cout << device.name << ": " << device.description << " (serial " << device.serial << ")" << std::endl;
+	}
+
+	if (!devices.empty())
+	{
+		std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::SocketCANInterface>(devices.front().name);
+	}
+
 Using the Hardware Interface
 ----------------------------
 
