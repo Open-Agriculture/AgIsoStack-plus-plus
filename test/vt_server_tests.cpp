@@ -203,6 +203,10 @@ public:
 	std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws) override
 	{
 		abortInputCount++;
+		if (abortInputFindsNothing)
+		{
+			return NULL_OBJECT_ID; // Like a VT that opened no editor for the input
+		}
 		std::uint16_t id = ws->get_object_open_for_input();
 
 		if (NULL_OBJECT_ID == id)
@@ -336,6 +340,7 @@ public:
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> activeWorkingSetsWhenDeleted;
 	std::vector<Suspension> suspensions;
 	std::uint_fast8_t abortInputCount = 0;
+	bool abortInputFindsNothing = false;
 	std::uint_fast8_t identifyCount = 0;
 	std::uint16_t inputOpenOnlyInApp = NULL_OBJECT_ID; ///< An input the app has open without calling set_object_open_for_input(), like a VT built against an older stack
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolParseFinished;
@@ -6153,6 +6158,23 @@ TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectIsClose
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x92 }), functions_of(escFrames));
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames[1]));
 	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ESCCommandClosesAnInputTheApplicationDidNotAbort)
+{
+	server->abortInputFindsNothing = true;
+	send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const std::uint16_t openAfterESC = workingSet->get_object_open_for_input();
+	const auto selectFrames = send({ 0xA2, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Boolean 11
+
+	ASSERT_FALSE(escFrames.empty());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames.back()));
+	EXPECT_EQ(NULL_OBJECT_ID, openAfterESC);
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(selectFrames));
+	EXPECT_EQ(0x00, selectFrames[0].data[4]); // Not refused because another field is open
+	EXPECT_EQ(11, workingSet->get_object_open_for_input());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectCannotBeDisabled)

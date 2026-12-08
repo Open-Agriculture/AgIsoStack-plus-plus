@@ -298,6 +298,8 @@ namespace isobus
 			send_esc_message(openForInput, 0, workingSet->get_control_function());
 		}
 		const std::uint16_t aborted = abort_input(workingSet);
+		// The same for an input the application didn't close, so the mark doesn't outlive the focus
+		workingSet->set_object_open_for_input(NULL_OBJECT_ID);
 		workingSet->set_object_focus(NULL_OBJECT_ID);
 
 		if (NULL_OBJECT_ID != aborted)
@@ -309,9 +311,15 @@ namespace isobus
 			}
 			process_esc_macros(workingSet, aborted);
 		}
-		else if (NULL_OBJECT_ID != focus)
+		else
 		{
-			send_select_input_object_message(focus, false, false, workingSet->get_control_function());
+			// The ESC sent above for an input the application didn't close runs its macros as well
+			process_esc_macros(workingSet, openForInput);
+
+			if (NULL_OBJECT_ID != focus)
+			{
+				send_select_input_object_message(focus, false, false, workingSet->get_control_function());
+			}
 		}
 	}
 
@@ -3642,6 +3650,19 @@ namespace isobus
 			case Function::ESCCommand:
 			{
 				auto objectID = abort_input(managedWorkingSet);
+				const std::uint16_t stillOpen = managedWorkingSet->get_object_open_for_input();
+
+				if (NULL_OBJECT_ID != stillOpen)
+				{
+					// An application without an editor for the input the server marked open cannot abort it. The server closes
+					// the mark itself, or every later Select Input Object would be refused because another field is open (ISO 11783-6 F.9)
+					managedWorkingSet->set_object_open_for_input(NULL_OBJECT_ID);
+
+					if (NULL_OBJECT_ID == objectID)
+					{
+						objectID = stillOpen;
+					}
+				}
 				send_esc_response(objectID, NULL_OBJECT_ID == objectID ? get_bit(static_cast<std::uint8_t>(ESCErrorBit::NoInputFieldOpen)) : 0, message.get_source_control_function());
 				process_esc_macros(managedWorkingSet, objectID);
 			}
