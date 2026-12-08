@@ -26,6 +26,35 @@
 
 namespace isobus
 {
+#ifndef DISABLE_CAN_STACK_LOGGER
+	/// @brief Represents arbitrary string bytes as printable ASCII for logging.
+	/// @param value The original bytes, without assuming a text encoding.
+	/// @returns Printable bytes unchanged, backslashes doubled and other bytes as hexadecimal escapes.
+	static std::string escape_string_for_logging(const std::string &value)
+	{
+		constexpr char HEX_DIGITS[] = "0123456789ABCDEF";
+		std::string escaped;
+		for (const unsigned char byte : value)
+		{
+			if ('\\' == byte)
+			{
+				escaped += "\\\\";
+			}
+			else if ((0x20 <= byte) && (0x7E >= byte))
+			{
+				escaped.push_back(static_cast<char>(byte));
+			}
+			else
+			{
+				escaped += "\\x";
+				escaped.push_back(HEX_DIGITS[byte >> 4]);
+				escaped.push_back(HEX_DIGITS[byte & 0x0F]);
+			}
+		}
+		return escaped;
+	}
+#endif
+
 	/// @brief How deep macros may nest. The standard sets no limit, but each level takes about 2 KB of stack.
 	constexpr std::uint8_t MAX_NESTED_MACROS = 16;
 
@@ -751,10 +780,33 @@ namespace isobus
 
 	void VirtualTerminalServer::remove_object_pool(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
+		clear_object_pool(workingSet);
+		pendingObjectPoolDeletions.push_back({ workingSet, {} });
+	}
+
+	void VirtualTerminalServer::clear_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
 		deactivate_working_set(workingSet);
 		managedWorkingSetIopLoadStateMap.erase(workingSet);
 		workingSet->clear_object_pool_data({});
-		pendingObjectPoolDeletions.push_back({ workingSet, {} });
+	}
+
+	void VirtualTerminalServer::delete_failed_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+	                                                      std::uint16_t parentIDOfFaultingObject,
+	                                                      std::uint16_t faultingObjectID,
+	                                                      EndOfObjectPoolFailure &failure)
+	{
+		// After an error the VT deletes the whole pool, also the pool from before an update, and the working set can transfer it again (ISO 11783-6:2018 C.2.2, C.2.5, C.2.6).
+		// The faulting object and its parent are looked up before, as the pool is gone after this
+		LOG_ERROR("[VT Server]: Client %u object pool is deleted, because its End of Object Pool failed", workingSet->get_control_function()->get_address());
+		clear_object_pool(workingSet);
+		send_end_of_object_pool_response(false,
+		                                 parentIDOfFaultingObject,
+		                                 faultingObjectID,
+		                                 get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)),
+		                                 workingSet->get_control_function(),
+		                                 false,
+		                                 &failure);
 	}
 
 	void VirtualTerminalServer::report_shut_down_working_sets()
@@ -1917,7 +1969,7 @@ namespace isobus
 							}
 							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
-							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: %s", managedWorkingSet->get_control_function()->get_address(), objectIdToChange, escape_string_for_logging(newStringValue).c_str());
 							process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 						}
 					}
@@ -3503,7 +3555,7 @@ namespace isobus
 				get_low_byte(objectId),
 				get_high_byte(objectId),
 				static_cast<std::uint8_t>(isObjectSelected),
-				static_cast<std::uint8_t>(isObjectOpenForInput),
+				(get_vt_version_byte(get_version()) > 3) ? static_cast<std::uint8_t>(isObjectOpenForInput) : static_cast<std::uint8_t>(0xFF),
 				0xFF,
 				0xFF,
 				0xFF // Reserved TODO: TAN
@@ -3624,7 +3676,7 @@ namespace isobus
 		{
 			if (value.length() > 255)
 			{
-				LOG_WARNING("[VT Server] Truncated user input string value to the maximum of 255. The string was: " + value);
+				LOG_WARNING("[VT Server] Truncated user input string value to the maximum of 255. The string was: %s", escape_string_for_logging(value).c_str());
 			}
 
 			std::vector<std::uint8_t> buffer = {
@@ -4377,6 +4429,7 @@ namespace isobus
 			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
 			bool success;
 			EndOfObjectPoolFailure failure;
+			bool deleted; ///< The pool failed and was deleted from volatile memory
 		};
 		std::vector<ParsedWorkingSet> parsedWorkingSets;
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> selectableWorkingSets;
@@ -4393,6 +4446,7 @@ namespace isobus
 			{
 				ws->join_parsing_thread();
 				bool success = false;
+				bool deleted = false;
 
 				auto workingSetObject = ws->get_working_set_object();
 
@@ -4405,8 +4459,8 @@ namespace isobus
 					}
 					else
 					{
-						send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
-						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting the pool.");
+						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting and deleting the pool.");
+						deleted = true;
 					}
 				}
 				else
@@ -4433,20 +4487,26 @@ namespace isobus
 						selectableWorkingSets.push_back(ws);
 					}
 				}
-				parsedWorkingSets.push_back({ ws, success, failure });
+				if (deleted)
+				{
+					delete_failed_object_pool(ws, NULL_OBJECT_ID, NULL_OBJECT_ID, failure);
+				}
+				parsedWorkingSets.push_back({ ws, success, failure, deleted });
 			}
 			else if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail == processingState))
 			{
 				ws->join_parsing_thread();
+				bool deleted = false;
 				if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 				{
 					send_restored_object_pool_response(*ws, get_load_version_parse_error_bitfield());
 				}
 				else
 				{
-					send_end_of_object_pool_response(false, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
+					delete_failed_object_pool(ws, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), failure);
+					deleted = true;
 				}
-				parsedWorkingSets.push_back({ ws, false, failure });
+				parsedWorkingSets.push_back({ ws, false, failure, deleted });
 			}
 		}
 
@@ -4466,6 +4526,10 @@ namespace isobus
 				notify_focus_lost_if_removed(parsed.workingSet, true);
 			}
 			object_pool_parse_finished(parsed.workingSet, parsed.success);
+			if (parsed.deleted)
+			{
+				object_pool_deleted(parsed.workingSet);
+			}
 			report_suspension(parsed.workingSet, parsed.failure);
 		}
 	}
