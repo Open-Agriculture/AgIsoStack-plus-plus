@@ -55,6 +55,8 @@ namespace isobus
 		void close() override;
 
 		/// @brief Connects to the channel you specified in the constructor or with reconfigure()
+		/// @details Does nothing if the channel is already open, unless reading failed since, typically because the
+		/// device was unplugged: then the old handles are closed and the channel is opened again, without close() first.
 		void open() override;
 
 		/// @brief Returns why the last call to open() failed

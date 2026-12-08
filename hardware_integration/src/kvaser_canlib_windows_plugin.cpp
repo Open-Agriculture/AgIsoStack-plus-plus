@@ -242,7 +242,13 @@ namespace isobus
 
 		if (isOpen)
 		{
-			return;
+			if (!readFailed)
+			{
+				return;
+			}
+			// The handles belong to a device that is gone, typically unplugged, so the channel is opened again.
+			// The hardware interface doesn't read or write while get_is_valid() is false.
+			close();
 		}
 
 		const CanlibFunctions &canlib = get_canlib();
