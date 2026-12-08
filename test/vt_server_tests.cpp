@@ -4664,6 +4664,41 @@ TEST_F(VirtualTerminalServerOpenInputTest, HidingAContainerThatDoesNotHoldTheFoc
 	EXPECT_EQ(11, workingSet->get_object_focus());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, CommandsThatRepeatTheCurrentStateDoNotRepaint)
+{
+	std::uint32_t repaints = 0;
+	server->get_on_repaint_event_dispatcher().add_listener([&repaints](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+
+	// Working sets often send their state cyclically, so most of these commands change nothing
+	const auto showShownFrames = send({ 0xA0, 0x0A, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }); // Show Container 10, which is shown
+	EXPECT_EQ(0U, repaints);
+	const auto hideFrames = send({ 0xA0, 0x0A, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Hide Container 10
+	EXPECT_EQ(1U, repaints);
+	const auto hideHiddenFrames = send({ 0xA0, 0x0A, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Hide Container 10 again
+	EXPECT_EQ(1U, repaints);
+	const auto sameValueFrames = send({ 0xA8, 0x14, 0x00, 0xFF, 0x05, 0x00, 0x00, 0x00 }); // Set Input Number 20 to 5, its value
+	EXPECT_EQ(1U, repaints);
+	const auto newValueFrames = send({ 0xA8, 0x14, 0x00, 0xFF, 0x07, 0x00, 0x00, 0x00 }); // Set Input Number 20 to 7
+	EXPECT_EQ(2U, repaints);
+	const auto repeatedValueFrames = send({ 0xA8, 0x14, 0x00, 0xFF, 0x07, 0x00, 0x00, 0x00 }); // Set Input Number 20 to 7 again
+	EXPECT_EQ(2U, repaints);
+
+	// Every command is still answered without an error
+	for (const auto &frames : { showShownFrames, hideFrames, hideHiddenFrames })
+	{
+		ASSERT_FALSE(frames.empty());
+		EXPECT_EQ(0xA0, frames[0].data[0]);
+		EXPECT_EQ(0x00, frames[0].data[4]);
+	}
+	for (const auto &frames : { sameValueFrames, newValueFrames, repeatedValueFrames })
+	{
+		ASSERT_EQ((std::vector<std::uint8_t>{ 0xA8 }), functions_of(frames));
+		EXPECT_EQ(0x00, frames[0].data[3]);
+	}
+	EXPECT_TRUE(std::static_pointer_cast<Container>(workingSet->get_object_by_id(10))->get_hidden());
+	EXPECT_EQ(7U, input_number_value());
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheSoftKeyMaskDeselectsTheFocusedKey)
 {
 	workingSet->set_object_focus(501);
