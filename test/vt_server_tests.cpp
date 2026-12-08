@@ -4699,6 +4699,74 @@ TEST_F(VirtualTerminalServerOpenInputTest, CommandsThatRepeatTheCurrentStateDoNo
 	EXPECT_EQ(7U, input_number_value());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, OtherCommandsThatRepeatTheCurrentStateDoNotRepaint)
+{
+	add_command_check_objects();
+	std::uint32_t repaints = 0;
+	server->get_on_repaint_event_dispatcher().add_listener([&repaints](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+
+	// Each command is sent with the current state, then a new one, then the new one again: only the second repaints
+	auto inputNumber = std::static_pointer_cast<InputNumber>(workingSet->get_object_by_id(20));
+	const std::uint8_t enabled = inputNumber->get_option2(InputNumber::Options2::Enabled) ? 0x01 : 0x00;
+	const std::uint8_t toggled = (0x01 == enabled) ? 0x00 : 0x01;
+	std::vector<std::vector<CANMessageFrame>> enableFrames;
+	for (const std::uint8_t state : { enabled, toggled, toggled })
+	{
+		enableFrames.push_back(send({ 0xA1, 0x14, 0x00, state, 0xFF, 0xFF, 0xFF, 0xFF })); // Enable/Disable Input Number 20
+	}
+	EXPECT_EQ(1U, repaints);
+	EXPECT_EQ(0x01 == toggled, inputNumber->get_option2(InputNumber::Options2::Enabled));
+
+	std::vector<std::vector<CANMessageFrame>> stringFrames;
+	stringFrames.push_back(send({ 0xB3, 0x3C, 0x00, 0x02, 0x00, 'A', 'B', 0xFF })); // Change String Value of String Variable 60 to "AB", its value
+	stringFrames.push_back(send({ 0xB3, 0x3C, 0x00, 0x02, 0x00, 'C', 'D', 0xFF })); // to "CD"
+	stringFrames.push_back(send({ 0xB3, 0x3C, 0x00, 0x01, 0x00, 'C', 0xFF, 0xFF })); // to "C", which is padded to "C "
+	stringFrames.push_back(send({ 0xB3, 0x3C, 0x00, 0x02, 0x00, 'C', ' ', 0xFF })); // to "C " again
+	EXPECT_EQ(3U, repaints);
+	EXPECT_EQ("C ", string_variable_value(60));
+
+	std::vector<std::vector<CANMessageFrame>> positionFrames;
+	for (const std::uint8_t x : { 0x00, 0x05, 0x05 })
+	{
+		receive_tp_from_client(internalECU, client, { 0xB4, 0xE8, 0x03, 0x0A, 0x00, x, 0x00, 0x00, 0x00 }); // Change Child Position of Container 10 in Data Mask 1000
+		positionFrames.push_back(read_vt_frames());
+	}
+	EXPECT_EQ(4U, repaints);
+
+	std::vector<std::vector<CANMessageFrame>> attributeFrames;
+	for (const std::uint8_t colour : { 0x00, 0x05, 0x05 })
+	{
+		attributeFrames.push_back(send({ 0xAF, 0xE8, 0x03, 0x01, colour, 0x00, 0x00, 0x00 })); // Change Attribute: background colour of Data Mask 1000
+	}
+	EXPECT_EQ(5U, repaints);
+
+	// Every command is still answered without an error
+	for (const auto &frames : enableFrames)
+	{
+		ASSERT_FALSE(frames.empty());
+		EXPECT_EQ(0xA1, frames[0].data[0]);
+		EXPECT_EQ(0x00, frames[0].data[4]);
+	}
+	for (const auto &frames : stringFrames)
+	{
+		ASSERT_FALSE(frames.empty());
+		EXPECT_EQ(0xB3, frames[0].data[0]);
+		EXPECT_EQ(0x00, frames[0].data[5]);
+	}
+	for (const auto &frames : positionFrames)
+	{
+		ASSERT_FALSE(frames.empty());
+		EXPECT_EQ(0xB4, frames[0].data[0]);
+		EXPECT_EQ(0x00, frames[0].data[5]);
+	}
+	for (const auto &frames : attributeFrames)
+	{
+		ASSERT_FALSE(frames.empty());
+		EXPECT_EQ(0xAF, frames[0].data[0]);
+		EXPECT_EQ(0x00, frames[0].data[4]);
+	}
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheSoftKeyMaskDeselectsTheFocusedKey)
 {
 	workingSet->set_object_focus(501);

@@ -1734,36 +1734,56 @@ namespace isobus
 							case VirtualTerminalObjectType::InputBoolean:
 							{
 								auto inputBoolean = std::static_pointer_cast<InputBoolean>(lTargetObject);
+								const bool stateChanged = (enable != inputBoolean->get_enabled());
 								inputBoolean->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
+
+								if (stateChanged)
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
 							}
 							break;
 
 							case VirtualTerminalObjectType::InputList:
 							{
 								auto inputList = std::static_pointer_cast<InputList>(lTargetObject);
+								const bool stateChanged = (enable != inputList->get_option(InputList::Options::Enabled));
 								inputList->set_option(InputList::Options::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
+
+								if (stateChanged)
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
 							}
 							break;
 
 							case VirtualTerminalObjectType::InputString:
 							{
 								auto inputString = std::static_pointer_cast<InputString>(lTargetObject);
+								const bool stateChanged = (enable != inputString->get_enabled());
 								inputString->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
+
+								if (stateChanged)
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
 							}
 							break;
 
 							case VirtualTerminalObjectType::InputNumber:
 							{
 								auto inputNumber = std::static_pointer_cast<InputNumber>(lTargetObject);
+								const bool stateChanged = (enable != inputNumber->get_option2(InputNumber::Options2::Enabled));
 								inputNumber->set_option2(InputNumber::Options2::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-								onRepaintEventDispatcher.call(managedWorkingSet);
+
+								if (stateChanged)
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
 							}
 							break;
 
@@ -1773,9 +1793,14 @@ namespace isobus
 								if (get_vt_version_byte(get_version()) > 3)
 								{
 									auto button = std::static_pointer_cast<Button>(lTargetObject);
+									const bool stateChanged = (enable == button->get_option(Button::Options::Disabled));
 									button->set_option(Button::Options::Disabled, !enable);
 									send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-									onRepaintEventDispatcher.call(managedWorkingSet);
+
+									if (stateChanged)
+									{
+										onRepaintEventDispatcher.call(managedWorkingSet);
+									}
 								}
 								else
 								{
@@ -2042,7 +2067,12 @@ namespace isobus
 									break;
 							}
 							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
-							onRepaintEventDispatcher.call(managedWorkingSet);
+
+							// Both are padded to the object's length, so a resent value compares equal
+							if (newStringValue != currentValue)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: %s", managedWorkingSet->get_control_function()->get_address(), objectIdToChange, escape_string_for_logging(newStringValue).c_str());
 							process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 						}
@@ -2120,6 +2150,7 @@ namespace isobus
 						if (nullptr != targetObject)
 						{
 							bool wasFound = false;
+							bool positionChanged = false;
 
 							// If a parent object includes the child object multiple times, then each instance will be moved
 							for (std::uint16_t i = 0; i < parentObject->get_number_children(); i++)
@@ -2127,10 +2158,18 @@ namespace isobus
 								if (objectID == parentObject->get_child_id(i))
 								{
 									wasFound = true;
+									positionChanged = positionChanged ||
+									  (static_cast<std::int16_t>(newXPosition) != parentObject->get_child_x(i)) ||
+									  (static_cast<std::int16_t>(newYPosition) != parentObject->get_child_y(i));
 									parentObject->set_child_x(i, newXPosition);
 									parentObject->set_child_y(i, newYPosition);
-									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
+							}
+
+							// Requested once for all the instances
+							if (positionChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
 
 							if (wasFound)
@@ -2187,6 +2226,11 @@ namespace isobus
 
 				if ((NULL_OBJECT_ID != objectID) && (nullptr != targetObject))
 				{
+					// Compared as stored, since not every attribute is stored the way it is sent. If it can't be read, the
+					// repaint is requested as before.
+					std::uint32_t storedBefore = 0;
+					const bool readBefore = targetObject->get_attribute(attributeID, storedBefore);
+
 					if (is_value_in_use_by_open_input(managedWorkingSet, objectID, false))
 					{
 						LOG_WARNING("[VT Server]: Client %u change attribute command: object %u is open for input", managedWorkingSet->get_control_function()->get_address(), objectID);
@@ -2202,7 +2246,12 @@ namespace isobus
 						send_change_attribute_response(objectID, 0, data.at(3), message.get_source_control_function());
 						notify_focus_lost_if_removed(managedWorkingSet);
 						LOG_DEBUG("[VT Server]: Client %u changed object %u attribute %u to %u", managedWorkingSet->get_control_function()->get_address(), objectID, attributeID, attributeData);
-						onRepaintEventDispatcher.call(managedWorkingSet);
+
+						std::uint32_t storedAfter = 0;
+						if ((!readBefore) || (!targetObject->get_attribute(attributeID, storedAfter)) || (storedBefore != storedAfter))
+						{
+							onRepaintEventDispatcher.call(managedWorkingSet);
+						}
 						process_macro(targetObject, EventID::OnChangeAttribute, targetObject->get_object_type(), managedWorkingSet);
 					}
 					else
