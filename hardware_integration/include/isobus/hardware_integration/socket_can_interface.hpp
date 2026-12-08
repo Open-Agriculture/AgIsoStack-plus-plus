@@ -11,6 +11,7 @@
 #define SOCKET_CAN_INTERFACE_HPP
 
 #include <string>
+#include <vector>
 
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
 #include "isobus/isobus/can_hardware_abstraction.hpp"
@@ -72,6 +73,17 @@ namespace isobus
 		/// @brief Returns why the socket last failed to open, or why it was closed because the interface went down
 		/// @returns A description of the failure, or an empty string if nothing has failed since the last open()
 		std::string get_last_error() const override;
+
+		/// @brief Lists the CAN interfaces of the system, read from /sys/class/net
+		/// @details Includes physical and virtual (vcan) interfaces, whether they are up or not.
+		/// `name` is the interface name, like "can0". For USB adapters, `serial` and `description` are
+		/// the serial number and the product name of the USB device. A USB adapter with several CAN
+		/// channels has one serial number, so for every channel but the first the channel number the
+		/// driver reports in `dev_port` or `dev_id` is appended, like "0042003A:1" for the second channel.
+		/// Drivers that don't number their channels give every channel the plain serial number.
+		/// For other interfaces `serial` is empty and the description is the kernel driver name, if any.
+		/// @returns The CAN interfaces sorted by name, which can be passed to the constructor or set_name()
+		static std::vector<CANDeviceInfo> get_available_devices();
 
 	private:
 		/// @brief Closes the socket, then stores and logs why opening it failed

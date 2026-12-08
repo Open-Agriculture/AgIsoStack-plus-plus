@@ -194,6 +194,7 @@ namespace isobus
 	{
 		// Merged into the current object tree, so objects added to it while the thread ran stay.
 		// The parsed objects are in ID order, so replacedObjects stays sorted.
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		replacedObjects.clear();
 		for (const auto &object : objectPoolParser->get_object_tree())
 		{
@@ -297,9 +298,12 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::clear_object_pool_data(CANLibBadge<VirtualTerminalServer>)
 	{
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
+		// A new object pool starts with the default colour mapping (ISO 11783-6:2018 B.17)
+		reset_colour_map();
 		workingSetID = NULL_OBJECT_ID;
 		focusedObject.store(NULL_OBJECT_ID);
 		openForInputObject.store(NULL_OBJECT_ID);
@@ -308,9 +312,16 @@ namespace isobus
 		objectPoolTransferDropped = false;
 
 		// A new object pool needs a new Preferred Assignment (ISO 11783-6 J.7.7)
-		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
-		preferredAuxiliaryAssignments.clear();
-		wasPreferredAssignmentReceived = false;
+		{
+			const std::lock_guard<std::mutex> auxiliaryLock(auxiliaryControlMutex);
+			preferredAuxiliaryAssignments.clear();
+			wasPreferredAssignmentReceived = false;
+		}
+	}
+
+	std::unique_lock<std::mutex> VirtualTerminalServerManagedWorkingSet::lock_object_tree()
+	{
+		return std::unique_lock<std::mutex>(objectTreeMutex);
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_transfer_dropped()
