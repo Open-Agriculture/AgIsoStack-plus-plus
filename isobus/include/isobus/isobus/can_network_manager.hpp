@@ -138,6 +138,8 @@ namespace isobus
 		/// If you don't specify a destination (or use nullptr) you message will be sent as a broadcast
 		/// if it is valid to do so.
 		/// You can also get a callback on success or failure of the transmit.
+		/// While the source is in the silence after claiming its address (see
+		/// InternalControlFunction::is_in_post_claim_quiet_period()), the message is copied and sent after the silence.
 		/// @param[in] parameterGroupNumber The PGN to use when sending the message
 		/// @param[in] dataBuffer A pointer to the data buffer to send from
 		/// @param[in] dataLength The size of the message to send
@@ -366,6 +368,9 @@ namespace isobus
 		/// @brief Processes the internal transmitted message queue
 		void process_tx_messages();
 
+		/// @brief Sends the messages held back during the silence after an address claim, once their source may send again
+		void send_deferred_messages();
+
 		/// @brief Checks to see if any control function didn't claim during a round of
 		/// address claiming and removes it if needed.
 		void prune_inactive_control_functions();
@@ -413,6 +418,21 @@ namespace isobus
 		std::list<std::shared_ptr<PartneredControlFunction>> partneredControlFunctions; ///< A list of the partnered control functions
 		std::vector<std::shared_ptr<PartneredControlFunction>> partnersComingOnline; ///< Partners that came online since the last update(), whose state callbacks it still has to make
 		mutable RecursiveMutex controlFunctionsMutex; ///< Mutex to protect access to controlFunctionTable, internalControlFunctions, and partneredControlFunctions. Recursive, because the address claiming that runs under it looks up the table through get_control_function().
+
+		/// @brief A message held back while its source stays silent after claiming its address
+		struct DeferredMessage
+		{
+			std::uint32_t parameterGroupNumber; ///< The PGN of the message
+			std::vector<std::uint8_t> data; ///< A copy of the payload
+			std::shared_ptr<InternalControlFunction> source; ///< The control function that sends the message
+			std::shared_ptr<ControlFunction> destination; ///< The destination, or nullptr for a broadcast
+			CANIdentifier::CANPriority priority; ///< The CAN priority of the message
+			TransmitCompleteCallback transmitCompleteCallback; ///< The callback for when the message is sent or fails to send
+			void *parentPointer; ///< The context of the callback
+		};
+		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< The number of messages that can be held back, sending more fails
+		std::vector<DeferredMessage> deferredMessages; ///< Messages held back during the silence after an address claim
+		Mutex deferredMessagesMutex; ///< Protects deferredMessages
 
 		std::list<ParameterGroupNumberCallbackData> protocolPGNCallbacks; ///< A list of PGN callback registered by CAN protocols
 		Queue<std::shared_ptr<CANMessage>> receivedMessageQueue; ///< A queue of received messages to process

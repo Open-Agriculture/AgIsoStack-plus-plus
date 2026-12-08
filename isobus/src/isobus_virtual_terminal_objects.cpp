@@ -10,6 +10,7 @@
 #include "isobus/isobus/can_stack_logger.hpp"
 
 #include <cstring>
+#include <limits>
 
 namespace isobus
 {
@@ -5850,6 +5851,13 @@ namespace isobus
 				}
 				break;
 
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
+					retVal = true;
+				}
+				break;
+
 				default:
 				{
 					// Do nothing, return false
@@ -7027,6 +7035,12 @@ namespace isobus
 		validationType = newValidationType;
 	}
 
+	bool InputAttributes::is_character_valid(std::uint8_t character) const
+	{
+		const bool listed = (std::string::npos != validationString.find(static_cast<char>(character)));
+		return (ValidationType::ValidCharactersAreListed == validationType) ? listed : !listed;
+	}
+
 	VirtualTerminalObjectType ExtendedInputAttributes::get_object_type() const
 	{
 		return VirtualTerminalObjectType::ExtendedInputAttributes;
@@ -7098,6 +7112,78 @@ namespace isobus
 	void ExtendedInputAttributes::set_validation_type(ValidationType value)
 	{
 		validationType = value;
+	}
+
+	void ExtendedInputAttributes::add_character_range(std::uint8_t codePlane, std::uint16_t firstCharacter, std::uint16_t lastCharacter)
+	{
+		if (firstCharacter > lastCharacter)
+		{
+			std::swap(firstCharacter, lastCharacter);
+		}
+
+		bool added = false;
+
+		for (auto &plane : codePlanes)
+		{
+			if ((!added) && (plane.number == codePlane))
+			{
+				plane.characterRanges.push_back({ firstCharacter, lastCharacter });
+				added = true;
+			}
+		}
+
+		if (!added)
+		{
+			CodePlane newPlane;
+			newPlane.number = codePlane;
+			newPlane.characterRanges.push_back({ firstCharacter, lastCharacter });
+			codePlanes.push_back(newPlane);
+		}
+	}
+
+	std::uint8_t ExtendedInputAttributes::get_code_plane_number(std::uint8_t index) const
+	{
+		return (index < codePlanes.size()) ? codePlanes[index].number : 0;
+	}
+
+	std::vector<ExtendedInputAttributes::CharacterRange> ExtendedInputAttributes::get_character_ranges(std::uint8_t codePlane) const
+	{
+		std::vector<CharacterRange> retVal;
+
+		for (const auto &plane : codePlanes)
+		{
+			if (plane.number == codePlane)
+			{
+				retVal.insert(retVal.end(), plane.characterRanges.begin(), plane.characterRanges.end());
+			}
+		}
+		return retVal;
+	}
+
+	bool ExtendedInputAttributes::is_character_valid(std::uint8_t codePlane, std::uint16_t character) const
+	{
+		bool listed = false;
+
+		for (const auto &plane : codePlanes)
+		{
+			if (plane.number == codePlane)
+			{
+				for (const auto &range : plane.characterRanges)
+				{
+					if ((character >= range.firstCharacter) && (character <= range.lastCharacter))
+					{
+						listed = true;
+						break;
+					}
+				}
+			}
+		}
+		return (ValidationType::ValidCharactersAreListed == validationType) ? listed : !listed;
+	}
+
+	bool ExtendedInputAttributes::is_code_point_valid(std::uint32_t codePoint) const
+	{
+		return is_character_valid(static_cast<std::uint8_t>((codePoint >> 16) & 0xFFU), static_cast<std::uint16_t>(codePoint & 0xFFFFU));
 	}
 
 	VirtualTerminalObjectType ObjectPointer::get_object_type() const
@@ -8040,6 +8126,149 @@ namespace isobus
 	void GraphicsContext::set_transparency_colour(std::uint8_t value)
 	{
 		transparencyColour = value;
+	}
+
+	ObjectLabelReferenceList::ObjectLabel::ObjectLabel(std::uint16_t labelledObject, std::uint16_t labelString, std::uint8_t labelFontType, std::uint16_t labelGraphic) :
+	  objectID(labelledObject),
+	  stringVariableID(labelString),
+	  graphicID(labelGraphic),
+	  fontType(labelFontType)
+	{
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_object_id() const
+	{
+		return objectID;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_string_variable_id() const
+	{
+		return stringVariableID;
+	}
+
+	std::uint8_t ObjectLabelReferenceList::ObjectLabel::get_font_type() const
+	{
+		return fontType;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_graphic_id() const
+	{
+		return graphicID;
+	}
+
+	VirtualTerminalObjectType ObjectLabelReferenceList::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ObjectLabelRefrenceList;
+	}
+
+	std::uint32_t ObjectLabelReferenceList::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ObjectLabelReferenceList::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ObjectLabelReferenceList::set_attribute(std::uint8_t, std::uint32_t, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		returnedError = AttributeError::InvalidAttributeID;
+		return false;
+	}
+
+	bool ObjectLabelReferenceList::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = false;
+
+		if (attributeID < static_cast<std::uint8_t>(AttributeName::NumberOfAttributes))
+		{
+			switch (static_cast<AttributeName>(attributeID))
+			{
+				case AttributeName::Type:
+				{
+					returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::NumberOfLabelledObjects:
+				{
+					returnedAttributeData = get_number_of_labelled_objects();
+					retVal = true;
+				}
+				break;
+
+				default:
+				{
+					// Do nothing return false
+				}
+				break;
+			}
+		}
+		return retVal;
+	}
+
+	bool ObjectLabelReferenceList::add_label(const ObjectLabel &label)
+	{
+		bool retVal = false;
+		const auto position = find_label(label.get_object_id());
+
+		if (((labels.end() == position) || (position->get_object_id() != label.get_object_id())) &&
+		    (labels.size() < std::numeric_limits<std::uint16_t>::max()))
+		{
+			labels.insert(position, label);
+			retVal = true;
+		}
+		return retVal;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::get_number_of_labelled_objects() const
+	{
+		return static_cast<std::uint16_t>(labels.size());
+	}
+
+	const ObjectLabelReferenceList::ObjectLabel *ObjectLabelReferenceList::get_label_at(std::uint16_t index) const
+	{
+		const ObjectLabel *retVal = nullptr;
+
+		if (index < labels.size())
+		{
+			retVal = &labels[index];
+		}
+		return retVal;
+	}
+
+	const ObjectLabelReferenceList::ObjectLabel *ObjectLabelReferenceList::get_label(std::uint16_t labelledObjectID) const
+	{
+		const ObjectLabel *retVal = nullptr;
+		const auto position = find_label(labelledObjectID);
+
+		if ((labels.end() != position) && (position->get_object_id() == labelledObjectID))
+		{
+			retVal = &(*position);
+		}
+		return retVal;
+	}
+
+	bool ObjectLabelReferenceList::change_label(const ObjectLabel &label)
+	{
+		bool retVal = false;
+		const auto position = find_label(label.get_object_id());
+
+		if ((labels.end() != position) && (position->get_object_id() == label.get_object_id()))
+		{
+			labels[static_cast<std::size_t>(position - labels.begin())] = label;
+			retVal = true;
+		}
+		return retVal;
+	}
+
+	std::vector<ObjectLabelReferenceList::ObjectLabel>::const_iterator ObjectLabelReferenceList::find_label(std::uint16_t labelledObjectID) const
+	{
+		return std::lower_bound(labels.begin(), labels.end(), labelledObjectID, [](const ObjectLabel &label, std::uint16_t objectID) {
+			return label.get_object_id() < objectID;
+		});
 	}
 
 	VirtualTerminalObjectType WindowMask::get_object_type() const
@@ -9155,6 +9384,10 @@ namespace isobus
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
+			case AttributeName::Type:
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+				return true;
+
 			case AttributeName::Width:
 				returnedAttributeData = width;
 				return true;
@@ -9169,6 +9402,10 @@ namespace isobus
 
 			case AttributeName::Options:
 				returnedAttributeData = optionsBitfield;
+				return true;
+
+			case AttributeName::Value:
+				returnedAttributeData = graphicID;
 				return true;
 
 			default:
