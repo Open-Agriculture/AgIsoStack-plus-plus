@@ -3,6 +3,7 @@
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/hardware_integration/vector_asc_logger.hpp"
 #include "isobus/hardware_integration/virtual_can_plugin.hpp"
+#include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/system_timing.hpp"
 
 #ifdef ISOBUS_SOCKETCAN_AVAILABLE
@@ -197,6 +198,110 @@ TEST(HARDWARE_INTERFACE_TESTS, FrameListenerCanCallTheInterface)
 	CANHardwareInterface::set_number_of_can_channels(0);
 }
 
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+/// @brief A driver that receives frames back to back for as long as the test lets it
+class StreamingPlugin : public CANHardwarePlugin
+{
+public:
+	std::string get_name() const override
+	{
+		return "Streaming";
+	}
+	bool get_is_valid() const override
+	{
+		return isOpen;
+	}
+	void close() override
+	{
+		isOpen = false;
+	}
+	void open() override
+	{
+		isOpen = true;
+	}
+	bool read_frame(CANMessageFrame &frame) override
+	{
+		if (!streaming)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			return false;
+		}
+		frame = {};
+		frame.identifier = 0x613;
+		frame.dataLength = 1;
+		framesRead++;
+		return true;
+	}
+
+	/// @brief Waits until the driver has read the given number of frames, or stopped streaming
+	/// @param[in] count The number of frames to wait for
+	void wait_for_frames_read(std::size_t count) const
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (streaming && (framesRead < count) && (std::chrono::steady_clock::now() < deadline))
+		{
+			std::this_thread::yield();
+		}
+	}
+	bool write_frame(const CANMessageFrame &) override
+	{
+		return true;
+	}
+	std::string get_last_error() const override
+	{
+		return "";
+	}
+
+	std::atomic_bool streaming = { true };
+	std::atomic_size_t framesRead = { 0 }; ///< Every frame read is pushed to the receive queue, so this counts the pushes
+
+private:
+	std::atomic_bool isOpen = { false };
+};
+
+TEST(HARDWARE_INTERFACE_TESTS, UpdateReturnsWhileTheDriverKeepsReceiving)
+{
+	static constexpr std::size_t QUEUE_CAPACITY = 40;
+	auto device = std::make_shared<StreamingPlugin>();
+	CANHardwareInterface::set_number_of_can_channels(1, QUEUE_CAPACITY);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+	CANHardwareInterface::start(false);
+
+	// The queue holds QUEUE_CAPACITY - 1 frames. Handing on a frame waits until the receive thread has
+	// filled the queue again, so it never runs empty, whatever the scheduler does.
+	static constexpr std::size_t QUEUE_FILL = QUEUE_CAPACITY - 1;
+	auto framesHandedOn = std::make_shared<std::atomic_size_t>(0);
+	CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([framesHandedOn, device](const CANMessageFrame &) {
+		const std::size_t handedOn = ++(*framesHandedOn);
+		device->wait_for_frames_read(handedOn + QUEUE_FILL);
+	});
+	device->wait_for_frames_read(QUEUE_FILL);
+
+	auto finished = std::make_shared<std::promise<bool>>();
+	std::future<bool> result = finished->get_future();
+	std::thread([finished]() {
+		finished->set_value(CANHardwareInterface::update());
+	}).detach();
+	EXPECT_EQ(std::future_status::ready, result.wait_for(std::chrono::seconds(10)));
+	EXPECT_LE(framesHandedOn->load(), QUEUE_CAPACITY);
+
+	// Lets an update() that never returned finish, so the interface can be stopped
+	device->streaming = false;
+	EXPECT_TRUE(result.get()) << "update() stopped at its limit, so it reports frames left queued";
+
+	// Once the driver stops receiving, the queue drains and update() reports nothing left
+	bool framesLeftQueued = true;
+	for (std::size_t i = 0; (i < 10) && framesLeftQueued; i++)
+	{
+		framesLeftQueued = CANHardwareInterface::update();
+	}
+	EXPECT_FALSE(framesLeftQueued);
+	EXPECT_FALSE(CANHardwareInterface::update());
+	CANHardwareInterface::stop();
+	CANHardwareInterface::set_number_of_can_channels(0);
+}
+#endif
+
 TEST(HARDWARE_INTERFACE_TESTS, MessageFrameSentEventListener)
 {
 	auto receiver = std::make_shared<VirtualCANPlugin>();
@@ -346,6 +451,59 @@ TEST(HARDWARE_INTERFACE_TESTS, StopSetsStartedFalseInNonThreadingMode)
 	CANHardwareInterface::stop();
 	EXPECT_FALSE(CANHardwareInterface::is_running());
 }
+
+#ifndef DISABLE_CAN_STACK_LOGGER
+namespace
+{
+	class TransmitErrorCounter : public CANStackLogger
+	{
+	public:
+		void sink_CAN_stack_log(LoggingLevel, const std::string &text) override
+		{
+			if (std::string::npos != text.find("Cannot transmit message before interface is started"))
+			{
+				count++;
+			}
+		}
+
+		int count = 0;
+	};
+}
+
+TEST(HARDWARE_INTERFACE_TESTS, TransmitBeforeStartIsLoggedOncePerStop)
+{
+	TransmitErrorCounter logger;
+	CANStackLogger::set_can_stack_logger_sink(&logger);
+	CANStackLogger::set_log_level(CANStackLogger::LoggingLevel::Error);
+
+	auto device = std::make_shared<VirtualCANPlugin>();
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+	CANHardwareInterface::start();
+	CANHardwareInterface::stop();
+
+	CANMessageFrame frame = {};
+	frame.channel = 0;
+
+	// Applications keep sending periodic messages after the interface stopped, for example when the adapter was unplugged
+	for (int i = 0; i < 3; i++)
+	{
+		EXPECT_FALSE(CANHardwareInterface::transmit_can_frame(frame));
+	}
+	EXPECT_EQ(1, logger.count);
+
+	// After the next start and stop, it is logged again
+	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+	CANHardwareInterface::start();
+	CANHardwareInterface::stop();
+	EXPECT_FALSE(CANHardwareInterface::transmit_can_frame(frame));
+	EXPECT_FALSE(CANHardwareInterface::transmit_can_frame(frame));
+	EXPECT_EQ(2, logger.count);
+
+	CANStackLogger::set_can_stack_logger_sink(nullptr);
+	CANStackLogger::set_log_level(CANStackLogger::LoggingLevel::Info);
+}
+#endif
 
 TEST(HARDWARE_INTERFACE_TESTS, VerifyStartedFlagBehaviorInNonThreadingMode)
 {

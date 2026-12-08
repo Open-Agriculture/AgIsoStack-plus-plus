@@ -73,6 +73,13 @@ namespace isobus
 		controlFunction->pgnRequestProtocol.reset();
 		heartBeatInterfaces.at(controlFunction->get_can_port())->on_destroyed_internal_control_function(controlFunction);
 		internalControlFunctions.erase(std::remove(internalControlFunctions.begin(), internalControlFunctions.end(), controlFunction), internalControlFunctions.end());
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			deferredMessages.erase(std::remove_if(deferredMessages.begin(),
+			                                      deferredMessages.end(),
+			                                      [&controlFunction](const DeferredMessage &message) { return message.source == controlFunction; }),
+			                       deferredMessages.end());
+		}
 		deactivate_control_function(std::static_pointer_cast<ControlFunction>(controlFunction));
 	}
 
@@ -168,13 +175,37 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (((nullptr != dataBuffer) ||
-		     (nullptr != frameChunkCallback)) &&
-		    (dataLength > 0) &&
-		    (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH) &&
-		    (nullptr != sourceControlFunction) &&
-		    ((parameterGroupNumber == static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) ||
-		     (sourceControlFunction->get_address_valid())))
+		if ((nullptr != sourceControlFunction) &&
+		    (parameterGroupNumber != static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) &&
+		    sourceControlFunction->is_in_post_claim_quiet_period())
+		{
+			// Hold the message back until the source may send again, so that a response to a request is not lost
+			if ((nullptr != dataBuffer) &&
+			    (nullptr == frameChunkCallback) &&
+			    (dataLength > 0) &&
+			    (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH))
+			{
+				LOCK_GUARD(Mutex, deferredMessagesMutex);
+				if (deferredMessages.size() < MAX_DEFERRED_MESSAGES)
+				{
+					deferredMessages.push_back({ parameterGroupNumber,
+					                             std::vector<std::uint8_t>(dataBuffer, dataBuffer + dataLength),
+					                             sourceControlFunction,
+					                             destinationControlFunction,
+					                             priority,
+					                             transmitCompleteCallback,
+					                             parentPointer });
+					retVal = true;
+				}
+			}
+		}
+		else if (((nullptr != dataBuffer) ||
+		          (nullptr != frameChunkCallback)) &&
+		         (dataLength > 0) &&
+		         (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH) &&
+		         (nullptr != sourceControlFunction) &&
+		         ((parameterGroupNumber == static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) ||
+		          (sourceControlFunction->get_address_valid())))
 		{
 			std::unique_ptr<CANMessageData> messageData;
 			if (nullptr != frameChunkCallback)
@@ -231,6 +262,48 @@ namespace isobus
 		return retVal;
 	}
 
+	void CANNetworkManager::send_deferred_messages()
+	{
+		std::vector<DeferredMessage> messagesToSend;
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			for (auto message = deferredMessages.begin(); message != deferredMessages.end();)
+			{
+				if (!message->source->is_in_post_claim_quiet_period())
+				{
+					messagesToSend.push_back(std::move(*message));
+					message = deferredMessages.erase(message);
+				}
+				else
+				{
+					++message;
+				}
+			}
+		}
+
+		// Sent unlocked, as sending can call the transmit complete callback
+		for (const auto &message : messagesToSend)
+		{
+			if (!send_can_message(message.parameterGroupNumber,
+			                      message.data.data(),
+			                      static_cast<std::uint32_t>(message.data.size()),
+			                      message.source,
+			                      message.destination,
+			                      message.priority,
+			                      message.transmitCompleteCallback,
+			                      message.parentPointer) &&
+			    (nullptr != message.transmitCompleteCallback))
+			{
+				message.transmitCompleteCallback(message.parameterGroupNumber,
+				                                 static_cast<std::uint32_t>(message.data.size()),
+				                                 message.source,
+				                                 message.destination,
+				                                 false,
+				                                 message.parentPointer);
+			}
+		}
+	}
+
 	void CANNetworkManager::update()
 	{
 		if (!initialized)
@@ -269,6 +342,8 @@ namespace isobus
 		{
 			heartBeatInterfaces.at(i)->update();
 		}
+
+		send_deferred_messages();
 
 		process_tx_messages();
 
@@ -1241,10 +1316,14 @@ namespace isobus
 	void CANNetworkManager::process_rx_messages()
 	{
 		std::shared_ptr<CANMessage> message = nullptr;
+		const std::uint32_t maxMessages = configuration.get_max_number_of_received_messages_per_update();
+		std::uint32_t processedMessages = 0;
 
 		// We may miss a message without locking the mutex when checking if empty, but that's okay. It will be picked up on the next iteration
-		while (receivedMessageQueue.pop(&message))
+		while (((0 == maxMessages) || (processedMessages < maxMessages)) &&
+		       receivedMessageQueue.pop(&message))
 		{
+			processedMessages++;
 			update_address_table(*message);
 			process_can_message_for_address_violations(*message);
 			process_rx_message_for_address_claiming(*message);

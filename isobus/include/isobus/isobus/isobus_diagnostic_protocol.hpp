@@ -262,6 +262,15 @@ namespace isobus
 		/// @returns `true` if the protocol is in J1939 mode instead of ISO11783 mode, `false` if using ISO11783 mode
 		bool get_j1939_mode() const;
 
+		/// @brief Sets whether the CF supports DM2 and DM3 (previously active DTCs). If not, requests for them
+		/// are not answered by this protocol, so a destination specific request gets a NACK.
+		/// @param[in] supported `true` to answer DM2 and DM3 requests (the default), `false` to NACK them
+		void set_previously_active_dtc_messages_supported(bool supported);
+
+		/// @brief Returns whether the CF supports DM2 and DM3 (previously active DTCs)
+		/// @returns `true` if DM2 and DM3 requests are answered, otherwise `false`
+		bool get_previously_active_dtc_messages_supported() const;
+
 		/// @brief Use this interface to configure your CF's functionalities.
 		/// This info will be reported to any ECU that requests it and you are
 		/// required to support it on an ISOBUS.
@@ -423,7 +432,11 @@ namespace isobus
 			bool nack; ///< true if we are sending a NACK instead of PACK. Determines if we use nackIndicator
 		};
 
+		/// @brief Moves the periodic DM1 schedule on by one period, without adding the update latency
+		void schedule_next_dm1();
+
 		static constexpr std::uint32_t DM_MAX_FREQUENCY_MS = 1000; ///< You are technically allowed to send more than this under limited circumstances, but a hard limit saves 4 RAM bytes per DTC and has BAM benefits
+		static constexpr std::uint32_t ADDRESS_VIOLATION_CLEAR_TIME_MS = 10500; ///< The address violation DTC becomes inactive this long after the last violation (the AEF conformance test expects 10 to 11 s)
 		static constexpr std::uint32_t DM13_HOLD_SIGNAL_TRANSMIT_INTERVAL_MS = 5000; ///< Defined in 5.7.13.13 SPN 1236
 		static constexpr std::uint32_t DM13_TIMEOUT_MS = 6000; ///< The timeout in 5.7.13 after which nodes shall revert back to the normal broadcast state
 		static constexpr std::uint16_t MAX_PAYLOAD_SIZE_BYTES = 1785; ///< DM 1 and 2 are limited to the BAM message max, because ETP does not allow global destinations
@@ -570,12 +583,16 @@ namespace isobus
 		CertificationLaboratoryType certificationLaboratoryType = CertificationLaboratoryType::NotAvailable; ///< The approving body of the certification laboratory
 		std::uint16_t certificationLaboratoryID = 0x7FF; ///< The manufacturer code of the certification laboratory, or 0x7FF for not available
 		std::uint16_t certificationReferenceNumber = 0xFFFF; ///< The certification reference number
-		std::uint32_t lastDM1SentTimestamp = 0; ///< A timestamp in milliseconds of the last time a DM1 was sent
+		std::uint32_t lastDM1SentTimestamp = 0; ///< A timestamp in milliseconds of when the last periodic DM1 was due
 		std::uint32_t lastDM13ReceivedTimestamp = 0; ///< A timestamp in milliseconds when we last got a DM13 message
+		std::uint32_t lastAddressViolationTimestamp_ms = 0; ///< A timestamp in milliseconds of the last address violation
+		std::uint32_t addressViolationSPN = 0; ///< The SPN of the active address violation DTC
 		std::uint16_t customDM13SuspensionTime = 0; ///< If using a non-standard DM13 suspension time, this tracks that duration in milliseconds
 		bool broadcastState = true; ///< Bitfield for tracking the network broadcast state for DM13
 		bool noFaultsDM1Pending = false; ///< Set when the last active DTC clears, so one DM1 with no faults goes out at the next 1 s tick
 		bool j1939Mode = false; ///< Tells the protocol to operate according to J1939 instead of ISO11783
+		bool previouslyActiveDTCMessagesSupported = true; ///< Tells if DM2 and DM3 requests are answered
+		bool addressViolationActive = false; ///< Tells if the address violation DTC is active
 		bool initialized = false; ///< Stores if the interface has been initialized
 	};
 }
