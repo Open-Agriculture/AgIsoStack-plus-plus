@@ -227,7 +227,7 @@ namespace isobus
 
 	bool KvaserCANlibWindowsPlugin::get_is_valid() const
 	{
-		return isOpen;
+		return isOpen && !readFailed;
 	}
 
 	void KvaserCANlibWindowsPlugin::close()
@@ -242,7 +242,13 @@ namespace isobus
 
 		if (isOpen)
 		{
-			return;
+			if (!readFailed)
+			{
+				return;
+			}
+			// The handles belong to a device that is gone, typically unplugged, so the channel is opened again.
+			// The hardware interface doesn't read or write while get_is_valid() is false.
+			close();
 		}
 
 		const CanlibFunctions &canlib = get_canlib();
@@ -319,7 +325,7 @@ namespace isobus
 
 		lastTimestamp = 0;
 		timestampWraps = 0;
-		lastReadStatus = CANLIB_OK;
+		readFailed = false;
 		isOpen = true;
 		LOG_INFO("[Kvaser]: Opened channel " + std::to_string(channel) + " (" + get_channel_text(channel, CANLIB_CHANNELDATA_CHANNEL_NAME) + ") at " + std::to_string(bitrate) + " bit/s");
 	}
@@ -344,39 +350,32 @@ namespace isobus
 		unsigned int flags = 0;
 		unsigned long timestamp = 0;
 		CanlibStatus status = canlib.canRead(readHandle, &identifier, data, &dataLength, &flags, &timestamp);
-		bool waitedForFrame = false;
 
 		if (CANLIB_ERR_NOMSG == status)
 		{
 			// Sleep until the driver signals that something arrived. canReadWait() would do the same, but it keeps a CPU core noticeably busy while waiting
 			if (nullptr != readEvent)
 			{
-				waitedForFrame = (WAIT_TIMEOUT == WaitForSingleObject(static_cast<HANDLE>(readEvent), READ_TIMEOUT_MS));
+				WaitForSingleObject(static_cast<HANDLE>(readEvent), READ_TIMEOUT_MS);
 			}
 			else
 			{
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-				waitedForFrame = true;
 			}
 			status = canlib.canRead(readHandle, &identifier, data, &dataLength, &flags, &timestamp);
 		}
 
 		if (CANLIB_OK != status)
 		{
-			if ((CANLIB_ERR_NOMSG != status) && (lastReadStatus != status))
+			if (CANLIB_ERR_NOMSG != status)
 			{
+				// Typically the device was unplugged. Reporting the driver as invalid lets the application notice it and
+				// reopen the channel, and the hardware interface stops calling read_frame() in a tight loop.
 				LOG_ERROR("[Kvaser]: Unable to read from channel " + std::to_string(channel) + ": " + get_error_text(status));
-			}
-			lastReadStatus = status;
-
-			// When the device is unplugged, canRead() fails at once and the event can stay signaled, so the caller would spin on this thread
-			if (!waitedForFrame)
-			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				readFailed = true;
 			}
 			return false;
 		}
-		lastReadStatus = status;
 
 		// Error frames, remote frames and transmit acknowledgements are not frames the stack can use
 		if (0 != (flags & (CANLIB_MSG_ERROR_FRAME | CANLIB_MSG_RTR | CANLIB_MSG_TXACK | CANLIB_MSG_TXRQ | CANLIB_FDMSG_FDF)))

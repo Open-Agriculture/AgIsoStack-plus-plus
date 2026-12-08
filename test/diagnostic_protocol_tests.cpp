@@ -97,6 +97,10 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 	protocolUnderTest.initialize();
 	EXPECT_TRUE(protocolUnderTest.get_initialized());
 
+	// How long the address claim takes varies between platforms. Two DM1 periods later the DM1 schedule
+	// restarts with the first DM1 of this test, so the periodic DM1s don't depend on the claim.
+	time_source.update_for_ms(2000);
+
 	// Get the virtual CAN plugin back to a known state
 	CANMessageFrame testFrame = {};
 	while (!testPlugin.get_queue_empty())
@@ -1029,6 +1033,16 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC1, false);
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC2, false);
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC3, false);
+
+		// Clearing the faults sends one DM1 without faults once the DM1 period allows it.
+		// Let it go out before the DM2 request, so it isn't read in place of the DM2.
+		time_source.update_for_ms(1001);
+		protocolUnderTest.update();
+		time_source.update_for_ms(5);
+		while (!testPlugin.get_queue_empty())
+		{
+			testPlugin.read_frame(testFrame);
+		}
 
 		testFrame.dataLength = 3;
 		testFrame.identifier = 0x18EAAAAB;

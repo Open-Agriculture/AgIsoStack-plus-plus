@@ -320,7 +320,7 @@ namespace isobus
 							changed |= updated->set_exit_reason_code(message.get_uint8_at(6) & 0x3F);
 							changed |= updated->set_machine_direction_of_travel(static_cast<MachineDirection>(message.get_uint8_at(7) & 0x03));
 							changed |= updated->set_speed_source(static_cast<MachineSelectedSpeedData::SpeedSource>((message.get_uint8_at(7) >> 2) & 0x07));
-							changed |= updated->set_limit_status(static_cast<MachineSelectedSpeedData::LimitStatus>((message.get_uint8_at(7) >> 5) & 0x03));
+							changed |= updated->set_limit_status(static_cast<MachineSelectedSpeedData::LimitStatus>((message.get_uint8_at(7) >> 5) & 0x07));
 							updated->set_timestamp_ms(SystemTiming::get_timestamp_ms());
 							stored = updated;
 						}

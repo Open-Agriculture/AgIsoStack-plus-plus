@@ -595,6 +595,32 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::ObjectLabelRefrenceList:
+			{
+				// Change Object Label changes the label of an object that has one, so each entry keeps its labelled object
+				constexpr std::uint32_t LABELLED_OBJECT_LENGTH = 7;
+				const auto &labelList = static_cast<const ObjectLabelReferenceList &>(object);
+				const std::uint16_t numberOfLabelledObjects = get_little_endian_uint16(record, 3);
+
+				for (std::uint32_t i = 0; i < numberOfLabelledObjects; i++)
+				{
+					const std::uint32_t labelOffset = labelList.get_minumum_object_length() + (i * LABELLED_OBJECT_LENGTH);
+
+					if ((labelOffset + LABELLED_OBJECT_LENGTH) <= recordLength)
+					{
+						const auto label = labelList.get_label(get_little_endian_uint16(record, labelOffset));
+
+						if (nullptr != label)
+						{
+							set_record_value(record, recordLength, labelOffset + 2, 2, label->get_string_variable_id());
+							set_record_value(record, recordLength, labelOffset + 4, 1, label->get_font_type());
+							set_record_value(record, recordLength, labelOffset + 5, 2, label->get_graphic_id());
+						}
+					}
+				}
+			}
+			break;
+
 			default:
 			{
 				// Nothing of these objects can change at run time, or it isn't kept in the object
@@ -783,11 +809,11 @@ namespace isobus
 											languageCodes.push_back(std::move(langCode));
 										}
 										tempObject->set_language_codes(std::move(languageCodes));
-										retVal = true;
 									}
 									else
 									{
 										LOG_ERROR("[WS]: Not enough IOP data to parse working set language codes for object " + isobus::to_string(static_cast<int>(decodedID)));
+										retVal = false;
 									}
 								}
 							}

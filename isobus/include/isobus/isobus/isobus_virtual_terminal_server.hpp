@@ -644,7 +644,7 @@ namespace isobus
 			InvalidObjectID = 0,
 			InvalidListIndex = 1,
 			InvalidNewListItemObjectID = 2,
-			ValueInUse = 3, ///< Such as: open for input (VT version 4 and 5 only)
+			ValueInUse = 3, ///< Open for input in VT version 4 and 5, reserved from version 6 (F.43 note c). Not reported, as a version 6 VT accepts the change (4.6.10.2)
 			AnyOtherError = 4
 		};
 
@@ -994,8 +994,9 @@ namespace isobus
 		/// @param[in] parameterGroupNumber The PGN to acknowledge
 		/// @param[in] source The source control function to send from
 		/// @param[in] destination The destination control function to send the acknowledgement to
+		/// @param[in] groupFunctionValue The function code of the acknowledged message, 0xFF if not applicable
 		/// @returns true if the message was sent, false otherwise
-		bool send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination) const;
+		bool send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination, std::uint8_t groupFunctionValue = 0xFF) const;
 
 		/// @brief Sends a response to a change active mask command
 		/// @param[in] newMaskObjectID The object ID for the new active mask
@@ -1484,6 +1485,23 @@ namespace isobus
 		/// @param[in] member The NAME to remove
 		/// @param[in] exceptMaster A master whose list is left as it is, or nullptr for none
 		void remove_working_set_member(const NAME &member, const std::shared_ptr<ControlFunction> &exceptMaster = nullptr);
+
+		/// @brief Finds the master of the working set that announced a control function as its member
+		/// @param[in] member The control function to look for
+		/// @returns The working set master, or nullptr if no master with a valid address announced it
+		std::shared_ptr<ControlFunction> get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const;
+
+		/// @brief Checks if only a working set master, not a member, may send a command (ISO 11783-6 4.6.2, C.1 and E.1.1)
+		/// @param[in] function The function code of the command
+		/// @returns true for the object pool transfer, Delete Object Pool, non-volatile version and working set maintenance messages
+		static bool is_working_set_master_only_command(std::uint8_t function);
+
+		/// @brief Processes a command from a working set member on the object pool of its master (ISO 11783-6 4.6.2).
+		/// Commands that only a master may send get a NACK, the others are processed as if the master sent them,
+		/// unless the response goes to the member itself (ISO 11783-6 Table 1).
+		/// @param[in] message The command from the member
+		/// @param[in] masterWorkingSet The managed working set of the member's master
+		void process_working_set_member_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &masterWorkingSet);
 
 		/// @brief Picks the control function to send the response to a command to (ISO 11783-6 Table 1).
 		/// A working set member gets the response itself only if both the working set and this VT are version 4 or later,

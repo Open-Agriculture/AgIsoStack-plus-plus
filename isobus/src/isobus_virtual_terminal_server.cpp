@@ -946,28 +946,94 @@ namespace isobus
 		}
 	}
 
-	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_response_destination(const std::shared_ptr<ControlFunction> &source) const
+	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const
 	{
-		std::shared_ptr<ControlFunction> retVal = source;
+		std::shared_ptr<ControlFunction> retVal = nullptr;
 
 		for (const auto &members : workingSetMembers)
 		{
-			if ((members.first != source) &&
+			if ((members.first != member) &&
 			    (nullptr != members.first) &&
 			    members.first->get_address_valid() &&
-			    (members.second.end() != std::find(members.second.begin(), members.second.end(), source->get_NAME())))
+			    (members.second.end() != std::find(members.second.begin(), members.second.end(), member->get_NAME())))
 			{
-				// The working set version is only known once its master sends maintenance messages, 0xFF is version 2 or prior
-				const auto workingSet = get_managed_working_set(members.first);
-				const bool isWorkingSetVersion4OrLater = (nullptr != workingSet) &&
-				  (4 <= workingSet->get_working_set_version()) &&
-				  (0xFF != workingSet->get_working_set_version());
-
-				if (!isWorkingSetVersion4OrLater || (get_vt_version_byte(get_version()) < 4))
-				{
-					retVal = members.first;
-				}
+				retVal = members.first;
 				break;
+			}
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::is_working_set_master_only_command(std::uint8_t function)
+	{
+		bool retVal = false;
+
+		switch (static_cast<Function>(function))
+		{
+			// Annex C, object pool transfer
+			case Function::ObjectPoolTransferMessage:
+			case Function::EndOfObjectPoolMessage:
+			// The pool belongs to the master, which provides its definition (4.6.2)
+			case Function::DeleteObjectPoolCommand:
+			// Annex E, non-volatile memory operations
+			case Function::GetVersionsMessage:
+			case Function::StoreVersionCommand:
+			case Function::LoadVersionCommand:
+			case Function::DeleteVersionCommand:
+			case Function::ExtendedGetVersionsMessage:
+			case Function::ExtendedStoreVersionCommand:
+			case Function::ExtendedLoadVersionCommand:
+			case Function::ExtendedDeleteVersionCommand:
+			// Each working set master sends its own maintenance message (ISO 11783-6 4.6.9)
+			case Function::WorkingSetMaintenanceMessage:
+			{
+				retVal = true;
+			}
+			break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	void VirtualTerminalServer::process_working_set_member_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &masterWorkingSet)
+	{
+		if (is_working_set_master_only_command(message.get_uint8_at(0)))
+		{
+			LOG_WARNING("[VT Server]: Working set member %u sent command %u, which only its working set master may send.", message.get_identifier().get_source_address(), message.get_uint8_at(0));
+			// The group function value tells the member which VT function was refused (ISO 11783-3 Acknowledgement)
+			send_acknowledgement(AcknowledgementType::Negative, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), serverInternalControlFunction, message.get_source_control_function(), message.get_uint8_at(0));
+		}
+		else
+		{
+			// The command handlers answer the sender of the message, so it carries the control function the response goes to
+			const CANMessage asResponseDestination(message.get_type(),
+			                                       message.get_identifier(),
+			                                       message.get_data(),
+			                                       get_response_destination(message.get_source_control_function()),
+			                                       message.get_destination_control_function(),
+			                                       message.get_can_port_index());
+			process_connection_dependent_messages(asResponseDestination, masterWorkingSet);
+		}
+	}
+
+	std::shared_ptr<ControlFunction> VirtualTerminalServer::get_response_destination(const std::shared_ptr<ControlFunction> &source) const
+	{
+		std::shared_ptr<ControlFunction> retVal = source;
+		const auto master = get_working_set_master_of_member(source);
+
+		if (nullptr != master)
+		{
+			// The working set version is only known once its master sends maintenance messages, 0xFF is version 2 or prior
+			const auto workingSet = get_managed_working_set(master);
+			const bool isWorkingSetVersion4OrLater = (nullptr != workingSet) &&
+			  (4 <= workingSet->get_working_set_version()) &&
+			  (0xFF != workingSet->get_working_set_version());
+
+			if (!isWorkingSetVersion4OrLater || (get_vt_version_byte(get_version()) < 4))
+			{
+				retVal = master;
 			}
 		}
 		return retVal;
@@ -2201,7 +2267,7 @@ namespace isobus
 
 				if ((nullptr != lTargetObject) && is_value_in_use_by_open_input(managedWorkingSet, objectId, true))
 				{
-					send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::ValueInUse)), value, managedWorkingSet->get_control_function());
+					send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::ValueInUse)), value, message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u change numeric value for object %u refused because it is open for input", managedWorkingSet->get_control_function()->get_address(), objectId);
 				}
 				else if (nullptr != lTargetObject)
@@ -2218,7 +2284,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2232,7 +2298,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2246,7 +2312,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2260,7 +2326,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2274,7 +2340,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2288,7 +2354,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2302,7 +2368,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2316,7 +2382,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2330,7 +2396,7 @@ namespace isobus
 							{
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -2349,7 +2415,7 @@ namespace isobus
 								{
 									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
-								send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 								notify_focus_lost_if_removed(managedWorkingSet);
 								if (is_shown_on_active_mask(managedWorkingSet, objectId))
 								{
@@ -2358,7 +2424,7 @@ namespace isobus
 							}
 							else
 							{
-								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, managedWorkingSet->get_control_function());
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, message.get_source_control_function());
 								LOG_WARNING("[VT Server]: Client %u change numeric value for object pointer %u refused, object %u does not exist", managedWorkingSet->get_control_function()->get_address(), objectId, pointedObjectId);
 								logSuccess = false;
 							}
@@ -2371,7 +2437,7 @@ namespace isobus
 							std::uint16_t referencedObjectID = get_little_endian_uint16(data, 6);
 							std::static_pointer_cast<ExternalObjectPointer>(lTargetObject)->set_external_reference_name_id(externalReferenceNAMEObjectIdD);
 							std::static_pointer_cast<ExternalObjectPointer>(lTargetObject)->set_external_object_id(referencedObjectID);
-							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 							// Todo: event dispatcher
 						}
 						break;
@@ -2380,7 +2446,7 @@ namespace isobus
 						{
 							// Todo std::static_pointer_cast<Animation>(lTargetObject)->set_value(value);
 							// onChangeNumericValueEventDispatcher.call(objectId, value);
-							send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::AnyOtherError)), value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::AnyOtherError)), value, message.get_source_control_function());
 							LOG_WARNING("[VT Server]: Client %u change numeric value for animation not implemented yet", managedWorkingSet->get_control_function()->get_address());
 							logSuccess = false;
 						}
@@ -2388,7 +2454,7 @@ namespace isobus
 
 						default:
 						{
-							send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidObjectID)), value, managedWorkingSet->get_control_function());
+							send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidObjectID)), value, message.get_source_control_function());
 							LOG_WARNING("[VT Server]: Client %u change numeric value invalid object type. ID: %u", managedWorkingSet->get_control_function()->get_address(), objectId);
 							logSuccess = false;
 						}
@@ -2403,7 +2469,7 @@ namespace isobus
 				}
 				else
 				{
-					send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidObjectID)), value, managedWorkingSet->get_control_function());
+					send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidObjectID)), value, message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u change numeric value invalid object ID of %u", managedWorkingSet->get_control_function()->get_address(), objectId);
 				}
 			}
@@ -2421,7 +2487,7 @@ namespace isobus
 					auto container = std::static_pointer_cast<Container>(targetObject);
 					const bool visibilityChanged = ((0 == data[3]) != container->get_hidden());
 					container->set_hidden(0 == data[3]);
-					send_hide_show_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
+					send_hide_show_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
 
 					// Working sets often send the state of their objects cyclically, and a repaint can be costly for the application
 					if (visibilityChanged)
@@ -2447,12 +2513,12 @@ namespace isobus
 				}
 				else if (isContainer)
 				{
-					send_hide_show_object_response(objectId, get_bit(static_cast<std::uint8_t>(HideShowObjectErrorBit::CommandError)), (0 != data[3]), managedWorkingSet->get_control_function());
+					send_hide_show_object_response(objectId, get_bit(static_cast<std::uint8_t>(HideShowObjectErrorBit::CommandError)), (0 != data[3]), message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u hide/show object command for %u has an invalid value %u", managedWorkingSet->get_control_function()->get_address(), objectId, data[3]);
 				}
 				else
 				{
-					send_hide_show_object_response(objectId, get_bit(static_cast<std::uint8_t>(HideShowObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
+					send_hide_show_object_response(objectId, get_bit(static_cast<std::uint8_t>(HideShowObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u hide/show object command failed. It can only affect containers! ID: %u", managedWorkingSet->get_control_function()->get_address(), objectId);
 				}
 			}
@@ -2470,7 +2536,7 @@ namespace isobus
 
 				if ((nullptr != lTargetObject) && disabled && (objectId == managedWorkingSet->get_object_open_for_input()))
 				{
-					send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::CouldNotCompleteTheInputObjectIsCurrentlyBeingModified)), false, managedWorkingSet->get_control_function());
+					send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::CouldNotCompleteTheInputObjectIsCurrentlyBeingModified)), false, message.get_source_control_function());
 				}
 				else if (nullptr != lTargetObject)
 				{
@@ -2482,7 +2548,7 @@ namespace isobus
 							{
 								auto inputBoolean = std::static_pointer_cast<InputBoolean>(lTargetObject);
 								inputBoolean->set_enabled(enable);
-								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
+								send_enable_disable_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
 							break;
@@ -2491,7 +2557,7 @@ namespace isobus
 							{
 								auto inputList = std::static_pointer_cast<InputList>(lTargetObject);
 								inputList->set_option(InputList::Options::Enabled, enable);
-								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
+								send_enable_disable_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
 							break;
@@ -2500,7 +2566,7 @@ namespace isobus
 							{
 								auto inputString = std::static_pointer_cast<InputString>(lTargetObject);
 								inputString->set_enabled(enable);
-								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
+								send_enable_disable_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
 							break;
@@ -2509,7 +2575,7 @@ namespace isobus
 							{
 								auto inputNumber = std::static_pointer_cast<InputNumber>(lTargetObject);
 								inputNumber->set_option2(InputNumber::Options2::Enabled, enable);
-								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
+								send_enable_disable_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
 							}
 							break;
@@ -2521,14 +2587,14 @@ namespace isobus
 								{
 									auto button = std::static_pointer_cast<Button>(lTargetObject);
 									button->set_option(Button::Options::Disabled, !enable);
-									send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
+									send_enable_disable_object_response(objectId, 0, (0 != data[3]), message.get_source_control_function());
 									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
 								else
 								{
 									disabled = false;
 									accepted = false;
-									send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
+									send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
 								}
 							}
 							break;
@@ -2537,7 +2603,7 @@ namespace isobus
 							{
 								disabled = false;
 								accepted = false;
-								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
+								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
 							}
 							break;
 						}
@@ -2555,12 +2621,12 @@ namespace isobus
 					}
 					else
 					{
-						send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidEnableDisableCommandValue)), (0 != data[3]), managedWorkingSet->get_control_function());
+						send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidEnableDisableCommandValue)), (0 != data[3]), message.get_source_control_function());
 					}
 				}
 				else
 				{
-					send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
+					send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
 				}
 			}
 			break;
@@ -2586,25 +2652,25 @@ namespace isobus
 						if (anyObjectMatched)
 						{
 							onRepaintEventDispatcher.call(managedWorkingSet);
-							send_change_child_location_response(parentObjectId, objectID, 0, managedWorkingSet->get_control_function());
+							send_change_child_location_response(parentObjectId, objectID, 0, message.get_source_control_function());
 							LOG_DEBUG("[VT Server]: Client %u change child location command. Parent: %u, Target: %u, X-Offset: %d, Y-Offset: %d", managedWorkingSet->get_control_function()->get_address(), parentObjectId, objectID, xRelativeChange, yRelativeChange);
 							process_macro(parentObject, EventID::ChangeChildLocation, parentObject->get_object_type(), managedWorkingSet);
 						}
 						else
 						{
-							send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), managedWorkingSet->get_control_function());
+							send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), message.get_source_control_function());
 							LOG_WARNING("[VT Server]: Client %u change child location failed because object %u is not a child of object %u", managedWorkingSet->get_control_function()->get_address(), objectID, parentObjectId);
 						}
 					}
 					else
 					{
-						send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::TargetObjectDoesNotExistOrIsNotApplicable)), managedWorkingSet->get_control_function());
+						send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::TargetObjectDoesNotExistOrIsNotApplicable)), message.get_source_control_function());
 						LOG_WARNING("[VT Server]: Client %u change child location failed because the target object with ID %u doesn't exist", managedWorkingSet->get_control_function()->get_address(), objectID);
 					}
 				}
 				else
 				{
-					send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), managedWorkingSet->get_control_function());
+					send_change_child_location_response(parentObjectId, objectID, get_bit(static_cast<std::uint8_t>(ChangeChildLocationorPositionErrorBit::ParentObjectDoesntExistOrIsNotAParentOfSpecifiedObject)), message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u change child location failed because object %u doesn't exist or can't be a parent", managedWorkingSet->get_control_function()->get_address(), parentObjectId);
 				}
 			}
@@ -2639,7 +2705,7 @@ namespace isobus
 						{
 							notify_focus_lost(managedWorkingSet);
 						}
-						send_change_active_mask_response(newActiveMaskObjectId, 0, managedWorkingSet->get_control_function());
+						send_change_active_mask_response(newActiveMaskObjectId, 0, message.get_source_control_function());
 						request_shown_mask_validation(managedWorkingSet);
 						onChangeActiveMaskEventDispatcher.call(managedWorkingSet, workingSetObjectId, newActiveMaskObjectId);
 
@@ -2661,13 +2727,13 @@ namespace isobus
 					}
 					else
 					{
-						send_change_active_mask_response(newActiveMaskObjectId, get_bit(static_cast<std::uint8_t>(ChangeActiveMaskErrorBit::InvalidMaskObjectID)), managedWorkingSet->get_control_function());
+						send_change_active_mask_response(newActiveMaskObjectId, get_bit(static_cast<std::uint8_t>(ChangeActiveMaskErrorBit::InvalidMaskObjectID)), message.get_source_control_function());
 						LOG_WARNING("[VT Server]: Client %u change active mask failed because the new mask object ID %u was not valid.", managedWorkingSet->get_control_function()->get_address(), newActiveMaskObjectId);
 					}
 				}
 				else
 				{
-					send_change_active_mask_response(newActiveMaskObjectId, get_bit(static_cast<std::uint8_t>(ChangeActiveMaskErrorBit::InvalidWorkingSetObjectID)), managedWorkingSet->get_control_function());
+					send_change_active_mask_response(newActiveMaskObjectId, get_bit(static_cast<std::uint8_t>(ChangeActiveMaskErrorBit::InvalidWorkingSetObjectID)), message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u change active mask failed because the working set object ID %u was not valid.", managedWorkingSet->get_control_function()->get_address(), workingSetObjectId);
 				}
 			}
@@ -3062,12 +3128,12 @@ namespace isobus
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 				auto newObject = managedWorkingSet->get_object_by_id(newObjectID);
 
-				if ((nullptr != targetObject) && is_value_in_use_by_open_input(managedWorkingSet, objectID, false))
-				{
-					LOG_WARNING("[VT Server]: Client %u change list item command: object %u is open for input", managedWorkingSet->get_control_function()->get_address(), objectID);
-					send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::ValueInUse)), listIndex, message.get_source_control_function());
-				}
-				else if (nullptr != targetObject)
+				// The change is accepted while the list is open for input, as a version 6 VT
+				// does (ISO 11783-6:2018 4.6.10.2; F.43 bit 3 is reserved from version 6).
+				// Version 4 and 5 may refuse it with "value in use", but need not. The
+				// repaint lets the application show the change at once or when the editing
+				// ends (4.6.10.2 footnote 1).
+				if (nullptr != targetObject)
 				{
 					if ((NULL_OBJECT_ID == newObjectID) || (nullptr != newObject))
 					{
@@ -4143,15 +4209,33 @@ namespace isobus
 			}
 			else if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == message.get_identifier().get_parameter_group_number())
 			{
-				if (static_cast<std::uint8_t>(Function::WorkingSetMaintenanceMessage) == message.get_uint8_at(0))
+				// A member's maintenance message must not start a working set of its own, it gets a NACK below
+				if ((static_cast<std::uint8_t>(Function::WorkingSetMaintenanceMessage) == message.get_uint8_at(0)) &&
+				    ((parentServer->check_if_source_is_managed(message)) ||
+				     (nullptr == parentServer->get_working_set_master_of_member(message.get_source_control_function()))))
 				{
 					parentServer->process_working_set_maintenance_message(message);
 				}
 
 				bool responseSent = parentServer->process_stateless_messages(message);
 				bool isManaged = parentServer->check_if_source_is_managed(message);
-				// Broadcasts are not answered, an input unit sends its maintenance before it connects (ISO 11783-6 J.7.10)
+				std::shared_ptr<VirtualTerminalServerManagedWorkingSet> masterWorkingSet = nullptr;
+
 				if (!isManaged && !responseSent && !message.is_broadcast())
+				{
+					const auto master = parentServer->get_working_set_master_of_member(message.get_source_control_function());
+					if (nullptr != master)
+					{
+						masterWorkingSet = parentServer->get_managed_working_set(master);
+					}
+				}
+
+				if (nullptr != masterWorkingSet)
+				{
+					parentServer->process_working_set_member_command(message, masterWorkingSet);
+				}
+				// Broadcasts are not answered, an input unit sends its maintenance before it connects (ISO 11783-6 J.7.10)
+				else if (!isManaged && !responseSent && !message.is_broadcast())
 				{
 					// Whomever this is has probably timed out. Send them a NACK
 					LOG_WARNING("[VT Server]: Received a non-status message from a client at address %u, but they are not connected to this VT.", message.get_identifier().get_source_address());
@@ -4171,7 +4255,7 @@ namespace isobus
 		}
 	}
 
-	bool VirtualTerminalServer::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination) const
+	bool VirtualTerminalServer::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination, std::uint8_t groupFunctionValue) const
 	{
 		bool retVal = false;
 
@@ -4180,7 +4264,7 @@ namespace isobus
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
 			buffer[0] = static_cast<std::uint8_t>(type);
-			buffer[1] = 0xFF;
+			buffer[1] = groupFunctionValue;
 			buffer[2] = 0xFF;
 			buffer[3] = 0xFF;
 			buffer[4] = destination->get_address();

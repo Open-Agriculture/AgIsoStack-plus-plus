@@ -50,6 +50,26 @@ namespace isobus
 		state = value;
 	}
 
+	void InternalControlFunction::complete_new_address_claim()
+	{
+		addressClaimTimestamp_ms = SystemTiming::get_timestamp_ms();
+		hasClaimedNewAddress = true;
+		set_current_state(State::AddressClaimingComplete);
+	}
+
+	bool InternalControlFunction::is_in_post_claim_quiet_period() const
+	{
+		constexpr std::uint8_t FIRST_SELF_CONFIGURABLE_ADDRESS = 128;
+		constexpr std::uint8_t LAST_SELF_CONFIGURABLE_ADDRESS = 247;
+		const std::uint8_t currentAddress = get_address();
+
+		return hasClaimedNewAddress &&
+		  holds_address() &&
+		  (currentAddress >= FIRST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (currentAddress <= LAST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (!SystemTiming::time_expired_ms(addressClaimTimestamp_ms, POST_CLAIM_QUIET_PERIOD_MS));
+	}
+
 	bool InternalControlFunction::holds_address() const
 	{
 		const State state = get_current_state();
@@ -211,7 +231,7 @@ namespace isobus
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{
@@ -248,7 +268,7 @@ namespace isobus
 							          i,
 							          get_can_port());
 						}
-						set_current_state(State::AddressClaimingComplete);
+						complete_new_address_claim();
 					}
 					else if (freeAddressFound)
 					{
@@ -287,7 +307,7 @@ namespace isobus
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{

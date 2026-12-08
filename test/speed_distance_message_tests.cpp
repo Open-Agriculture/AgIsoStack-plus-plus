@@ -579,6 +579,48 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 	}
 }
 
+TEST_F(SpeedMessageTest, MachineSelectedSpeedDecodesNonRecoverableFaultLimitStatus)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x69, 0);
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0x0CF02269;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[7] = 6 << 5;
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	ASSERT_NE(nullptr, mss);
+	EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NonRecoverableFault, mss->get_limit_status());
+}
+
+TEST_F(SpeedMessageTest, MachineSelectedSpeedDecodesNotAvailableLimitStatus)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x7F, 0);
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0x0CF0227F;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[7] = 7 << 5;
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	ASSERT_NE(nullptr, mss);
+	EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NotAvailable, mss->get_limit_status());
+}
+
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 TEST_F(SpeedMessageTest, ReceiveThreadDoesNotRaceUpdate)
 {

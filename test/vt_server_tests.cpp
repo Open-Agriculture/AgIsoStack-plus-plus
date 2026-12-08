@@ -726,7 +726,7 @@ protected:
 	}
 
 	/// @brief Connects the uploader and sends it the pool, returns true when the End of Object Pool response reports no error
-	bool upload_pool(const std::vector<std::uint8_t> &pool, std::shared_ptr<ControlFunction> uploader = nullptr)
+	bool upload_pool(const std::vector<std::uint8_t> &pool, std::shared_ptr<ControlFunction> uploader = nullptr, std::uint8_t workingSetVersion = 3)
 	{
 		CANMessageFrame response = {};
 
@@ -734,7 +734,7 @@ protected:
 		{
 			uploader = client;
 		}
-		receive_from_client(internalECU, uploader, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		receive_from_client(internalECU, uploader, { 0xFF, 0x01, workingSetVersion, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 		receive_tp_from_client(internalECU, uploader, pool);
 		receive_from_client(internalECU, uploader, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 		testPlugin.clear_queue();
@@ -3608,6 +3608,160 @@ public:
 	}
 };
 
+/// @brief A VT server on a virtual bus whose client is the master of a working set with one member
+class VirtualTerminalServerWorkingSetMemberTest : public VirtualTerminalServerBusTest
+{
+protected:
+	/// @brief Loads the master's pool with this working set version, then the master announces the member
+	bool connect_master_and_member(std::uint8_t workingSetVersion)
+	{
+		member = test_helpers::force_claim_partnered_control_function(0x85, 0);
+		const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL, client, workingSetVersion);
+		receive_working_set_master_with_members_from_client(client, 0x02);
+		receive_working_set_member_from_client(client, member);
+		testPlugin.clear_queue();
+		return poolLoaded;
+	}
+
+	/// @brief Runs update() a few times and looks for a NACK of an ECU to VT message, returns the address it was sent to
+	bool read_nack(std::uint8_t &destination)
+	{
+		std::uint8_t groupFunctionValue = 0;
+		return read_nack(destination, groupFunctionValue);
+	}
+
+	/// @brief Reads the NACK of a VT command, with the group function value that names the refused VT function
+	bool read_nack(std::uint8_t &destination, std::uint8_t &groupFunctionValue)
+	{
+		CANMessageFrame frame = {};
+		bool foundNack = false;
+
+		for (std::uint_fast8_t attempt = 0; (attempt < 10) && (!foundNack); attempt++)
+		{
+			server->run_update();
+			time_source.update_for_ms(5);
+			while ((!foundNack) && testPlugin.read_frame(frame, 10))
+			{
+				foundNack = (0xE8 == get_pdu_format(frame)) && (0x01 == frame.data[0]) && (0x00 == frame.data[5]) && (0xE7 == frame.data[6]);
+			}
+		}
+		destination = static_cast<std::uint8_t>(frame.identifier >> 8);
+		groupFunctionValue = frame.data[1];
+		return foundNack;
+	}
+
+	std::shared_ptr<ControlFunction> member; ///< The working set member, at address 0x85
+};
+
+// ISO 11783-6 4.6.2: a member can change attributes in the object pool of its master
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MemberCommandActsOnThePoolOfItsMasterAndIsAnsweredToTheMaster)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xA7, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xA7, response));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x00, response.data[4]);
+	EXPECT_EQ(0x05, server->managedWorkingSetList.front()->get_working_set_object()->get_background_color());
+}
+
+// ISO 11783-6 Table 1, configuration 4
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MemberCommandIsAnsweredToTheMemberWhenBothAreVersion4OrLater)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xA7, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xA7, response));
+	EXPECT_EQ(member->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x00, response.data[4]);
+}
+
+// ISO 11783-6 4.6.2 and C.1, AEF UT CAN test 12690: only the master transfers the object pool
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, ObjectPoolTransferFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	std::vector<std::uint8_t> transfer(0x161, 0xFF);
+	transfer[0] = 0x11;
+	receive_tp_from_client(internalECU, member, transfer);
+
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0x11, groupFunctionValue); // The refused Object Pool Transfer
+}
+
+// ISO 11783-6 4.6.2, C.1 and E.1.1: the object pool and version commands are for the master only
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MasterOnlyCommandsFromAMemberAreNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	std::uint8_t destination = 0;
+	receive_from_client(internalECU, member, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, member, { 0xD0, 'M', 'E', 'M', 'B', 'E', 'R', 0x20 });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, member, { 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t groupFunctionValue = 0;
+	EXPECT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(0xDF, groupFunctionValue);
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_TRUE(server->storedVersion.empty());
+}
+
+// ISO 11783-6 4.6.2 and F.44: the object pool belongs to the master, a member can't delete it
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, DeleteObjectPoolFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	receive_from_client(internalECU, member, { 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0xB2, groupFunctionValue);
+	ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+// ISO 11783-6 4.6.9: only a master sends working set maintenance, an initiating one from a member starts no working set
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, InitiatingMaintenanceFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	receive_from_client(internalECU, member, { 0xFF, 0x01, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0xFF, groupFunctionValue);
+	ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_EQ(client, server->managedWorkingSetList.front()->get_control_function());
+}
+
+// ISO 11783-6 Table 1, configuration 4: handlers that used to answer the master answer the originating member
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, ChangeActiveMaskFromAMemberIsAnsweredToTheMemberWhenBothAreVersion4OrLater)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xAD, response));
+	EXPECT_EQ(member->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x02, response.data[3]); // This pool has only the working set object, so mask 1000 is an invalid mask object ID
+}
+
 TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 {
 	ASSERT_TRUE(server->send_esc_message(0x1234, 0, client));
@@ -5864,6 +6018,33 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingAListItemThatDoesNotHoldTheO
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
 	EXPECT_EQ(0, server->abortInputCount);
 	EXPECT_EQ(11, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangingAListItemOfTheOpenInputListIsAccepted)
+{
+	// Container 12 on Data Mask 1000 now holds Input List 50 (variable 30, value 0) with the items Container 10 and empty
+	send_pool_update({ 0x0C, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0x0A, 0x0A, 0x00, 0x0A, 0x00, 0x1E, 0x00, 0x00, 0x02, 0x01, 0x00, 0x0A, 0x00, 0xFF, 0xFF });
+	ASSERT_TRUE(pool_update_succeeded());
+	testPlugin.clear_queue();
+	open_input(50);
+
+	auto frames = send({ 0xB1, 0x32, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Set item 0 of Input List 50 to empty
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x32, frames[0].data[1]);
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(0xFF, frames[0].data[4]);
+	EXPECT_EQ(0xFF, frames[0].data[5]);
+	EXPECT_EQ(0x00, frames[0].data[6]); // No error, also in VT version 4
+	auto inputList = std::static_pointer_cast<InputList>(workingSet->get_object_by_id(50));
+	EXPECT_EQ(NULL_OBJECT_ID, inputList->get_child_id(0));
+	EXPECT_EQ(50, workingSet->get_object_open_for_input());
+
+	frames = send({ 0xB1, 0x32, 0x00, 0x01, 0x0A, 0x00, 0xFF, 0xFF }); // Set the empty item 1 of Input List 50 to Container 10
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[6]);
+	EXPECT_EQ(10, inputList->get_child_id(1));
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, CommandsAreOnlyProcessedInUpdate)
