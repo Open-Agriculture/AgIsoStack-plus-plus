@@ -75,6 +75,16 @@ namespace isobus
 		update_timestamp();
 	}
 
+	void TransportProtocolManager::TransportProtocolSession::set_connection_on_hold(bool value)
+	{
+		connectionOnHold = value;
+	}
+
+	bool TransportProtocolManager::TransportProtocolSession::get_connection_on_hold() const
+	{
+		return connectionOnHold;
+	}
+
 	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_cts_number_of_packets() const
 	{
 		return clearToSendPacketCount;
@@ -284,12 +294,17 @@ namespace isobus
 				// The CTS was sent to us as the originator of a transfer of this PGN
 				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress, ConnectionAbortSenderRole::Originator);
 			}
-			else if (nextPacketNumber > session->get_total_number_of_packets())
+			// A CTS with 0 packets holds the connection open; its next packet number is not a sequence number then
+			else if ((0 != packetsToBeSent) &&
+			         ((nextPacketNumber > session->get_total_number_of_packets()) ||
+			          (0 == nextPacketNumber) ||
+			          (nextPacketNumber > session->get_last_packet_number() + 1)))
 			{
 				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
 				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
 			}
-			else if (StateMachineState::WaitForClearToSend != session->state)
+			else if ((StateMachineState::WaitForClearToSend != session->state) &&
+			         (StateMachineState::WaitForEndOfMessageAcknowledge != session->state))
 			{
 				// The session exists, but we're not in the right state to receive a CTS, so we must abort
 				LOG_WARNING("[TP]: Received a Clear To Send (CTS) message for 0x%05X, but not expecting one, aborting session.", parameterGroupNumber);
@@ -297,14 +312,32 @@ namespace isobus
 			}
 			else
 			{
-				session->set_acknowledged_packet_number(nextPacketNumber - 1);
-				session->set_cts_number_of_packets(packetsToBeSent);
-
 				// If 0 was sent as the packet number, they want us to wait.
 				// Just sit here in this state until we get a non-zero packet count
 				if (0 != packetsToBeSent)
 				{
+					// The receiver may ask again for packets we already sent (retransmission),
+					// so continue with the packet it asks for instead of the one after our last packet.
+					session->set_last_sequency_number(nextPacketNumber - 1);
+					session->set_acknowledged_packet_number(nextPacketNumber - 1);
+					session->set_cts_number_of_packets(packetsToBeSent);
+					session->set_connection_on_hold(false);
 					session->set_state(StateMachineState::SendDataTransferPackets);
+				}
+				else
+				{
+					// Connection on hold: wait for the next CTS; every hold CTS restarts T4
+					session->set_cts_number_of_packets(0);
+					session->set_connection_on_hold(true);
+					if (session->get_last_packet_number() == session->get_total_number_of_packets())
+					{
+						// All packets were sent: the connection stays open until the EOMA, so keep waiting for it (with T4)
+						session->set_state(StateMachineState::WaitForEndOfMessageAcknowledge);
+					}
+					else
+					{
+						session->set_state(StateMachineState::WaitForClearToSend);
+					}
 				}
 			}
 		}
@@ -808,7 +841,16 @@ namespace isobus
 
 			case StateMachineState::WaitForClearToSend:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_connection_on_hold())
+				{
+					// On hold the receiver has to repeat the hold CTS within T4 (ISO 11783-3), otherwise we abort with a timeout
+					if (session->get_time_since_last_update() > T4_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout tx session for 0x%05X (connection on hold)", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected CTS)", session->get_parameter_group_number());
 					if (session->get_cts_number_of_packets() > 0)
@@ -881,7 +923,16 @@ namespace isobus
 
 			case StateMachineState::WaitForEndOfMessageAcknowledge:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_connection_on_hold())
+				{
+					// A hold CTS after the last packet: the receiver has to repeat it or send the EOMA within T4
+					if (session->get_time_since_last_update() > T4_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout tx session for 0x%05X (connection on hold, expected EOMA)", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
 					abort_session(session, ConnectionAbortReason::Timeout);

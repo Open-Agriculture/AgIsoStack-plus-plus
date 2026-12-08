@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <set>
 
 namespace isobus
 {
@@ -2053,30 +2052,39 @@ namespace isobus
 				case VirtualTerminalObjectType::ObjectLabelRefrenceList:
 				{
 					constexpr std::uint32_t LABELLED_OBJECT_LENGTH = 7;
+					auto tempObject = std::make_shared<ObjectLabelReferenceList>();
 
-					if (iopLength >= 5)
+					if (iopLength >= tempObject->get_minumum_object_length())
 					{
+						tempObject->set_id(decodedID);
 						const std::uint16_t numberOfLabelledObjects = get_little_endian_uint16(iopData, 3);
-						iopData += 5;
-						iopLength -= 5;
+						iopData += tempObject->get_minumum_object_length();
+						iopLength -= tempObject->get_minumum_object_length();
 
 						if (iopLength >= (LABELLED_OBJECT_LENGTH * numberOfLabelledObjects))
 						{
-							// Labels are only checked, not stored, because nothing displays them yet
-							std::set<std::uint16_t> labelledObjects;
 							retVal = true;
 
 							for (std::uint_fast16_t i = 0; (i < numberOfLabelledObjects) && retVal; i++)
 							{
-								const std::uint16_t labelledObject = get_little_endian_uint16(iopData, 0);
+								const ObjectLabelReferenceList::ObjectLabel label(get_little_endian_uint16(iopData, 0),
+								                                                  get_little_endian_uint16(iopData, 2),
+								                                                  iopData[4],
+								                                                  get_little_endian_uint16(iopData, 5));
 
-								if (!labelledObjects.insert(labelledObject).second)
+								// B.21: an object labelled more than once rejects the pool
+								if (!tempObject->add_label(label))
 								{
-									LOG_ERROR("[WS]: Object %u is labelled more than once in object label reference list %u", labelledObject, decodedID);
+									LOG_ERROR("[WS]: Object %u is labelled more than once in object label reference list %u", label.get_object_id(), decodedID);
 									retVal = false;
 								}
 								iopData += LABELLED_OBJECT_LENGTH;
 								iopLength -= LABELLED_OBJECT_LENGTH;
+							}
+
+							if (retVal)
+							{
+								retVal = add_or_replace_object(tempObject);
 							}
 						}
 						else

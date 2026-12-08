@@ -10,6 +10,7 @@
 #include "isobus/isobus/can_stack_logger.hpp"
 
 #include <cstring>
+#include <limits>
 
 namespace isobus
 {
@@ -3450,6 +3451,13 @@ namespace isobus
 				}
 				break;
 
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
+					retVal = true;
+				}
+				break;
+
 				default:
 				{
 					// Do nothing, return false
@@ -5843,6 +5851,13 @@ namespace isobus
 				}
 				break;
 
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
+					retVal = true;
+				}
+				break;
+
 				default:
 				{
 					// Do nothing, return false
@@ -8035,6 +8050,149 @@ namespace isobus
 		transparencyColour = value;
 	}
 
+	ObjectLabelReferenceList::ObjectLabel::ObjectLabel(std::uint16_t labelledObject, std::uint16_t labelString, std::uint8_t labelFontType, std::uint16_t labelGraphic) :
+	  objectID(labelledObject),
+	  stringVariableID(labelString),
+	  graphicID(labelGraphic),
+	  fontType(labelFontType)
+	{
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_object_id() const
+	{
+		return objectID;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_string_variable_id() const
+	{
+		return stringVariableID;
+	}
+
+	std::uint8_t ObjectLabelReferenceList::ObjectLabel::get_font_type() const
+	{
+		return fontType;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_graphic_id() const
+	{
+		return graphicID;
+	}
+
+	VirtualTerminalObjectType ObjectLabelReferenceList::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ObjectLabelRefrenceList;
+	}
+
+	std::uint32_t ObjectLabelReferenceList::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ObjectLabelReferenceList::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ObjectLabelReferenceList::set_attribute(std::uint8_t, std::uint32_t, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		returnedError = AttributeError::InvalidAttributeID;
+		return false;
+	}
+
+	bool ObjectLabelReferenceList::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = false;
+
+		if (attributeID < static_cast<std::uint8_t>(AttributeName::NumberOfAttributes))
+		{
+			switch (static_cast<AttributeName>(attributeID))
+			{
+				case AttributeName::Type:
+				{
+					returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::NumberOfLabelledObjects:
+				{
+					returnedAttributeData = get_number_of_labelled_objects();
+					retVal = true;
+				}
+				break;
+
+				default:
+				{
+					// Do nothing return false
+				}
+				break;
+			}
+		}
+		return retVal;
+	}
+
+	bool ObjectLabelReferenceList::add_label(const ObjectLabel &label)
+	{
+		bool retVal = false;
+		const auto position = find_label(label.get_object_id());
+
+		if (((labels.end() == position) || (position->get_object_id() != label.get_object_id())) &&
+		    (labels.size() < std::numeric_limits<std::uint16_t>::max()))
+		{
+			labels.insert(position, label);
+			retVal = true;
+		}
+		return retVal;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::get_number_of_labelled_objects() const
+	{
+		return static_cast<std::uint16_t>(labels.size());
+	}
+
+	const ObjectLabelReferenceList::ObjectLabel *ObjectLabelReferenceList::get_label_at(std::uint16_t index) const
+	{
+		const ObjectLabel *retVal = nullptr;
+
+		if (index < labels.size())
+		{
+			retVal = &labels[index];
+		}
+		return retVal;
+	}
+
+	const ObjectLabelReferenceList::ObjectLabel *ObjectLabelReferenceList::get_label(std::uint16_t labelledObjectID) const
+	{
+		const ObjectLabel *retVal = nullptr;
+		const auto position = find_label(labelledObjectID);
+
+		if ((labels.end() != position) && (position->get_object_id() == labelledObjectID))
+		{
+			retVal = &(*position);
+		}
+		return retVal;
+	}
+
+	bool ObjectLabelReferenceList::change_label(const ObjectLabel &label)
+	{
+		bool retVal = false;
+		const auto position = find_label(label.get_object_id());
+
+		if ((labels.end() != position) && (position->get_object_id() == label.get_object_id()))
+		{
+			labels[static_cast<std::size_t>(position - labels.begin())] = label;
+			retVal = true;
+		}
+		return retVal;
+	}
+
+	std::vector<ObjectLabelReferenceList::ObjectLabel>::const_iterator ObjectLabelReferenceList::find_label(std::uint16_t labelledObjectID) const
+	{
+		return std::lower_bound(labels.begin(), labels.end(), labelledObjectID, [](const ObjectLabel &label, std::uint16_t objectID) {
+			return label.get_object_id() < objectID;
+		});
+	}
+
 	VirtualTerminalObjectType WindowMask::get_object_type() const
 	{
 		return VirtualTerminalObjectType::WindowMask;
@@ -9041,7 +9199,8 @@ namespace isobus
 	{
 		bool retVal = (((NULL_OBJECT_ID == auxiliaryObjectID) || ((nullptr != get_object_by_id(auxiliaryObjectID, objectPool)))) && (pointerType <= 3));
 
-		if (retVal)
+		// A NULL reference is valid and has no object to check
+		if (retVal && (NULL_OBJECT_ID != auxiliaryObjectID))
 		{
 			// Check the referenced object is valid
 			auto object = get_object_by_id(auxiliaryObjectID, objectPool);
@@ -9147,6 +9306,10 @@ namespace isobus
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
+			case AttributeName::Type:
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+				return true;
+
 			case AttributeName::Width:
 				returnedAttributeData = width;
 				return true;
@@ -9161,6 +9324,10 @@ namespace isobus
 
 			case AttributeName::Options:
 				returnedAttributeData = optionsBitfield;
+				return true;
+
+			case AttributeName::Value:
+				returnedAttributeData = graphicID;
 				return true;
 
 			default:

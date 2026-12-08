@@ -2178,3 +2178,91 @@ TEST_F(DiagnosticProtocolTroubleCodeTest, DM1IsSentOnAFixedOneSecondSchedule)
 	}
 	EXPECT_EQ(5u, numberOfDM1s);
 }
+
+static CANMessageFrame create_request_frame(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination, std::shared_ptr<ControlFunction> source)
+{
+	CANMessageFrame request = {};
+	request.dataLength = 3;
+	request.identifier = test_helpers::create_ext_can_id(6, 0xEA00, destination, source);
+	request.data[0] = static_cast<std::uint8_t>(parameterGroupNumber);
+	request.data[1] = static_cast<std::uint8_t>(parameterGroupNumber >> 8);
+	request.data[2] = static_cast<std::uint8_t>(parameterGroupNumber >> 16);
+	return request;
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, RequestsForDM2AndDM3AreNackedWhenNotSupported)
+{
+	protocol->set_diagnostic_trouble_code_active(dtc, true);
+	protocol->set_diagnostic_trouble_code_active(dtc, false);
+	EXPECT_TRUE(protocol->get_previously_active_dtc_messages_supported());
+	protocol->set_previously_active_dtc_messages_supported(false);
+	EXPECT_FALSE(protocol->get_previously_active_dtc_messages_supported());
+
+	for (const std::uint32_t parameterGroupNumber : { 0xFECBu, 0xFECCu })
+	{
+		drain_frames();
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_request_frame(parameterGroupNumber, internalECU, partneredECU));
+		advance_ms(5);
+
+		ASSERT_TRUE(read_frame_with_pgn(0xE800));
+		EXPECT_EQ(0x01, receivedFrame.data[0]); // Negative acknowledgement
+		EXPECT_EQ(parameterGroupNumber & 0xFF, receivedFrame.data[5]);
+		EXPECT_EQ((parameterGroupNumber >> 8) & 0xFF, receivedFrame.data[6]);
+		EXPECT_EQ(0x00, receivedFrame.data[7]);
+	}
+	drain_frames();
+
+	// Supported again: DM2 is answered
+	protocol->set_previously_active_dtc_messages_supported(true);
+	request_dm2();
+	EXPECT_TRUE(read_frame_with_pgn(0xFECB));
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, DM2CanBeDeclaredUnsupportedBeforeInitialization)
+{
+	protocol->terminate();
+	protocol.reset(new DiagnosticProtocol(internalECU));
+	protocol->set_previously_active_dtc_messages_supported(false);
+	protocol->initialize();
+
+	request_dm2();
+
+	ASSERT_TRUE(read_frame_with_pgn(0xE800));
+	EXPECT_EQ(0x01, receivedFrame.data[0]);
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, AddressViolationCodeBecomesInactiveAfterTheViolationEnds)
+{
+	const DiagnosticProtocol::DiagnosticTroubleCode addressViolationDTC(2000 + 0xC0, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+
+	// Another CF sends from our address
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFC0, { 0, 0, 0, 0, 0, 0, 0, 0 }));
+	advance_ms(1);
+	ASSERT_TRUE(protocol->get_diagnostic_trouble_code_active(addressViolationDTC));
+
+	advance_ms(10000);
+	EXPECT_TRUE(protocol->get_diagnostic_trouble_code_active(addressViolationDTC));
+	drain_frames();
+
+	advance_ms(1000);
+	EXPECT_FALSE(protocol->get_diagnostic_trouble_code_active(addressViolationDTC));
+	expect_dm1_with_no_faults();
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, AddressViolationAtAnotherAddressEndsThePreviousOne)
+{
+	const DiagnosticProtocol::DiagnosticTroubleCode firstViolationDTC(2000 + 0xC0, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	const DiagnosticProtocol::DiagnosticTroubleCode secondViolationDTC(2000 + 0xC2, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	auto secondInternalECU = test_helpers::claim_internal_control_function(0xC2, 0, time_source);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFC0, { 0, 0, 0, 0, 0, 0, 0, 0 }));
+	advance_ms(1);
+	ASSERT_TRUE(protocol->get_diagnostic_trouble_code_active(firstViolationDTC));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFC2, { 0, 0, 0, 0, 0, 0, 0, 0 }));
+	advance_ms(1);
+	EXPECT_FALSE(protocol->get_diagnostic_trouble_code_active(firstViolationDTC));
+	EXPECT_TRUE(protocol->get_diagnostic_trouble_code_active(secondViolationDTC));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(secondInternalECU);
+}
