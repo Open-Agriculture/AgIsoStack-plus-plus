@@ -51,6 +51,7 @@ set(TEST_SRC
     vt_client_tests.cpp
     vt_client_state_tracker_tests.cpp
     vt_server_tests.cpp
+    vt_server_graphics_context_tests.cpp
     language_command_interface_tests.cpp
     tc_client_tests.cpp
     ddop_tests.cpp

@@ -3728,6 +3728,54 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2Tests)
 	EXPECT_EQ(3, testValue);
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ObjectLabelReferenceListTests)
+{
+	ObjectLabelReferenceList run;
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> testPool;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	std::uint32_t attributeValue = 0;
+
+	EXPECT_EQ(VirtualTerminalObjectType::ObjectLabelRefrenceList, run.get_object_type());
+	EXPECT_EQ(5u, run.get_minumum_object_length());
+	EXPECT_TRUE(run.get_is_valid(testPool));
+	EXPECT_EQ(0, run.get_number_of_labelled_objects());
+	EXPECT_EQ(nullptr, run.get_label(1));
+	EXPECT_EQ(nullptr, run.get_label_at(0));
+
+	EXPECT_TRUE(run.add_label(ObjectLabelReferenceList::ObjectLabel(1, 2, 0, NULL_OBJECT_ID)));
+	EXPECT_TRUE(run.add_label(ObjectLabelReferenceList::ObjectLabel(3, NULL_OBJECT_ID, 0, 4)));
+	// An object has at most one label
+	EXPECT_FALSE(run.add_label(ObjectLabelReferenceList::ObjectLabel(1, 5, 1, 6)));
+	EXPECT_EQ(2, run.get_number_of_labelled_objects());
+
+	ASSERT_NE(nullptr, run.get_label(1));
+	EXPECT_EQ(1, run.get_label(1)->get_object_id());
+	EXPECT_EQ(2, run.get_label(1)->get_string_variable_id());
+	EXPECT_EQ(0, run.get_label(1)->get_font_type());
+	EXPECT_EQ(NULL_OBJECT_ID, run.get_label(1)->get_graphic_id());
+	EXPECT_EQ(run.get_label(3), run.get_label_at(1));
+
+	EXPECT_TRUE(run.change_label(ObjectLabelReferenceList::ObjectLabel(1, NULL_OBJECT_ID, 7, 8)));
+	EXPECT_EQ(NULL_OBJECT_ID, run.get_label(1)->get_string_variable_id());
+	EXPECT_EQ(7, run.get_label(1)->get_font_type());
+	EXPECT_EQ(8, run.get_label(1)->get_graphic_id());
+	// Only listed objects can be changed
+	EXPECT_FALSE(run.change_label(ObjectLabelReferenceList::ObjectLabel(9, NULL_OBJECT_ID, 0, NULL_OBJECT_ID)));
+	EXPECT_EQ(nullptr, run.get_label(9));
+	EXPECT_EQ(2, run.get_number_of_labelled_objects());
+
+	EXPECT_TRUE(run.get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::Type), attributeValue));
+	EXPECT_EQ(static_cast<std::uint32_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), attributeValue);
+	EXPECT_TRUE(run.get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfLabelledObjects), attributeValue));
+	EXPECT_EQ(2u, attributeValue);
+	EXPECT_FALSE(run.get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfAttributes), attributeValue));
+
+	// All attributes are read-only
+	EXPECT_FALSE(run.set_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfLabelledObjects), 5, testPool, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(2, run.get_number_of_labelled_objects());
+}
+
 namespace
 {
 	void expect_attribute_ids(const VTObject &object, const std::vector<std::pair<std::uint8_t, std::uint32_t>> &expected)
