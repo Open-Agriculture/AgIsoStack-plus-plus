@@ -78,6 +78,16 @@ namespace isobus
 		/// @returns The IOP file data by index of IOP file
 		std::vector<std::uint8_t> &get_iop_raw_data(std::size_t index);
 
+		/// @brief Returns a copy of an IOP file with the current state of its objects written into it
+		/// @details Store Version stores the objects as they are, with their current attributes and values
+		/// (ISO 11783-6:2018 E.4 and E.12), and the IOP files hold the objects as they were transferred.
+		/// The copy gets the current attributes, values, child positions, list items, polygon points and strings
+		/// of the objects in the object tree. Records stay at their length, so a string is padded with spaces,
+		/// and a record of an object that is not in the object tree, or of a type this does not know, is copied as it is.
+		/// @param[in] index The index of the IOP file to copy
+		/// @returns The IOP file with the current state of its objects
+		std::vector<std::uint8_t> get_iop_raw_data_with_current_state(std::size_t index);
+
 		/// @brief Returns the object ID of the the faulting object if parsing the object pool failed
 		/// @returns The object ID of the faulting object if parsing the object pool failed
 		std::uint16_t get_object_pool_faulting_object_id();
