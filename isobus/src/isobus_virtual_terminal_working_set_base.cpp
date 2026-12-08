@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <set>
 
 namespace isobus
 {
@@ -124,9 +123,591 @@ namespace isobus
 		return iopFilesRawData.at(index).data;
 	}
 
+	/// @brief Writes a little-endian value into an IOP record, if the record is long enough
+	/// @param[in,out] record The IOP record, starting at its object ID
+	/// @param[in] recordLength The length of the record
+	/// @param[in] offset The offset of the value in the record
+	/// @param[in] size The number of bytes of the value
+	/// @param[in] value The value to write
+	static void set_record_value(std::uint8_t *record, std::uint32_t recordLength, std::uint32_t offset, std::uint8_t size, std::uint32_t value)
+	{
+		if ((offset + size) <= recordLength)
+		{
+			for (std::uint_fast8_t i = 0; i < size; i++)
+			{
+				record[offset + i] = static_cast<std::uint8_t>(value >> (8U * i));
+			}
+		}
+	}
+
+	/// @brief Writes an attribute of an object into its IOP record, if the object returns the attribute
+	/// @param[in,out] record The IOP record, starting at its object ID
+	/// @param[in] recordLength The length of the record
+	/// @param[in] offset The offset of the attribute in the record
+	/// @param[in] size The number of bytes of the attribute in the record
+	/// @param[in] object The object to read the attribute from
+	/// @param[in] attribute The attribute to write
+	template<typename T>
+	static void set_record_attribute(std::uint8_t *record, std::uint32_t recordLength, std::uint32_t offset, std::uint8_t size, const T &object, typename T::AttributeName attribute)
+	{
+		std::uint32_t value = 0;
+
+		if (object.get_attribute(static_cast<std::uint8_t>(attribute), value))
+		{
+			set_record_value(record, recordLength, offset, size, value);
+		}
+	}
+
+	/// @brief Writes the current position of each child into the child list of an IOP record (Change Child Location and Position)
+	/// @details A position is only written where the child at that index is still the same object
+	/// @param[in,out] record The IOP record, starting at its object ID
+	/// @param[in] recordLength The length of the record
+	/// @param[in] offset The offset of the child list in the record
+	/// @param[in] numberOfChildren The number of children in the record, each an object ID, X and Y
+	/// @param[in] object The object to read the child positions from
+	static void set_record_child_positions(std::uint8_t *record, std::uint32_t recordLength, std::uint32_t offset, std::uint8_t numberOfChildren, const VTObject &object)
+	{
+		constexpr std::uint32_t CHILD_LENGTH = 6;
+
+		for (std::uint16_t i = 0; (i < numberOfChildren) && (i < object.get_number_children()); i++)
+		{
+			const std::uint32_t childOffset = offset + (i * CHILD_LENGTH);
+
+			if (((childOffset + CHILD_LENGTH) <= recordLength) && (object.get_child_id(i) == get_little_endian_uint16(record, childOffset)))
+			{
+				set_record_value(record, recordLength, childOffset + 2, 2, static_cast<std::uint16_t>(object.get_child_x(i)));
+				set_record_value(record, recordLength, childOffset + 4, 2, static_cast<std::uint16_t>(object.get_child_y(i)));
+			}
+		}
+	}
+
+	/// @brief Writes the current list items into the item list of an IOP record (Change List Item)
+	/// @param[in,out] record The IOP record, starting at its object ID
+	/// @param[in] recordLength The length of the record
+	/// @param[in] offset The offset of the item list in the record
+	/// @param[in] numberOfItems The number of items in the record, each an object ID
+	/// @param[in] object The list object, which holds its items as children
+	static void set_record_list_items(std::uint8_t *record, std::uint32_t recordLength, std::uint32_t offset, std::uint8_t numberOfItems, const VTObject &object)
+	{
+		if (numberOfItems == object.get_number_children())
+		{
+			for (std::uint16_t i = 0; i < numberOfItems; i++)
+			{
+				set_record_value(record, recordLength, offset + (2U * i), 2, object.get_child_id(i));
+			}
+		}
+	}
+
+	/// @brief Writes a string value into an IOP record, padded with spaces to the length the record has for it
+	/// @param[in,out] record The IOP record, starting at its object ID
+	/// @param[in] recordLength The length of the record
+	/// @param[in] offset The offset of the string in the record
+	/// @param[in] stringLength The length of the string in the record
+	/// @param[in] value The string value to write
+	static void set_record_string(std::uint8_t *record, std::uint32_t recordLength, std::uint32_t offset, std::uint32_t stringLength, const std::string &value)
+	{
+		if ((offset + stringLength) <= recordLength)
+		{
+			// A WideString starts with the byte order mark FF FE, and each of its padding spaces is 20 00
+			const bool isWideString = (value.size() >= 2) && (0xFF == static_cast<std::uint8_t>(value[0])) && (0xFE == static_cast<std::uint8_t>(value[1]));
+
+			for (std::uint32_t i = 0; i < stringLength; i++)
+			{
+				if (i < value.size())
+				{
+					record[offset + i] = static_cast<std::uint8_t>(value[i]);
+				}
+				else
+				{
+					record[offset + i] = (isWideString && (1 == (i % 2))) ? 0x00 : static_cast<std::uint8_t>(' ');
+				}
+			}
+		}
+	}
+
+	/// @brief Writes the current attributes, values, child positions, list items, points and strings of an object into its IOP record
+	/// @details Fields that can't change at run time, and the variable length parts that a command can't change, stay as they are
+	/// @param[in,out] record The IOP record of the object, starting at its object ID
+	/// @param[in] recordLength The length of the record, which was parsed successfully
+	/// @param[in] object The object, of the type of the record
+	static void set_record_state(std::uint8_t *record, std::uint32_t recordLength, VTObject &object)
+	{
+		switch (object.get_object_type())
+		{
+			case VirtualTerminalObjectType::WorkingSet:
+			{
+				const auto &workingSet = static_cast<const WorkingSet &>(object);
+				set_record_value(record, recordLength, 3, 1, workingSet.get_background_color());
+				set_record_value(record, recordLength, 4, 1, workingSet.get_selectable());
+				set_record_value(record, recordLength, 5, 2, workingSet.get_active_mask());
+				set_record_child_positions(record, recordLength, 10, record[7], workingSet);
+			}
+			break;
+
+			case VirtualTerminalObjectType::DataMask:
+			{
+				const auto &dataMask = static_cast<const DataMask &>(object);
+				set_record_value(record, recordLength, 3, 1, dataMask.get_background_color());
+				set_record_value(record, recordLength, 4, 2, dataMask.get_soft_key_mask());
+				set_record_child_positions(record, recordLength, 8, record[6], dataMask);
+			}
+			break;
+
+			case VirtualTerminalObjectType::AlarmMask:
+			{
+				const auto &alarmMask = static_cast<const AlarmMask &>(object);
+				set_record_value(record, recordLength, 3, 1, alarmMask.get_background_color());
+				set_record_value(record, recordLength, 4, 2, alarmMask.get_soft_key_mask());
+				set_record_value(record, recordLength, 6, 1, static_cast<std::uint8_t>(alarmMask.get_mask_priority()));
+				set_record_value(record, recordLength, 7, 1, static_cast<std::uint8_t>(alarmMask.get_signal_priority()));
+				set_record_child_positions(record, recordLength, 10, record[8], alarmMask);
+			}
+			break;
+
+			case VirtualTerminalObjectType::Container:
+			{
+				const auto &container = static_cast<const Container &>(object);
+				set_record_value(record, recordLength, 3, 2, container.get_width());
+				set_record_value(record, recordLength, 5, 2, container.get_height());
+				set_record_value(record, recordLength, 7, 1, container.get_hidden());
+				set_record_child_positions(record, recordLength, 10, record[8], container);
+			}
+			break;
+
+			case VirtualTerminalObjectType::WindowMask:
+			{
+				const auto &windowMask = static_cast<const WindowMask &>(object);
+				set_record_value(record, recordLength, 6, 1, windowMask.get_background_color());
+				set_record_attribute(record, recordLength, 7, 1, windowMask, WindowMask::AttributeName::Options);
+				set_record_value(record, recordLength, 8, 2, windowMask.get_name_object_id());
+				// The children follow the object references
+				set_record_child_positions(record, recordLength, windowMask.get_minumum_object_length() + (2U * record[14]), record[15], windowMask);
+			}
+			break;
+
+			case VirtualTerminalObjectType::SoftKeyMask:
+			{
+				set_record_value(record, recordLength, 3, 1, object.get_background_color());
+			}
+			break;
+
+			case VirtualTerminalObjectType::Key:
+			{
+				const auto &key = static_cast<const Key &>(object);
+				set_record_value(record, recordLength, 3, 1, key.get_background_color());
+				set_record_value(record, recordLength, 4, 1, key.get_key_code());
+				set_record_child_positions(record, recordLength, 7, record[5], key);
+			}
+			break;
+
+			case VirtualTerminalObjectType::Button:
+			{
+				const auto &button = static_cast<const Button &>(object);
+				set_record_value(record, recordLength, 3, 2, button.get_width());
+				set_record_value(record, recordLength, 5, 2, button.get_height());
+				set_record_value(record, recordLength, 7, 1, button.get_background_color());
+				set_record_value(record, recordLength, 8, 1, button.get_border_colour());
+				set_record_value(record, recordLength, 9, 1, button.get_key_code());
+				set_record_attribute(record, recordLength, 10, 1, button, Button::AttributeName::Options);
+				set_record_child_positions(record, recordLength, 13, record[11], button);
+			}
+			break;
+
+			case VirtualTerminalObjectType::KeyGroup:
+			{
+				const auto &keyGroup = static_cast<const KeyGroup &>(object);
+				set_record_attribute(record, recordLength, 3, 1, keyGroup, KeyGroup::AttributeName::Options);
+				set_record_value(record, recordLength, 4, 2, keyGroup.get_name_object_id());
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputBoolean:
+			{
+				const auto &inputBoolean = static_cast<const InputBoolean &>(object);
+				set_record_value(record, recordLength, 3, 1, inputBoolean.get_background_color());
+				set_record_value(record, recordLength, 4, 2, inputBoolean.get_width());
+				set_record_value(record, recordLength, 6, 2, inputBoolean.get_foreground_colour_object_id());
+				set_record_value(record, recordLength, 8, 2, inputBoolean.get_variable_reference());
+				set_record_value(record, recordLength, 10, 1, inputBoolean.get_value());
+				set_record_value(record, recordLength, 11, 1, inputBoolean.get_enabled());
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputString:
+			{
+				const auto &inputString = static_cast<const InputString &>(object);
+				const std::uint8_t stringLength = record[16];
+				set_record_value(record, recordLength, 3, 2, inputString.get_width());
+				set_record_value(record, recordLength, 5, 2, inputString.get_height());
+				set_record_value(record, recordLength, 7, 1, inputString.get_background_color());
+				set_record_value(record, recordLength, 8, 2, inputString.get_font_attributes());
+				set_record_value(record, recordLength, 10, 2, inputString.get_input_attributes());
+				set_record_attribute(record, recordLength, 12, 1, inputString, InputString::AttributeName::Options);
+				set_record_value(record, recordLength, 13, 2, inputString.get_variable_reference());
+				set_record_attribute(record, recordLength, 15, 1, inputString, InputString::AttributeName::Justification);
+				set_record_string(record, recordLength, 17, stringLength, inputString.get_value());
+				set_record_value(record, recordLength, 17U + stringLength, 1, inputString.get_enabled());
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputNumber:
+			{
+				const auto &inputNumber = static_cast<const InputNumber &>(object);
+				set_record_value(record, recordLength, 3, 2, inputNumber.get_width());
+				set_record_value(record, recordLength, 5, 2, inputNumber.get_height());
+				set_record_value(record, recordLength, 7, 1, inputNumber.get_background_color());
+				set_record_value(record, recordLength, 8, 2, inputNumber.get_font_attributes());
+				set_record_attribute(record, recordLength, 10, 1, inputNumber, InputNumber::AttributeName::Options);
+				set_record_value(record, recordLength, 11, 2, inputNumber.get_variable_reference());
+				set_record_value(record, recordLength, 13, 4, inputNumber.get_value());
+				set_record_value(record, recordLength, 17, 4, inputNumber.get_minimum_value());
+				set_record_value(record, recordLength, 21, 4, inputNumber.get_maximum_value());
+				set_record_attribute(record, recordLength, 25, 4, inputNumber, InputNumber::AttributeName::Offset);
+				set_record_attribute(record, recordLength, 29, 4, inputNumber, InputNumber::AttributeName::Scale);
+				set_record_value(record, recordLength, 33, 1, inputNumber.get_number_of_decimals());
+				set_record_value(record, recordLength, 34, 1, inputNumber.get_format());
+				set_record_attribute(record, recordLength, 35, 1, inputNumber, InputNumber::AttributeName::Justification);
+				set_record_attribute(record, recordLength, 36, 1, inputNumber, InputNumber::AttributeName::Options2);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputList:
+			{
+				const auto &inputList = static_cast<const InputList &>(object);
+				set_record_value(record, recordLength, 3, 2, inputList.get_width());
+				set_record_value(record, recordLength, 5, 2, inputList.get_height());
+				set_record_value(record, recordLength, 7, 2, inputList.get_variable_reference());
+				set_record_value(record, recordLength, 9, 1, inputList.get_value());
+				set_record_attribute(record, recordLength, 11, 1, inputList, InputList::AttributeName::Options);
+				// The number of macros comes before the list items
+				set_record_list_items(record, recordLength, 13, record[10], inputList);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputString:
+			{
+				const auto &outputString = static_cast<const OutputString &>(object);
+				set_record_value(record, recordLength, 3, 2, outputString.get_width());
+				set_record_value(record, recordLength, 5, 2, outputString.get_height());
+				set_record_value(record, recordLength, 7, 1, outputString.get_background_color());
+				set_record_value(record, recordLength, 8, 2, outputString.get_font_attributes());
+				set_record_attribute(record, recordLength, 10, 1, outputString, OutputString::AttributeName::Options);
+				set_record_value(record, recordLength, 11, 2, outputString.get_variable_reference());
+				set_record_attribute(record, recordLength, 13, 1, outputString, OutputString::AttributeName::Justification);
+				set_record_string(record, recordLength, 16, get_little_endian_uint16(record, 14), outputString.get_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputNumber:
+			{
+				const auto &outputNumber = static_cast<const OutputNumber &>(object);
+				set_record_value(record, recordLength, 3, 2, outputNumber.get_width());
+				set_record_value(record, recordLength, 5, 2, outputNumber.get_height());
+				set_record_value(record, recordLength, 7, 1, outputNumber.get_background_color());
+				set_record_value(record, recordLength, 8, 2, outputNumber.get_font_attributes());
+				set_record_attribute(record, recordLength, 10, 1, outputNumber, OutputNumber::AttributeName::Options);
+				set_record_value(record, recordLength, 11, 2, outputNumber.get_variable_reference());
+				set_record_value(record, recordLength, 13, 4, outputNumber.get_value());
+				set_record_attribute(record, recordLength, 17, 4, outputNumber, OutputNumber::AttributeName::Offset);
+				set_record_attribute(record, recordLength, 21, 4, outputNumber, OutputNumber::AttributeName::Scale);
+				set_record_value(record, recordLength, 25, 1, outputNumber.get_number_of_decimals());
+				set_record_value(record, recordLength, 26, 1, outputNumber.get_format());
+				set_record_attribute(record, recordLength, 27, 1, outputNumber, OutputNumber::AttributeName::Justification);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputList:
+			{
+				const auto &outputList = static_cast<const OutputList &>(object);
+				set_record_value(record, recordLength, 3, 2, outputList.get_width());
+				set_record_value(record, recordLength, 5, 2, outputList.get_height());
+				set_record_value(record, recordLength, 7, 2, outputList.get_variable_reference());
+				set_record_value(record, recordLength, 9, 1, outputList.get_value());
+				set_record_list_items(record, recordLength, 12, record[10], outputList);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLine:
+			{
+				const auto &outputLine = static_cast<const OutputLine &>(object);
+				set_record_value(record, recordLength, 3, 2, outputLine.get_line_attributes());
+				set_record_value(record, recordLength, 5, 2, outputLine.get_width());
+				set_record_value(record, recordLength, 7, 2, outputLine.get_height());
+				set_record_value(record, recordLength, 9, 1, static_cast<std::uint8_t>(outputLine.get_line_direction()));
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputRectangle:
+			{
+				const auto &outputRectangle = static_cast<const OutputRectangle &>(object);
+				set_record_value(record, recordLength, 3, 2, outputRectangle.get_line_attributes());
+				set_record_value(record, recordLength, 5, 2, outputRectangle.get_width());
+				set_record_value(record, recordLength, 7, 2, outputRectangle.get_height());
+				set_record_value(record, recordLength, 9, 1, outputRectangle.get_line_suppression_bitfield());
+				set_record_value(record, recordLength, 10, 2, outputRectangle.get_fill_attributes());
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputEllipse:
+			{
+				const auto &outputEllipse = static_cast<const OutputEllipse &>(object);
+				set_record_value(record, recordLength, 3, 2, outputEllipse.get_line_attributes());
+				set_record_value(record, recordLength, 5, 2, outputEllipse.get_width());
+				set_record_value(record, recordLength, 7, 2, outputEllipse.get_height());
+				set_record_value(record, recordLength, 9, 1, static_cast<std::uint8_t>(outputEllipse.get_ellipse_type()));
+				set_record_value(record, recordLength, 10, 1, outputEllipse.get_start_angle());
+				set_record_value(record, recordLength, 11, 1, outputEllipse.get_end_angle());
+				set_record_value(record, recordLength, 12, 2, outputEllipse.get_fill_attributes());
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputPolygon:
+			{
+				auto &outputPolygon = static_cast<OutputPolygon &>(object);
+				const std::uint8_t numberOfPoints = record[12];
+				set_record_value(record, recordLength, 3, 2, outputPolygon.get_width());
+				set_record_value(record, recordLength, 5, 2, outputPolygon.get_height());
+				set_record_value(record, recordLength, 7, 2, outputPolygon.get_line_attributes());
+				set_record_value(record, recordLength, 9, 2, outputPolygon.get_fill_attributes());
+				set_record_value(record, recordLength, 11, 1, static_cast<std::uint8_t>(outputPolygon.get_type()));
+
+				// Change Polygon Point and Change Polygon Scale move the points
+				if (numberOfPoints == outputPolygon.get_number_of_points())
+				{
+					for (std::uint_fast8_t i = 0; i < numberOfPoints; i++)
+					{
+						const auto point = outputPolygon.get_point(static_cast<std::uint8_t>(i));
+						set_record_value(record, recordLength, 14U + (4U * i), 2, point.xValue);
+						set_record_value(record, recordLength, 16U + (4U * i), 2, point.yValue);
+					}
+				}
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputMeter:
+			{
+				const auto &outputMeter = static_cast<const OutputMeter &>(object);
+				set_record_value(record, recordLength, 3, 2, outputMeter.get_width());
+				set_record_value(record, recordLength, 5, 1, outputMeter.get_needle_colour());
+				set_record_value(record, recordLength, 6, 1, outputMeter.get_border_colour());
+				set_record_value(record, recordLength, 7, 1, outputMeter.get_arc_and_tick_colour());
+				set_record_attribute(record, recordLength, 8, 1, outputMeter, OutputMeter::AttributeName::Options);
+				set_record_value(record, recordLength, 9, 1, outputMeter.get_number_of_ticks());
+				set_record_value(record, recordLength, 10, 1, outputMeter.get_start_angle());
+				set_record_value(record, recordLength, 11, 1, outputMeter.get_end_angle());
+				set_record_value(record, recordLength, 12, 2, outputMeter.get_min_value());
+				set_record_value(record, recordLength, 14, 2, outputMeter.get_max_value());
+				set_record_value(record, recordLength, 16, 2, outputMeter.get_variable_reference());
+				set_record_value(record, recordLength, 18, 2, outputMeter.get_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputLinearBarGraph &>(object);
+				set_record_value(record, recordLength, 3, 2, barGraph.get_width());
+				set_record_value(record, recordLength, 5, 2, barGraph.get_height());
+				set_record_value(record, recordLength, 7, 1, barGraph.get_colour());
+				set_record_value(record, recordLength, 8, 1, barGraph.get_target_line_colour());
+				set_record_attribute(record, recordLength, 9, 1, barGraph, OutputLinearBarGraph::AttributeName::Options);
+				set_record_value(record, recordLength, 10, 1, barGraph.get_number_of_ticks());
+				set_record_value(record, recordLength, 11, 2, barGraph.get_min_value());
+				set_record_value(record, recordLength, 13, 2, barGraph.get_max_value());
+				set_record_value(record, recordLength, 15, 2, barGraph.get_variable_reference());
+				set_record_value(record, recordLength, 17, 2, barGraph.get_value());
+				set_record_value(record, recordLength, 19, 2, barGraph.get_target_value_reference());
+				set_record_value(record, recordLength, 21, 2, barGraph.get_target_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputArchedBarGraph &>(object);
+				set_record_value(record, recordLength, 3, 2, barGraph.get_width());
+				set_record_value(record, recordLength, 5, 2, barGraph.get_height());
+				set_record_value(record, recordLength, 7, 1, barGraph.get_colour());
+				set_record_value(record, recordLength, 8, 1, barGraph.get_target_line_colour());
+				set_record_attribute(record, recordLength, 9, 1, barGraph, OutputArchedBarGraph::AttributeName::Options);
+				set_record_value(record, recordLength, 10, 1, barGraph.get_start_angle());
+				set_record_value(record, recordLength, 11, 1, barGraph.get_end_angle());
+				set_record_value(record, recordLength, 12, 2, barGraph.get_bar_graph_width());
+				set_record_value(record, recordLength, 14, 2, barGraph.get_min_value());
+				set_record_value(record, recordLength, 16, 2, barGraph.get_max_value());
+				set_record_value(record, recordLength, 18, 2, barGraph.get_variable_reference());
+				set_record_value(record, recordLength, 20, 2, barGraph.get_value());
+				set_record_value(record, recordLength, 22, 2, barGraph.get_target_value_reference());
+				set_record_value(record, recordLength, 24, 2, barGraph.get_target_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::PictureGraphic:
+			{
+				const auto &pictureGraphic = static_cast<const PictureGraphic &>(object);
+				set_record_value(record, recordLength, 3, 2, pictureGraphic.get_width());
+				set_record_attribute(record, recordLength, 10, 1, pictureGraphic, PictureGraphic::AttributeName::Options);
+				set_record_value(record, recordLength, 11, 1, pictureGraphic.get_transparency_colour());
+			}
+			break;
+
+			case VirtualTerminalObjectType::NumberVariable:
+			{
+				set_record_value(record, recordLength, 3, 4, static_cast<const NumberVariable &>(object).get_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::StringVariable:
+			{
+				set_record_string(record, recordLength, 5, get_little_endian_uint16(record, 3), static_cast<const StringVariable &>(object).get_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::FontAttributes:
+			{
+				const auto &fontAttributes = static_cast<const FontAttributes &>(object);
+				set_record_value(record, recordLength, 3, 1, fontAttributes.get_colour());
+				set_record_value(record, recordLength, 4, 1, static_cast<std::uint8_t>(fontAttributes.get_size()));
+				set_record_value(record, recordLength, 5, 1, static_cast<std::uint8_t>(fontAttributes.get_type()));
+				set_record_value(record, recordLength, 6, 1, fontAttributes.get_style());
+			}
+			break;
+
+			case VirtualTerminalObjectType::LineAttributes:
+			{
+				const auto &lineAttributes = static_cast<const LineAttributes &>(object);
+				set_record_value(record, recordLength, 3, 1, lineAttributes.get_background_color());
+				set_record_value(record, recordLength, 4, 1, lineAttributes.get_width());
+				set_record_value(record, recordLength, 5, 2, lineAttributes.get_line_art_bit_pattern());
+			}
+			break;
+
+			case VirtualTerminalObjectType::FillAttributes:
+			{
+				const auto &fillAttributes = static_cast<const FillAttributes &>(object);
+				set_record_value(record, recordLength, 3, 1, static_cast<std::uint8_t>(fillAttributes.get_type()));
+				set_record_value(record, recordLength, 4, 1, fillAttributes.get_background_color());
+				set_record_value(record, recordLength, 5, 2, fillAttributes.get_fill_pattern());
+			}
+			break;
+
+			case VirtualTerminalObjectType::ObjectPointer:
+			{
+				set_record_value(record, recordLength, 3, 2, static_cast<const ObjectPointer &>(object).get_value());
+			}
+			break;
+
+			case VirtualTerminalObjectType::ObjectLabelRefrenceList:
+			{
+				// Change Object Label changes the label of an object that has one, so each entry keeps its labelled object
+				constexpr std::uint32_t LABELLED_OBJECT_LENGTH = 7;
+				const auto &labelList = static_cast<const ObjectLabelReferenceList &>(object);
+				const std::uint16_t numberOfLabelledObjects = get_little_endian_uint16(record, 3);
+
+				for (std::uint32_t i = 0; i < numberOfLabelledObjects; i++)
+				{
+					const std::uint32_t labelOffset = labelList.get_minumum_object_length() + (i * LABELLED_OBJECT_LENGTH);
+
+					if ((labelOffset + LABELLED_OBJECT_LENGTH) <= recordLength)
+					{
+						const auto label = labelList.get_label(get_little_endian_uint16(record, labelOffset));
+
+						if (nullptr != label)
+						{
+							set_record_value(record, recordLength, labelOffset + 2, 2, label->get_string_variable_id());
+							set_record_value(record, recordLength, labelOffset + 4, 1, label->get_font_type());
+							set_record_value(record, recordLength, labelOffset + 5, 2, label->get_graphic_id());
+						}
+					}
+				}
+			}
+			break;
+
+			default:
+			{
+				// Nothing of these objects can change at run time, or it isn't kept in the object
+			}
+			break;
+		}
+	}
+
+	/// @brief Finds where each object of an IOP file ends, by parsing one object at a time
+	class IopRecordWalker : public VirtualTerminalWorkingSetBase
+	{
+	public:
+		/// @brief Parses the next object, and forgets it again
+		/// @param[in,out] iopData A pointer to the object, moved to the next one
+		/// @param[in,out] iopLength The number of bytes remaining, reduced by the length of the object
+		/// @returns true if the object was parsed
+		bool skip_object(std::uint8_t *&iopData, std::uint32_t &iopLength)
+		{
+			const bool retVal = parse_next_object(iopData, iopLength);
+
+			// Each object is parsed on its own, as a later transfer can replace the working set object
+			vtObjectTree.clear();
+			workingSetID = NULL_OBJECT_ID;
+			return retVal;
+		}
+	};
+
+	std::vector<std::uint8_t> VirtualTerminalWorkingSetBase::get_iop_raw_data_with_current_state(std::size_t index)
+	{
+		std::vector<std::uint8_t> retVal = iopFilesRawData.at(index).data;
+		IopRecordWalker walker;
+		std::uint8_t *record = retVal.data();
+		auto remainingLength = static_cast<std::uint32_t>(retVal.size());
+
+		// Padding is at most 7 bytes of 0xFF, as in parse_iop_into_objects()
+		while ((remainingLength >= CAN_DATA_LENGTH) ||
+		       ((remainingLength > 0) &&
+		        !std::all_of(record, record + remainingLength, [](std::uint8_t dataByte) { return 0xFF == dataByte; })))
+		{
+			std::uint8_t *nextRecord = record;
+			std::uint32_t lengthAfterRecord = remainingLength;
+
+			if (!walker.skip_object(nextRecord, lengthAfterRecord))
+			{
+				LOG_WARNING("[WS]: The object pool data from byte %u on can't be parsed, so it keeps the state it was transferred with", static_cast<std::uint32_t>(retVal.size() - remainingLength));
+				break;
+			}
+
+			auto object = get_object_by_id(get_little_endian_uint16(record, 0));
+			if ((nullptr != object) && (static_cast<std::uint8_t>(object->get_object_type()) == record[2]))
+			{
+				set_record_state(record, remainingLength - lengthAfterRecord, *object);
+			}
+			record = nextRecord;
+			remainingLength = lengthAfterRecord;
+		}
+		return retVal;
+	}
+
 	VTColourVector VirtualTerminalWorkingSetBase::get_colour(std::uint8_t colourIndex) const
 	{
-		return workingSetColourTable.get_colour(colourIndex);
+		return workingSetColourTable.get_colour(get_mapped_colour_index(colourIndex));
+	}
+
+	void VirtualTerminalWorkingSetBase::select_colour_map(const ColourMap &colourMap)
+	{
+		for (std::size_t i = 0; i < colourMapIndexes.size(); i++)
+		{
+			const auto colourIndex = static_cast<std::uint8_t>(i);
+			colourMapIndexes[i] = (i < colourMap.get_number_of_colour_indexes()) ? colourMap.get_colour_map_index(colourIndex) : colourIndex;
+		}
+		selectedColourMapObjectID = colourMap.get_id();
+	}
+
+	void VirtualTerminalWorkingSetBase::reset_colour_map()
+	{
+		selectedColourMapObjectID = NULL_OBJECT_ID;
+	}
+
+	std::uint16_t VirtualTerminalWorkingSetBase::get_selected_colour_map() const
+	{
+		return selectedColourMapObjectID;
+	}
+
+	std::uint8_t VirtualTerminalWorkingSetBase::get_mapped_colour_index(std::uint8_t colourIndex) const
+	{
+		return (NULL_OBJECT_ID == selectedColourMapObjectID) ? colourIndex : colourMapIndexes[colourIndex];
 	}
 
 	const std::map<std::uint16_t, std::shared_ptr<VTObject>> &VirtualTerminalWorkingSetBase::get_object_tree() const
@@ -228,11 +809,11 @@ namespace isobus
 											languageCodes.push_back(std::move(langCode));
 										}
 										tempObject->set_language_codes(std::move(languageCodes));
-										retVal = true;
 									}
 									else
 									{
 										LOG_ERROR("[WS]: Not enough IOP data to parse working set language codes for object " + isobus::to_string(static_cast<int>(decodedID)));
+										retVal = false;
 									}
 								}
 							}
@@ -1440,7 +2021,47 @@ namespace isobus
 
 				case VirtualTerminalObjectType::GraphicsContext:
 				{
-					LOG_ERROR("[WS]: Graphics context not supported yet (todo)");
+					// A version 4 and later VT accepts this object even if it does not support it (ISO 11783-6 4.6.28)
+					auto tempObject = std::make_shared<GraphicsContext>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						if (iopData[31] <= static_cast<std::uint8_t>(GraphicsContext::Format::EightBitColour))
+						{
+							tempObject->set_id(decodedID);
+							tempObject->set_width(get_little_endian_uint16(iopData, 3));
+							tempObject->set_height(get_little_endian_uint16(iopData, 5));
+							tempObject->set_viewport_x(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 7)));
+							tempObject->set_viewport_y(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 9)));
+							tempObject->set_canvas_width(get_little_endian_uint16(iopData, 11));
+							tempObject->set_canvas_height(get_little_endian_uint16(iopData, 13));
+							const std::uint32_t zoomBits = get_little_endian_uint32(iopData, 15);
+							float zoom = 0.0f;
+							std::memcpy(&zoom, &zoomBits, sizeof(zoom));
+							tempObject->set_viewport_zoom(zoom);
+							tempObject->set_graphics_cursor_x(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 19)));
+							tempObject->set_graphics_cursor_y(static_cast<std::int16_t>(get_little_endian_uint16(iopData, 21)));
+							tempObject->set_foreground_colour(iopData[23]);
+							tempObject->set_background_color(iopData[24]);
+							tempObject->set_font_attributes(get_little_endian_uint16(iopData, 25));
+							tempObject->set_line_attributes(get_little_endian_uint16(iopData, 27));
+							tempObject->set_fill_attributes(get_little_endian_uint16(iopData, 29));
+							tempObject->set_format(static_cast<GraphicsContext::Format>(iopData[31]));
+							tempObject->set_options(iopData[32]);
+							tempObject->set_transparency_colour(iopData[33]);
+							iopData += 34;
+							iopLength -= 34;
+							retVal = add_or_replace_object(tempObject);
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Invalid graphics context format: " + isobus::to_string(static_cast<int>(iopData[31])));
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse graphics context object");
+					}
 				}
 				break;
 
@@ -1928,17 +2549,30 @@ namespace isobus
 						}
 
 						const std::uint8_t numberOfCodePlanesToFollow = iopData[4];
-						tempObject->set_number_of_code_planes(numberOfCodePlanesToFollow);
 						iopData += 5;
 						iopLength -= 5;
 						retVal = true;
 
-						// Character ranges are skipped because input is not validated against them yet
+						// Each code plane is its number, the number of ranges, then first/last WideChar pairs (ISO 11783-6 B.14.6)
 						for (std::uint_fast8_t i = 0; (i < numberOfCodePlanesToFollow) && retVal; i++)
 						{
 							if ((iopLength >= 2) && (iopLength >= (2U + (4U * iopData[1]))))
 							{
-								const std::uint32_t codePlaneLength = 2U + (4U * iopData[1]);
+								const std::uint8_t codePlaneNumber = iopData[0];
+								const std::uint8_t numberOfCharacterRanges = iopData[1];
+								const std::uint32_t codePlaneLength = 2U + (4U * numberOfCharacterRanges);
+
+								if (0 == numberOfCharacterRanges)
+								{
+									LOG_WARNING("[WS]: Extended input attributes code plane %u lists no character ranges", codePlaneNumber);
+								}
+
+								for (std::uint_fast8_t j = 0; j < numberOfCharacterRanges; j++)
+								{
+									tempObject->add_character_range(codePlaneNumber,
+									                                get_little_endian_uint16(iopData, 2U + (4U * j)),
+									                                get_little_endian_uint16(iopData, 4U + (4U * j)));
+								}
 								iopData += codePlaneLength;
 								iopLength -= codePlaneLength;
 							}
@@ -2013,30 +2647,39 @@ namespace isobus
 				case VirtualTerminalObjectType::ObjectLabelRefrenceList:
 				{
 					constexpr std::uint32_t LABELLED_OBJECT_LENGTH = 7;
+					auto tempObject = std::make_shared<ObjectLabelReferenceList>();
 
-					if (iopLength >= 5)
+					if (iopLength >= tempObject->get_minumum_object_length())
 					{
+						tempObject->set_id(decodedID);
 						const std::uint16_t numberOfLabelledObjects = get_little_endian_uint16(iopData, 3);
-						iopData += 5;
-						iopLength -= 5;
+						iopData += tempObject->get_minumum_object_length();
+						iopLength -= tempObject->get_minumum_object_length();
 
 						if (iopLength >= (LABELLED_OBJECT_LENGTH * numberOfLabelledObjects))
 						{
-							// Labels are only checked, not stored, because nothing displays them yet
-							std::set<std::uint16_t> labelledObjects;
 							retVal = true;
 
 							for (std::uint_fast16_t i = 0; (i < numberOfLabelledObjects) && retVal; i++)
 							{
-								const std::uint16_t labelledObject = get_little_endian_uint16(iopData, 0);
+								const ObjectLabelReferenceList::ObjectLabel label(get_little_endian_uint16(iopData, 0),
+								                                                  get_little_endian_uint16(iopData, 2),
+								                                                  iopData[4],
+								                                                  get_little_endian_uint16(iopData, 5));
 
-								if (!labelledObjects.insert(labelledObject).second)
+								// B.21: an object labelled more than once rejects the pool
+								if (!tempObject->add_label(label))
 								{
-									LOG_ERROR("[WS]: Object %u is labelled more than once in object label reference list %u", labelledObject, decodedID);
+									LOG_ERROR("[WS]: Object %u is labelled more than once in object label reference list %u", label.get_object_id(), decodedID);
 									retVal = false;
 								}
 								iopData += LABELLED_OBJECT_LENGTH;
 								iopLength -= LABELLED_OBJECT_LENGTH;
+							}
+
+							if (retVal)
+							{
+								retVal = add_or_replace_object(tempObject);
 							}
 						}
 						else

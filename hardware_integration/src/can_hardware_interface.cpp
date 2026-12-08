@@ -15,6 +15,11 @@
 #include <algorithm>
 #include <limits>
 
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+
 namespace isobus
 {
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
@@ -32,6 +37,7 @@ namespace isobus
 	Mutex CANHardwareInterface::hardwareChannelsMutex;
 	Mutex CANHardwareInterface::updateMutex;
 	std::atomic_bool CANHardwareInterface::started = { false };
+	std::atomic_bool CANHardwareInterface::transmitBeforeStartLogged = { false };
 
 	CANHardwareInterface CANHardwareInterface::SINGLETON;
 
@@ -136,7 +142,18 @@ namespace isobus
 		{
 			if ((nullptr != frameHandler) && frameHandler->get_is_valid())
 			{
-				if (!receive_can_frame())
+				if (receivedMessagesQueue.is_full())
+				{
+					// Wait for the update thread to drain the queue
+#ifdef ESP_PLATFORM
+					// FreeRTOS only yields to tasks of the same or higher priority, so yielding here
+					// would starve lower priority tasks such as the idle task and trip the task watchdog
+					vTaskDelay(1);
+#else
+					std::this_thread::yield();
+#endif
+				}
+				else if (!receive_can_frame())
 				{
 					// There was no frame to receive, so if any other thread wants to do something, let it.
 					std::this_thread::yield();
@@ -290,6 +307,7 @@ namespace isobus
 			}
 		}
 
+		transmitBeforeStartLogged = false;
 		started = true;
 		return retVal;
 	}
@@ -327,7 +345,12 @@ namespace isobus
 	{
 		if (!started)
 		{
-			LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started.");
+			// Applications usually keep sending periodic messages while the interface is stopped, for example after
+			// their adapter was unplugged, so this is logged once until the next start.
+			if (!transmitBeforeStartLogged.exchange(true))
+			{
+				LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started. Further messages are dropped without logging until it is started.");
+			}
 			return false;
 		}
 
@@ -381,8 +404,9 @@ namespace isobus
 		return periodicUpdateInterval;
 	}
 
-	void CANHardwareInterface::update()
+	bool CANHardwareInterface::update()
 	{
+		bool framesLeftQueued = false;
 		if (started)
 		{
 			// The lock is taken per frame and released before the frame is handed on, so
@@ -440,12 +464,30 @@ namespace isobus
 				}
 #endif
 
-				isobus::CANMessageFrame frame;
-				while (receive_next_frame(i, frame))
+				// Hand on at most one queue's worth per update, so a driver that keeps the queue
+				// filled can't hold off the stack update and the transmit stage
+				std::size_t maxFramesHandedOn = 0;
 				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					if (i < hardwareChannels.size())
+					{
+						maxFramesHandedOn = hardwareChannels[i]->maxFramesReceivedPerUpdate;
+					}
+				}
+				isobus::CANMessageFrame frame;
+				std::size_t framesHandedOn = 0;
+				while ((framesHandedOn < maxFramesHandedOn) && receive_next_frame(i, frame))
+				{
+					framesHandedOn++;
 					frame.channel = i;
 					frameReceivedEventDispatcher.invoke(frame);
 					receive_can_message_frame_from_hardware(frame);
+				}
+				if (framesHandedOn >= maxFramesHandedOn)
+				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					framesLeftQueued = framesLeftQueued ||
+					  ((i < hardwareChannels.size()) && hardwareChannels[i]->receivedMessagesQueue.peek(frame));
 				}
 			}
 
@@ -468,6 +510,7 @@ namespace isobus
 				}
 			}
 		}
+		return framesLeftQueued;
 	}
 
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
@@ -477,11 +520,25 @@ namespace isobus
 		// Wait until everything is running
 		hardwareLock.unlock();
 
+		bool framesLeftQueued = false;
 		while (started)
 		{
-			std::unique_lock<std::mutex> threadLock(updateMutex);
-			updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load())); // Update with at least the periodic interval
-			update();
+			if (framesLeftQueued)
+			{
+#ifdef ESP_PLATFORM
+				// update() stopped at its limit during a burst. Leave a tick to lower priority
+				// tasks, which a FreeRTOS yield would not, so the idle task can run.
+				vTaskDelay(1);
+#endif
+			}
+			else
+			{
+				// Wake up for the next received frame, or at least after the periodic interval.
+				// Don't wait when frames are left queued: their wakeup may have been sent during update().
+				std::unique_lock<std::mutex> threadLock(updateMutex);
+				updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load()));
+			}
+			framesLeftQueued = update();
 		}
 	}
 

@@ -97,6 +97,10 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 	protocolUnderTest.initialize();
 	EXPECT_TRUE(protocolUnderTest.get_initialized());
 
+	// How long the address claim takes varies between platforms. Two DM1 periods later the DM1 schedule
+	// restarts with the first DM1 of this test, so the periodic DM1s don't depend on the claim.
+	time_source.update_for_ms(2000);
+
 	// Get the virtual CAN plugin back to a known state
 	CANMessageFrame testFrame = {};
 	while (!testPlugin.get_queue_empty())
@@ -1030,6 +1034,16 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC2, false);
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC3, false);
 
+		// Clearing the faults sends one DM1 without faults once the DM1 period allows it.
+		// Let it go out before the DM2 request, so it isn't read in place of the DM2.
+		time_source.update_for_ms(1001);
+		protocolUnderTest.update();
+		time_source.update_for_ms(5);
+		while (!testPlugin.get_queue_empty())
+		{
+			testPlugin.read_frame(testFrame);
+		}
+
 		testFrame.dataLength = 3;
 		testFrame.identifier = 0x18EAAAAB;
 		testFrame.data[0] = 0xCB;
@@ -1102,7 +1116,11 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 
 		time_source.update_for_ms(5);
 
-		EXPECT_TRUE(testPlugin.read_frame(testFrame));
+		// The periodic DM1 keeps its own 1 s schedule, so one can come before the DM2 response
+		do
+		{
+			ASSERT_TRUE(testPlugin.read_frame(testFrame));
+		} while (0x18FECAAA == testFrame.identifier);
 
 		// Now zero DTCs
 		EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
@@ -1430,7 +1448,7 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		EXPECT_TRUE(testPlugin.read_frame(testFrame));
 
 		EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
-		EXPECT_EQ(0x18E8FFAA, testFrame.identifier);
+		EXPECT_EQ(0x18E8ABAA, testFrame.identifier); // Directed to the requester
 		EXPECT_EQ(0x00, testFrame.data[0]); // Positive Ack
 		EXPECT_EQ(0xFF, testFrame.data[1]);
 		EXPECT_EQ(0xFF, testFrame.data[2]);
@@ -1491,7 +1509,7 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		}
 
 		EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
-		EXPECT_EQ(0x18E8FFAA, testFrame.identifier);
+		EXPECT_EQ(0x18E8ABAA, testFrame.identifier); // Directed to the requester
 		EXPECT_EQ(0x00, testFrame.data[0]); // Positive Ack
 		EXPECT_EQ(0xFF, testFrame.data[1]);
 		EXPECT_EQ(0xFF, testFrame.data[2]);
@@ -2133,4 +2151,132 @@ TEST_F(DiagnosticProtocolTroubleCodeTest, ClearingAllCodesWhileSuspendedSendsDM1
 	advance_ms(1001);
 
 	expect_dm1_with_no_faults();
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, DM1IsSentOnAFixedOneSecondSchedule)
+{
+	// With an update every 9 ms, scheduling each DM1 1 s after the previous one was sent made the period 1008 ms,
+	// so the DM1s fell further behind every second
+	constexpr std::uint32_t UPDATE_PERIOD_MS = 9;
+	const auto dm1_was_sent = [this]() {
+		// Checks the queue first, because read_frame() waits for a frame
+		bool found = false;
+		while (!testPlugin.get_queue_empty())
+		{
+			found = read_frame_with_pgn(0xFECA) || found;
+		}
+		return found;
+	};
+
+	EXPECT_TRUE(protocol->set_diagnostic_trouble_code_active(dtc, true));
+	bool firstDM1Sent = false;
+	for (std::uint32_t i = 0; (i < 1000) && (!firstDM1Sent); i++)
+	{
+		advance_ms(1);
+		firstDM1Sent = dm1_was_sent();
+	}
+	ASSERT_TRUE(firstDM1Sent);
+	const std::uint32_t firstDM1Time = SystemTiming::get_timestamp_ms();
+
+	std::uint32_t numberOfDM1s = 0;
+	while (SystemTiming::get_time_elapsed_ms(firstDM1Time) < 5500)
+	{
+		advance_ms(UPDATE_PERIOD_MS);
+		if (dm1_was_sent())
+		{
+			numberOfDM1s++;
+			const std::uint32_t dueTime = firstDM1Time + (numberOfDM1s * 1000);
+			EXPECT_LE(dueTime, SystemTiming::get_timestamp_ms());
+			EXPECT_GT(dueTime + UPDATE_PERIOD_MS, SystemTiming::get_timestamp_ms());
+		}
+	}
+	EXPECT_EQ(5u, numberOfDM1s);
+}
+
+static CANMessageFrame create_request_frame(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination, std::shared_ptr<ControlFunction> source)
+{
+	CANMessageFrame request = {};
+	request.dataLength = 3;
+	request.identifier = test_helpers::create_ext_can_id(6, 0xEA00, destination, source);
+	request.data[0] = static_cast<std::uint8_t>(parameterGroupNumber);
+	request.data[1] = static_cast<std::uint8_t>(parameterGroupNumber >> 8);
+	request.data[2] = static_cast<std::uint8_t>(parameterGroupNumber >> 16);
+	return request;
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, RequestsForDM2AndDM3AreNackedWhenNotSupported)
+{
+	protocol->set_diagnostic_trouble_code_active(dtc, true);
+	protocol->set_diagnostic_trouble_code_active(dtc, false);
+	EXPECT_TRUE(protocol->get_previously_active_dtc_messages_supported());
+	protocol->set_previously_active_dtc_messages_supported(false);
+	EXPECT_FALSE(protocol->get_previously_active_dtc_messages_supported());
+
+	for (const std::uint32_t parameterGroupNumber : { 0xFECBu, 0xFECCu })
+	{
+		drain_frames();
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_request_frame(parameterGroupNumber, internalECU, partneredECU));
+		advance_ms(5);
+
+		ASSERT_TRUE(read_frame_with_pgn(0xE800));
+		EXPECT_EQ(0x01, receivedFrame.data[0]); // Negative acknowledgement
+		EXPECT_EQ(parameterGroupNumber & 0xFF, receivedFrame.data[5]);
+		EXPECT_EQ((parameterGroupNumber >> 8) & 0xFF, receivedFrame.data[6]);
+		EXPECT_EQ(0x00, receivedFrame.data[7]);
+	}
+	drain_frames();
+
+	// Supported again: DM2 is answered
+	protocol->set_previously_active_dtc_messages_supported(true);
+	request_dm2();
+	EXPECT_TRUE(read_frame_with_pgn(0xFECB));
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, DM2CanBeDeclaredUnsupportedBeforeInitialization)
+{
+	protocol->terminate();
+	protocol.reset(new DiagnosticProtocol(internalECU));
+	protocol->set_previously_active_dtc_messages_supported(false);
+	protocol->initialize();
+
+	request_dm2();
+
+	ASSERT_TRUE(read_frame_with_pgn(0xE800));
+	EXPECT_EQ(0x01, receivedFrame.data[0]);
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, AddressViolationCodeBecomesInactiveAfterTheViolationEnds)
+{
+	const DiagnosticProtocol::DiagnosticTroubleCode addressViolationDTC(2000 + 0xC0, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+
+	// Another CF sends from our address
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFC0, { 0, 0, 0, 0, 0, 0, 0, 0 }));
+	advance_ms(1);
+	ASSERT_TRUE(protocol->get_diagnostic_trouble_code_active(addressViolationDTC));
+
+	advance_ms(10000);
+	EXPECT_TRUE(protocol->get_diagnostic_trouble_code_active(addressViolationDTC));
+	drain_frames();
+
+	advance_ms(1000);
+	EXPECT_FALSE(protocol->get_diagnostic_trouble_code_active(addressViolationDTC));
+	expect_dm1_with_no_faults();
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, AddressViolationAtAnotherAddressEndsThePreviousOne)
+{
+	const DiagnosticProtocol::DiagnosticTroubleCode firstViolationDTC(2000 + 0xC0, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	const DiagnosticProtocol::DiagnosticTroubleCode secondViolationDTC(2000 + 0xC2, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	auto secondInternalECU = test_helpers::claim_internal_control_function(0xC2, 0, time_source);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFC0, { 0, 0, 0, 0, 0, 0, 0, 0 }));
+	advance_ms(1);
+	ASSERT_TRUE(protocol->get_diagnostic_trouble_code_active(firstViolationDTC));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFC2, { 0, 0, 0, 0, 0, 0, 0, 0 }));
+	advance_ms(1);
+	EXPECT_FALSE(protocol->get_diagnostic_trouble_code_active(firstViolationDTC));
+	EXPECT_TRUE(protocol->get_diagnostic_trouble_code_active(secondViolationDTC));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(secondInternalECU);
 }
