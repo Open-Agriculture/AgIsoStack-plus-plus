@@ -412,7 +412,9 @@ namespace isobus
 		/// @returns The bitfield of supported font styles
 		virtual std::uint8_t get_supported_font_styles_bitfield() const;
 
-		/// @brief This function is called when the Identify VT version message is received
+		/// @brief This function is called when the Identify VT message is received (VT version 4 and later)
+		/// @details Unless an Alarm Mask is active, show the VT Number (function instance + 1) to the operator for 3 s (ISO 11783-6:2018 D.18).
+		/// The server sends the Identify VT response itself when the message was sent destination-specific (D.19).
 		virtual void identify_vt();
 
 		/// @brief This function is called when the Screen capture command is received
@@ -1204,6 +1206,11 @@ namespace isobus
 		/// @param[in] requestor The control function which requested the screen capture
 		/// @returns true if the message was sent, otherwise false
 		bool send_capture_screen_response(std::uint8_t item, std::uint8_t path, std::uint8_t errorCode, std::uint16_t imageId, std::shared_ptr<ControlFunction> requestor) const;
+
+		/// @brief Sends the Identify VT response (ISO 11783-6:2018 D.19)
+		/// @param[in] destination The control function that sent the Identify VT message destination-specific
+		/// @returns true if the message was sent
+		bool send_identify_vt_response(std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the response to the get window mask data message
 		/// @param[in] destination The control function to send the message to

@@ -184,6 +184,11 @@ public:
 		return true;
 	}
 
+	void identify_vt() override
+	{
+		identifyCount++;
+	}
+
 	void handle_unexpected_working_set_shutdown(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason) override
 	{
 		shutDownWorkingSets.push_back(workingSet);
@@ -331,6 +336,7 @@ public:
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> activeWorkingSetsWhenDeleted;
 	std::vector<Suspension> suspensions;
 	std::uint_fast8_t abortInputCount = 0;
+	std::uint_fast8_t identifyCount = 0;
 	std::uint16_t inputOpenOnlyInApp = NULL_OBJECT_ID; ///< An input the app has open without calling set_object_open_for_input(), like a VT built against an older stack
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolParseFinished;
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolDeleted;
@@ -3336,6 +3342,85 @@ TEST_F(VirtualTerminalServerBusTest, ESCCommandRunsTheOnESCMacroOfTheAbortedInpu
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
 	EXPECT_EQ(11, server->managedWorkingSetList.front()->get_object_by_id(2)->get_width());
 	EXPECT_EQ(12, server->managedWorkingSetList.front()->get_object_by_id(2)->get_height());
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsShownAndAnsweredToTheRequesterWithoutAWorkingSet)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool answered = send_and_poll({ 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(client->get_address(), (response.identifier >> 8) & 0xFFU); // Destination-specific to the requester
+	EXPECT_EQ(1U, server->identifyCount);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsAnsweredOnceWithoutANack)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(1U, responses);
+	EXPECT_EQ(0U, nacks);
+	EXPECT_EQ(1U, server->identifyCount);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTBroadcastIsShownButNotAnswered)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(7,
+	                                                                                                             static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal),
+	                                                                                                             client,
+	                                                                                                             { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	CANNetworkManager::CANNetwork.update();
+	server->process_rx_messages();
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(1U, server->identifyCount);
+	EXPECT_EQ(0U, responses);
+	EXPECT_EQ(0U, nacks);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTFromAConnectedWorkingSetIsShownAndAnsweredOnce)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_EQ(1U, server->identifyCount);
+	EXPECT_EQ(1U, responses);
+	EXPECT_EQ(0U, nacks);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTIsIgnoredBeforeVTVersion4)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(0U, server->identifyCount);
+	EXPECT_EQ(0U, responses);
 }
 
 TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)
