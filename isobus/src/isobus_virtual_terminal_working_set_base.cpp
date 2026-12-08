@@ -2523,17 +2523,30 @@ namespace isobus
 						}
 
 						const std::uint8_t numberOfCodePlanesToFollow = iopData[4];
-						tempObject->set_number_of_code_planes(numberOfCodePlanesToFollow);
 						iopData += 5;
 						iopLength -= 5;
 						retVal = true;
 
-						// Character ranges are skipped because input is not validated against them yet
+						// Each code plane is its number, the number of ranges, then first/last WideChar pairs (ISO 11783-6 B.14.6)
 						for (std::uint_fast8_t i = 0; (i < numberOfCodePlanesToFollow) && retVal; i++)
 						{
 							if ((iopLength >= 2) && (iopLength >= (2U + (4U * iopData[1]))))
 							{
-								const std::uint32_t codePlaneLength = 2U + (4U * iopData[1]);
+								const std::uint8_t codePlaneNumber = iopData[0];
+								const std::uint8_t numberOfCharacterRanges = iopData[1];
+								const std::uint32_t codePlaneLength = 2U + (4U * numberOfCharacterRanges);
+
+								if (0 == numberOfCharacterRanges)
+								{
+									LOG_WARNING("[WS]: Extended input attributes code plane %u lists no character ranges", codePlaneNumber);
+								}
+
+								for (std::uint_fast8_t j = 0; j < numberOfCharacterRanges; j++)
+								{
+									tempObject->add_character_range(codePlaneNumber,
+									                                get_little_endian_uint16(iopData, 2U + (4U * j)),
+									                                get_little_endian_uint16(iopData, 4U + (4U * j)));
+								}
 								iopData += codePlaneLength;
 								iopLength -= codePlaneLength;
 							}
