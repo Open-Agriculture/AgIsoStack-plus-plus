@@ -208,6 +208,22 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false, also for a release or a held touch before VT version 4
 		bool send_pointing_event_message(KeyActivationCode touchState, std::uint16_t xPosition, std::uint16_t yPosition, std::uint16_t parentMaskObjectId, std::shared_ptr<ControlFunction> destination);
 
+		/// @brief Sends the VT On User-Layout Hide/Show message, when a Window Mask, Key Group, or the masks of an inactive working set are shown or hidden
+		/// @details Applies to VT version 4 and later, see ISO 11783-6:2018 H.20 and Table 3. A transaction number is added from VT version 6 on.
+		/// Send it only when a state changes, and at most 5 times per second for each mask; the server does not limit the rate.
+		/// The working set answers with the state it accepts, see get_on_user_layout_hide_show_response_event_dispatcher().
+		/// @param[in] destination The VT client to send the message to
+		/// @param[in] objectID Object ID of the Window Mask, Key Group, Data Mask or Soft Key Mask
+		/// @param[in] shown True if the object is shown, false if it is hidden
+		/// @param[in] secondObjectID Object ID of a second object, or NULL_OBJECT_ID
+		/// @param[in] secondShown True if the second object is shown, ignored for NULL_OBJECT_ID
+		/// @returns True if the message was sent, otherwise false, also before VT version 4
+		bool send_user_layout_hide_show(std::shared_ptr<ControlFunction> destination,
+		                                std::uint16_t objectID,
+		                                bool shown,
+		                                std::uint16_t secondObjectID = NULL_OBJECT_ID,
+		                                bool secondShown = false);
+
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a key object to the Working
 		/// Set Master
 		/// @param[in] activationCode 0 for released, 1 for "pressed", 2 for "still held", or 3 for "aborted"
@@ -558,6 +574,13 @@ namespace isobus
 		/// as the response tells the working set that its changes are shown (ISO 11783-6:2018 F.46).
 		/// @returns The event dispatcher for mask lock events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_mask_lock_event_dispatcher();
+
+		/// @brief Returns the event dispatcher for the VT On User-Layout Hide/Show responses of the working sets (ISO 11783-6:2018 H.21)
+		/// @details It is called once for each object in the response, with the state the working set accepts.
+		/// A hidden state for a mask that was reported as shown means the working set does not update it while inactive,
+		/// so the VT shall tell the operator that the shown data might be out of date (ISO 11783-6:2018 4.6.8).
+		/// @returns The event dispatcher for VT On User-Layout Hide/Show responses
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_user_layout_hide_show_response_event_dispatcher();
 		/// @brief Returns the event dispatcher for drawing on the canvas of a Graphics Context object
 		/// @details The server parses and answers the Graphics Context command (ISO 11783-6 F.56) and changes the state that lives
 		/// in the object: graphics cursor, colours, attribute objects and viewport. It does not keep the canvas pixels, so it calls
@@ -1331,6 +1354,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveSoftKeyMaskEventDispatcher; ///< Event dispatcher for active softkey mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onFocusObjectEventDispatcher; ///< Event dispatcher for focus object events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onMaskLockEventDispatcher; ///< Event dispatcher for mask lock events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onUserLayoutHideShowResponseEventDispatcher; ///< Event dispatcher for VT On User-Layout Hide/Show responses
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> onGraphicsContextDrawEventDispatcher; ///< Event dispatcher for Graphics Context drawing operations
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface for the server
 		std::shared_ptr<InternalControlFunction> serverInternalControlFunction; ///< The internal control function for the server
@@ -1344,6 +1368,7 @@ namespace isobus
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
 		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command being executed, 0xFF if none
 		std::uint8_t pointingEventTransactionNumber = 0; ///< The TAN of the next Pointing Event message, VT version 6 and later
+		std::uint8_t userLayoutHideShowTransactionNumber = 0; ///< The TAN of the next VT On User-Layout Hide/Show message, VT version 6 and later
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
 	private:

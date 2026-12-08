@@ -3864,6 +3864,87 @@ TEST_F(VirtualTerminalServerBusTest, PointingEventMessageMatchesTheVTVersion)
 	EXPECT_EQ(0x10, frame.data[5]);
 }
 
+// A connected working set that records the VT On User-Layout Hide/Show responses the server reports
+class VirtualTerminalServerUserLayoutHideShowTest : public VirtualTerminalServerBusTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		server->version = VirtualTerminalBase::VTVersion::Version4;
+		receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		ASSERT_FALSE(server->managedWorkingSetList.empty());
+		workingSet = server->managedWorkingSetList.front();
+		server->get_on_user_layout_hide_show_response_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t objectID, bool shown) {
+			record_response(ws, objectID, shown);
+		});
+		testPlugin.clear_queue();
+	}
+
+	void record_response(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t objectID, bool shown)
+	{
+		EXPECT_EQ(workingSet, ws);
+		responses.emplace_back(objectID, shown);
+	}
+
+	// The 8 data bytes the server sent to the client, or nothing if it sent no message
+	std::vector<std::uint8_t> sent_hide_show(std::uint16_t objectID, bool shown, std::uint16_t secondObjectID = NULL_OBJECT_ID, bool secondShown = false)
+	{
+		CANMessageFrame frame = {};
+		const bool sent = server->send_user_layout_hide_show(client, objectID, shown, secondObjectID, secondShown);
+		time_source.update_for_ms(5);
+		return (sent && testPlugin.read_frame(frame)) ? payload_of(frame) : std::vector<std::uint8_t>{};
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
+	std::vector<std::pair<std::uint16_t, bool>> responses;
+};
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, OneObjectIsSentWithANullSecondObject)
+{
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0x34, 0x12, 0x01, 0xFF, 0xFF, 0x00, 0xFF }), sent_hide_show(0x1234, true));
+	// The state of a NULL second object is 0 (ISO 11783-6:2018 H.20)
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0x00, 0xFF }), sent_hide_show(0x1234, false, NULL_OBJECT_ID, true));
+}
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, TwoObjectsAreSentInOneMessage)
+{
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x00, 0xFF }), sent_hide_show(1000, true, 1001, false));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x01, 0xFF }), sent_hide_show(1000, false, 1001, true));
+}
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, AVersion6VTAddsATransactionNumber)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0x0F }), sent_hide_show(1000, true, 1001, true));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x00, 0x1F }), sent_hide_show(1000, false, 1001, false));
+}
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, AVersion3VTSendsNothing)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	EXPECT_TRUE(sent_hide_show(1000, true).empty());
+}
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, TheResponseReportsEachObject)
+{
+	receive_from_client(internalECU, client, { 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0xFF });
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1001, true } }), responses);
+}
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, TheResponseSkipsANullSecondObject)
+{
+	receive_from_client(internalECU, client, { 0x09, 0xE8, 0x03, 0x01, 0xFF, 0xFF, 0x00, 0xFF });
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true } }), responses);
+}
+
+TEST_F(VirtualTerminalServerUserLayoutHideShowTest, AHiddenResponseIsReportedAsHidden)
+{
+	// The working set does not update the mask while inactive (ISO 11783-6:2018 4.6.8)
+	receive_from_client(internalECU, client, { 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x00, 0x2F });
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, false }, { 1001, false } }), responses);
+}
+
 TEST_F(VirtualTerminalServerBusTest, ESCCommandIsAnsweredWithTheObjectWhoseInputWasAborted)
 {
 	CANMessageFrame noInputOpenResponse = {};
