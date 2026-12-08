@@ -15,6 +15,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
@@ -6449,4 +6450,37 @@ TEST(VirtualTerminalServerManagedWorkingSetTest, ALaterTransferCannotReplaceAnOb
 	EXPECT_EQ(0, workingSet.get_object_pool_faulting_parent_object_id());
 	EXPECT_EQ(objectsBefore, workingSet.get_object_tree());
 	EXPECT_EQ(VirtualTerminalObjectType::Container, workingSet.get_object_by_id(2000)->get_object_type());
+}
+
+namespace
+{
+	/// @brief A test server that records when its own destructor runs
+	class DestructionRecordingVTServer : public DerivedTestVTServer
+	{
+	public:
+		DestructionRecordingVTServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse, bool &destroyedFlag) :
+		  DerivedTestVTServer(controlFunctionToUse),
+		  destroyed(destroyedFlag)
+		{
+		}
+
+		~DestructionRecordingVTServer() override
+		{
+			destroyed = true;
+		}
+
+	private:
+		bool &destroyed;
+		std::uint64_t extraMember = 0; ///< Makes this class larger than its base, as a VT application's server class usually is
+	};
+}
+
+TEST(VirtualTerminalServerTest, DeletingAServerThroughABasePointerRunsTheDerivedDestructor)
+{
+	static_assert(std::has_virtual_destructor<VirtualTerminalServer>::value, "Applications derive their VT from VirtualTerminalServer");
+
+	bool destroyed = false;
+	std::unique_ptr<VirtualTerminalServer> server(new DestructionRecordingVTServer(test_helpers::create_mock_internal_control_function(0x80), destroyed));
+	server.reset();
+	EXPECT_TRUE(destroyed);
 }

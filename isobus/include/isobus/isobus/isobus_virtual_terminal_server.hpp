@@ -97,7 +97,8 @@ namespace isobus
 		/// @details Before destroying the server, stop the CAN hardware interface, stop calling update(), then call join_parsing_threads(),
 		/// so no received message is being queued and on_update_needed() is not running while it is destroyed.
 		/// CANHardwareInterface::stop() waits for its thread to finish. The destructor joins the parsing threads too, only as a fallback.
-		~VirtualTerminalServer();
+		/// It is virtual, as applications derive their VT from this class and can delete it through a pointer to a base class.
+		virtual ~VirtualTerminalServer();
 
 		/// @brief Waits until every object pool parsing thread has ended, including those of working sets that have shut down
 		/// @details Call it before destroying the server, see ~VirtualTerminalServer(). The parsing threads call on_update_needed(),
