@@ -26,6 +26,35 @@
 
 namespace isobus
 {
+#ifndef DISABLE_CAN_STACK_LOGGER
+	/// @brief Represents arbitrary string bytes as printable ASCII for logging.
+	/// @param value The original bytes, without assuming a text encoding.
+	/// @returns Printable bytes unchanged, backslashes doubled and other bytes as hexadecimal escapes.
+	static std::string escape_string_for_logging(const std::string &value)
+	{
+		constexpr char HEX_DIGITS[] = "0123456789ABCDEF";
+		std::string escaped;
+		for (const unsigned char byte : value)
+		{
+			if ('\\' == byte)
+			{
+				escaped += "\\\\";
+			}
+			else if ((0x20 <= byte) && (0x7E >= byte))
+			{
+				escaped.push_back(static_cast<char>(byte));
+			}
+			else
+			{
+				escaped += "\\x";
+				escaped.push_back(HEX_DIGITS[byte >> 4]);
+				escaped.push_back(HEX_DIGITS[byte & 0x0F]);
+			}
+		}
+		return escaped;
+	}
+#endif
+
 	/// @brief How deep macros may nest. The standard sets no limit, but each level takes about 2 KB of stack.
 	constexpr std::uint8_t MAX_NESTED_MACROS = 16;
 
@@ -260,13 +289,23 @@ namespace isobus
 	void VirtualTerminalServer::notify_focus_lost(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint16_t focus = workingSet->get_object_focus();
-		// Only the application knows which input it really closed, and it sends the deselect, so the ESC follows that
+		// ISO 11783-6 4.6.17 Table 5: the VT ESC message comes before the VT Select Input Object that deselects the
+		// input, which the application sends from abort_input(). So the ESC goes out first for the input known to be open.
+		const std::uint16_t openForInput = workingSet->get_object_open_for_input();
+		if (NULL_OBJECT_ID != openForInput)
+		{
+			send_esc_message(openForInput, 0, workingSet->get_control_function());
+		}
 		const std::uint16_t aborted = abort_input(workingSet);
 		workingSet->set_object_focus(NULL_OBJECT_ID);
 
 		if (NULL_OBJECT_ID != aborted)
 		{
-			send_esc_message(aborted, 0, workingSet->get_control_function());
+			// An application that kept an input open without telling the server: its ESC can only follow the deselect
+			if (aborted != openForInput)
+			{
+				send_esc_message(aborted, 0, workingSet->get_control_function());
+			}
 			process_esc_macros(workingSet, aborted);
 		}
 		else if (NULL_OBJECT_ID != focus)
@@ -532,6 +571,11 @@ namespace isobus
 
 	void VirtualTerminalServer::control_audio_signal(std::uint8_t, std::uint16_t, std::uint16_t, std::uint16_t, std::shared_ptr<ControlFunction>)
 	{
+	}
+
+	bool VirtualTerminalServer::get_is_audio_device_busy(std::shared_ptr<ControlFunction>) const
+	{
+		return false;
 	}
 
 	void VirtualTerminalServer::set_audio_volume(std::uint8_t, std::shared_ptr<ControlFunction>)
@@ -805,10 +849,33 @@ namespace isobus
 
 	void VirtualTerminalServer::remove_object_pool(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
+		clear_object_pool(workingSet);
+		pendingObjectPoolDeletions.push_back({ workingSet, {} });
+	}
+
+	void VirtualTerminalServer::clear_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
 		deactivate_working_set(workingSet);
 		managedWorkingSetIopLoadStateMap.erase(workingSet);
 		workingSet->clear_object_pool_data({});
-		pendingObjectPoolDeletions.push_back({ workingSet, {} });
+	}
+
+	void VirtualTerminalServer::delete_failed_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+	                                                      std::uint16_t parentIDOfFaultingObject,
+	                                                      std::uint16_t faultingObjectID,
+	                                                      EndOfObjectPoolFailure &failure)
+	{
+		// After an error the VT deletes the whole pool, also the pool from before an update, and the working set can transfer it again (ISO 11783-6:2018 C.2.2, C.2.5, C.2.6).
+		// The faulting object and its parent are looked up before, as the pool is gone after this
+		LOG_ERROR("[VT Server]: Client %u object pool is deleted, because its End of Object Pool failed", workingSet->get_control_function()->get_address());
+		clear_object_pool(workingSet);
+		send_end_of_object_pool_response(false,
+		                                 parentIDOfFaultingObject,
+		                                 faultingObjectID,
+		                                 get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)),
+		                                 workingSet->get_control_function(),
+		                                 false,
+		                                 &failure);
 	}
 
 	void VirtualTerminalServer::report_shut_down_working_sets()
@@ -1580,7 +1647,7 @@ namespace isobus
 				// Cleared on the failure paths below, as only a disable that succeeded takes the focus away
 				bool disabled = (0 == data[3]);
 				const bool enable = (0 != data[3]);
-				bool stateChanged = false;
+				bool accepted = true;
 
 				if ((nullptr != lTargetObject) && disabled && (objectId == managedWorkingSet->get_object_open_for_input()))
 				{
@@ -1595,7 +1662,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputBoolean:
 							{
 								auto inputBoolean = std::static_pointer_cast<InputBoolean>(lTargetObject);
-								stateChanged = (enable != inputBoolean->get_enabled());
 								inputBoolean->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1605,7 +1671,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputList:
 							{
 								auto inputList = std::static_pointer_cast<InputList>(lTargetObject);
-								stateChanged = (enable != inputList->get_option(InputList::Options::Enabled));
 								inputList->set_option(InputList::Options::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1615,7 +1680,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputString:
 							{
 								auto inputString = std::static_pointer_cast<InputString>(lTargetObject);
-								stateChanged = (enable != inputString->get_enabled());
 								inputString->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1625,7 +1689,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputNumber:
 							{
 								auto inputNumber = std::static_pointer_cast<InputNumber>(lTargetObject);
-								stateChanged = (enable != inputNumber->get_option2(InputNumber::Options2::Enabled));
 								inputNumber->set_option2(InputNumber::Options2::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1638,7 +1701,6 @@ namespace isobus
 								if (get_vt_version_byte(get_version()) > 3)
 								{
 									auto button = std::static_pointer_cast<Button>(lTargetObject);
-									stateChanged = (enable == button->get_option(Button::Options::Disabled));
 									button->set_option(Button::Options::Disabled, !enable);
 									send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 									onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1646,6 +1708,7 @@ namespace isobus
 								else
 								{
 									disabled = false;
+									accepted = false;
 									send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
 								}
 							}
@@ -1654,6 +1717,7 @@ namespace isobus
 							default:
 							{
 								disabled = false;
+								accepted = false;
 								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
 							}
 							break;
@@ -1664,8 +1728,8 @@ namespace isobus
 							notify_focus_lost(managedWorkingSet);
 						}
 
-						// The events are for a change of state, so enabling an enabled object runs no macro
-						if (stateChanged)
+						// Also enabling an enabled or disabling a disabled object runs the macros (ISO 11783-6:2018 F.4, 4.6.22.1)
+						if (accepted)
 						{
 							process_macro(lTargetObject, enable ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 						}
@@ -1907,7 +1971,7 @@ namespace isobus
 							}
 							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
-							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: %s", managedWorkingSet->get_control_function()->get_address(), objectIdToChange, escape_string_for_logging(newStringValue).c_str());
 							process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 						}
 					}
@@ -2622,6 +2686,32 @@ namespace isobus
 			}
 			break;
 
+			case Function::GetAttributeValueMessage:
+			{
+				// Defined from VT version 4 on, an older VT does not answer it
+				if (get_vt_version_byte(get_version()) >= 4)
+				{
+					auto objectID = get_little_endian_uint16(data, 1);
+					const std::uint8_t attributeID = data[3];
+					auto targetObject = managedWorkingSet->get_object_by_id(objectID);
+					std::uint32_t value = 0;
+
+					if (nullptr == targetObject)
+					{
+						send_get_attribute_value_response(objectID, attributeID, 0, get_bit(static_cast<std::uint8_t>(GetAttributeValueErrorBit::InvalidObjectID)), message.get_source_control_function());
+					}
+					else if (targetObject->get_attribute(attributeID, value))
+					{
+						send_get_attribute_value_response(objectID, attributeID, value, 0, message.get_source_control_function());
+					}
+					else
+					{
+						send_get_attribute_value_response(objectID, attributeID, 0, get_bit(static_cast<std::uint8_t>(GetAttributeValueErrorBit::InvalidAttributeID)), message.get_source_control_function());
+					}
+				}
+			}
+			break;
+
 			case Function::ESCCommand:
 			{
 				auto objectID = abort_input(managedWorkingSet);
@@ -2984,12 +3074,19 @@ namespace isobus
 
 			case Function::ControlAudioSignalCommand:
 			{
-				control_audio_signal(data[1],
-				                     get_little_endian_uint16(data, 2),
-				                     get_little_endian_uint16(data, 4),
-				                     get_little_endian_uint16(data, 6),
-				                     message.get_source_control_function());
-				send_audio_signal_successful(message.get_source_control_function());
+				if (get_is_audio_device_busy(message.get_source_control_function()))
+				{
+					send_audio_signal_response(get_bit(static_cast<std::uint8_t>(ControlAudioSignalErrorBit::AudioDeviceIsBusy)), message.get_source_control_function());
+				}
+				else
+				{
+					control_audio_signal(data[1],
+					                     get_little_endian_uint16(data, 2),
+					                     get_little_endian_uint16(data, 4),
+					                     get_little_endian_uint16(data, 6),
+					                     message.get_source_control_function());
+					send_audio_signal_successful(message.get_source_control_function());
+				}
 			}
 			break;
 
@@ -3045,7 +3142,6 @@ namespace isobus
 
 			// TODO: implement these, until then they are answered as unsupported
 			case Function::LockUnlockMaskCommand:
-			case Function::GetAttributeValueMessage:
 			case Function::SelectColourMapCommand:
 			case Function::GraphicsContextCommand:
 			case Function::AuxiliaryCapabilitiesRequest:
@@ -3598,7 +3694,7 @@ namespace isobus
 				get_low_byte(objectId),
 				get_high_byte(objectId),
 				static_cast<std::uint8_t>(isObjectSelected),
-				static_cast<std::uint8_t>(isObjectOpenForInput),
+				(get_vt_version_byte(get_version()) > 3) ? static_cast<std::uint8_t>(isObjectOpenForInput) : static_cast<std::uint8_t>(0xFF),
 				0xFF,
 				0xFF,
 				0xFF // Reserved TODO: TAN
@@ -3719,7 +3815,7 @@ namespace isobus
 		{
 			if (value.length() > 255)
 			{
-				LOG_WARNING("[VT Server] Truncated user input string value to the maximum of 255. The string was: " + value);
+				LOG_WARNING("[VT Server] Truncated user input string value to the maximum of 255. The string was: %s", escape_string_for_logging(value).c_str());
 			}
 
 			std::vector<std::uint8_t> buffer = {
@@ -4250,6 +4346,44 @@ namespace isobus
 		                                                 get_priority());
 	}
 
+	bool VirtualTerminalServer::send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::GetAttributeValueMessage),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				attributeID,
+				static_cast<std::uint8_t>(value & 0xFF),
+				static_cast<std::uint8_t>((value >> 8) & 0xFF),
+				static_cast<std::uint8_t>((value >> 16) & 0xFF),
+				static_cast<std::uint8_t>((value >> 24) & 0xFF)
+			};
+
+			if (0 != errorBitfield)
+			{
+				// The error response moves the object ID behind the attribute ID (ISO 11783-6 F.59)
+				buffer[1] = 0xFF;
+				buffer[2] = 0xFF;
+				buffer[4] = get_low_byte(objectID);
+				buffer[5] = get_high_byte(objectID);
+				buffer[6] = errorBitfield;
+				buffer[7] = 0xFF;
+			}
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalServer::send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
@@ -4326,7 +4460,26 @@ namespace isobus
 
 	bool VirtualTerminalServer::send_audio_signal_successful(std::shared_ptr<ControlFunction> destination) const
 	{
-		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+		return send_audio_signal_response(0, destination);
+	}
+
+	bool VirtualTerminalServer::send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const
+	{
+		// TODO: TAN, version 6 (H.22 byte 3 bits 7-4)
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(Function::VTControlAudioSignalTerminationMessage), 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+		return (nullptr != destination) &&
+		  (get_vt_version_byte(get_version()) >= 4) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), errorBitfield, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 		return (0 == number_of_running_macros()) &&
 		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                 buffer.data(),
@@ -4453,6 +4606,7 @@ namespace isobus
 			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
 			bool success;
 			EndOfObjectPoolFailure failure;
+			bool deleted; ///< The pool failed and was deleted from volatile memory
 		};
 		std::vector<ParsedWorkingSet> parsedWorkingSets;
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> selectableWorkingSets;
@@ -4469,6 +4623,7 @@ namespace isobus
 			{
 				ws->join_parsing_thread();
 				bool success = false;
+				bool deleted = false;
 
 				auto workingSetObject = ws->get_working_set_object();
 
@@ -4481,8 +4636,8 @@ namespace isobus
 					}
 					else
 					{
-						send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
-						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting the pool.");
+						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting and deleting the pool.");
+						deleted = true;
 					}
 				}
 				else
@@ -4509,20 +4664,26 @@ namespace isobus
 						selectableWorkingSets.push_back(ws);
 					}
 				}
-				parsedWorkingSets.push_back({ ws, success, failure });
+				if (deleted)
+				{
+					delete_failed_object_pool(ws, NULL_OBJECT_ID, NULL_OBJECT_ID, failure);
+				}
+				parsedWorkingSets.push_back({ ws, success, failure, deleted });
 			}
 			else if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail == processingState))
 			{
 				ws->join_parsing_thread();
+				bool deleted = false;
 				if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 				{
 					send_restored_object_pool_response(*ws, get_load_version_parse_error_bitfield());
 				}
 				else
 				{
-					send_end_of_object_pool_response(false, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
+					delete_failed_object_pool(ws, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), failure);
+					deleted = true;
 				}
-				parsedWorkingSets.push_back({ ws, false, failure });
+				parsedWorkingSets.push_back({ ws, false, failure, deleted });
 			}
 		}
 
@@ -4542,6 +4703,10 @@ namespace isobus
 				notify_focus_lost_if_removed(parsed.workingSet, true);
 			}
 			object_pool_parse_finished(parsed.workingSet, parsed.success);
+			if (parsed.deleted)
+			{
+				object_pool_deleted(parsed.workingSet);
+			}
 			report_suspension(parsed.workingSet, parsed.failure);
 		}
 	}
