@@ -3128,12 +3128,12 @@ namespace isobus
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 				auto newObject = managedWorkingSet->get_object_by_id(newObjectID);
 
-				if ((nullptr != targetObject) && is_value_in_use_by_open_input(managedWorkingSet, objectID, false))
-				{
-					LOG_WARNING("[VT Server]: Client %u change list item command: object %u is open for input", managedWorkingSet->get_control_function()->get_address(), objectID);
-					send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::ValueInUse)), listIndex, message.get_source_control_function());
-				}
-				else if (nullptr != targetObject)
+				// The change is accepted while the list is open for input, as a version 6 VT
+				// does (ISO 11783-6:2018 4.6.10.2; F.43 bit 3 is reserved from version 6).
+				// Version 4 and 5 may refuse it with "value in use", but need not. The
+				// repaint lets the application show the change at once or when the editing
+				// ends (4.6.10.2 footnote 1).
+				if (nullptr != targetObject)
 				{
 					if ((NULL_OBJECT_ID == newObjectID) || (nullptr != newObject))
 					{

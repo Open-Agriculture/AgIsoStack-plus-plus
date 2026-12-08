@@ -6020,6 +6020,33 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingAListItemThatDoesNotHoldTheO
 	EXPECT_EQ(11, workingSet->get_object_open_for_input());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, ChangingAListItemOfTheOpenInputListIsAccepted)
+{
+	// Container 12 on Data Mask 1000 now holds Input List 50 (variable 30, value 0) with the items Container 10 and empty
+	send_pool_update({ 0x0C, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0x0A, 0x0A, 0x00, 0x0A, 0x00, 0x1E, 0x00, 0x00, 0x02, 0x01, 0x00, 0x0A, 0x00, 0xFF, 0xFF });
+	ASSERT_TRUE(pool_update_succeeded());
+	testPlugin.clear_queue();
+	open_input(50);
+
+	auto frames = send({ 0xB1, 0x32, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Set item 0 of Input List 50 to empty
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x32, frames[0].data[1]);
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(0xFF, frames[0].data[4]);
+	EXPECT_EQ(0xFF, frames[0].data[5]);
+	EXPECT_EQ(0x00, frames[0].data[6]); // No error, also in VT version 4
+	auto inputList = std::static_pointer_cast<InputList>(workingSet->get_object_by_id(50));
+	EXPECT_EQ(NULL_OBJECT_ID, inputList->get_child_id(0));
+	EXPECT_EQ(50, workingSet->get_object_open_for_input());
+
+	frames = send({ 0xB1, 0x32, 0x00, 0x01, 0x0A, 0x00, 0xFF, 0xFF }); // Set the empty item 1 of Input List 50 to Container 10
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[6]);
+	EXPECT_EQ(10, inputList->get_child_id(1));
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, CommandsAreOnlyProcessedInUpdate)
 {
 	std::uint32_t repaints = 0;
