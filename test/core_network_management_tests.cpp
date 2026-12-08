@@ -1758,3 +1758,96 @@ TEST_F(CoreTest, NackForAnUnhandledPgnRequestIsSentToTheRequester)
 	CANNetworkManager::CANNetwork.deactivate_control_function(requester);
 	CANHardwareInterface::stop();
 }
+
+TEST_F(CoreTest, DestinationSpecificRequestForAddressClaimIsAnsweredWithoutANack)
+{
+	// The network manager answers a Request for Address Claimed with an address claim. The PGN request protocol has no
+	// callback for it, but it must not NACK it as an unsupported PGN.
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x4C, 0, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0x7E, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	auto requester = CANNetworkManager::CANNetwork.get_control_function(0, 0x7E);
+	ASSERT_NE(nullptr, requester);
+	drain_frames(plugin);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xEE00, requester, internalECU));
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(100);
+	CANNetworkManager::CANNetwork.update();
+
+	bool addressClaimSent = false;
+	bool acknowledgementSent = false;
+	CANMessageFrame frame;
+	while (!plugin.get_queue_empty())
+	{
+		plugin.read_frame(frame);
+		const std::uint32_t pduFormatAndSpecific = (frame.identifier >> 8) & 0x3FFFF;
+		if (0x4C == (frame.identifier & 0xFF))
+		{
+			addressClaimSent = addressClaimSent || (0xEEFF == pduFormatAndSpecific);
+			acknowledgementSent = acknowledgementSent || (0xE800 == (pduFormatAndSpecific & 0x3FF00));
+		}
+	}
+	EXPECT_TRUE(addressClaimSent);
+	EXPECT_FALSE(acknowledgementSent);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+static void count_received_message(const CANMessage &, void *parent)
+{
+	(*static_cast<std::uint32_t *>(parent))++;
+}
+
+TEST_F(CoreTest, ReceivedMessagesPerUpdateCanBeLimited)
+{
+	constexpr std::uint32_t PROPRIETARY_B_PGN = 0xFF00;
+	std::uint32_t receivedCount = 0;
+	CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(PROPRIETARY_B_PGN, count_received_message, &receivedCount);
+
+	// Restores the singleton for the following tests, also when an assertion ends this test early
+	struct Cleanup
+	{
+		std::uint32_t *count;
+		~Cleanup()
+		{
+			CANNetworkManager::CANNetwork.get_configuration().set_max_number_of_received_messages_per_update(0);
+			CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(PROPRIETARY_B_PGN, count_received_message, count);
+		}
+	} cleanup{ &receivedCount };
+	CANNetworkManager::CANNetwork.update(); // Make sure the network manager is initialized
+
+	CANMessageFrame testFrame = {};
+	testFrame.dataLength = 8;
+	testFrame.channel = 0;
+	testFrame.isExtendedFrame = true;
+	testFrame.identifier = 0x18FF00FE;
+	auto receive_frames = [&testFrame](std::uint32_t count) {
+		for (std::uint32_t i = 0; i < count; i++)
+		{
+			CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+		}
+	};
+
+	// No limit by default: every queued message is processed in one update
+	EXPECT_EQ(0u, CANNetworkManager::CANNetwork.get_configuration().get_max_number_of_received_messages_per_update());
+	receive_frames(50);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(50u, receivedCount);
+
+	// With a limit, the rest stays queued for the next updates
+	CANNetworkManager::CANNetwork.get_configuration().set_max_number_of_received_messages_per_update(32);
+	receivedCount = 0;
+	receive_frames(50);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(32u, receivedCount);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(50u, receivedCount);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(50u, receivedCount);
+}

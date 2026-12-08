@@ -1529,6 +1529,37 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputNumberTests)
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::OutputNumber));
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputNumberValueIsReadableWithAttributeID12)
+{
+	// The value of an Output Number is the read-only AID 12 (ISO 11783-6 Table B.23)
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto outputNumber = std::make_shared<OutputNumber>();
+	outputNumber->set_id(0x000C);
+	outputNumber->set_width(24);
+	outputNumber->set_height(8);
+	outputNumber->set_background_color(1);
+	outputNumber->set_options(0x04);
+	outputNumber->set_value(0x18FE);
+	outputNumber->set_scale(1.0f);
+	outputNumber->set_justification_bitfield(0);
+	objects[outputNumber->get_id()] = outputNumber;
+
+	std::uint32_t testValue = 0;
+	EXPECT_TRUE(outputNumber->get_attribute(12, testValue));
+	EXPECT_EQ(testValue, 0x18FEU);
+	EXPECT_EQ(12, static_cast<std::uint8_t>(OutputNumber::AttributeName::Value));
+
+	EXPECT_TRUE(outputNumber->get_attribute(11, testValue));
+	EXPECT_EQ(testValue, 0U);
+	EXPECT_FALSE(outputNumber->get_attribute(13, testValue));
+
+	// Read-only attributes cannot be changed with Change Attribute
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(outputNumber->set_attribute(12, 5, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+	EXPECT_EQ(outputNumber->get_value(), 0x18FEU);
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputListTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
@@ -2981,6 +3012,77 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ExtendedInputAttributesTests)
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::ExtendedInputAttributes));
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, InputAttributesValidateCharacters)
+{
+	InputAttributes inputAttributes;
+	inputAttributes.set_validation_string("0123456789");
+
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::ValidCharactersAreListed);
+	EXPECT_TRUE(inputAttributes.is_character_valid('5'));
+	EXPECT_FALSE(inputAttributes.is_character_valid('a'));
+	EXPECT_FALSE(inputAttributes.is_character_valid(0xE4));
+
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::InvalidCharactersAreListed);
+	EXPECT_FALSE(inputAttributes.is_character_valid('5'));
+	EXPECT_TRUE(inputAttributes.is_character_valid('a'));
+	EXPECT_TRUE(inputAttributes.is_character_valid(0xE4));
+
+	// Characters above 0x7F are compared as 8-bit codes, not as UTF-8
+	inputAttributes.set_validation_string(std::string(1, static_cast<char>(0xE4)));
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::ValidCharactersAreListed);
+	EXPECT_TRUE(inputAttributes.is_character_valid(0xE4));
+	EXPECT_FALSE(inputAttributes.is_character_valid(0xC3));
+
+	// An empty list of valid characters allows nothing, an empty list of invalid characters allows everything
+	inputAttributes.set_validation_string("");
+	EXPECT_FALSE(inputAttributes.is_character_valid('a'));
+	inputAttributes.set_validation_type(InputAttributes::ValidationType::InvalidCharactersAreListed);
+	EXPECT_TRUE(inputAttributes.is_character_valid('a'));
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ExtendedInputAttributesValidateCharacters)
+{
+	ExtendedInputAttributes extendedInputAttributes;
+	extendedInputAttributes.add_character_range(0, 0x0041, 0x004F);
+	extendedInputAttributes.add_character_range(0, 0x006F, 0x0061);
+	extendedInputAttributes.add_character_range(1, 0xAB12, 0xAB1F);
+
+	EXPECT_EQ(2, extendedInputAttributes.get_number_of_code_planes());
+	EXPECT_EQ(0, extendedInputAttributes.get_code_plane_number(0));
+	EXPECT_EQ(1, extendedInputAttributes.get_code_plane_number(1));
+	EXPECT_EQ(0, extendedInputAttributes.get_code_plane_number(2));
+
+	const auto planeZero = extendedInputAttributes.get_character_ranges(0);
+	ASSERT_EQ(2U, planeZero.size());
+	EXPECT_EQ(0x0041, planeZero[0].firstCharacter);
+	EXPECT_EQ(0x004F, planeZero[0].lastCharacter);
+	// A range given backwards is stored with the first character not greater than the last
+	EXPECT_EQ(0x0061, planeZero[1].firstCharacter);
+	EXPECT_EQ(0x006F, planeZero[1].lastCharacter);
+	EXPECT_EQ(1U, extendedInputAttributes.get_character_ranges(1).size());
+	EXPECT_TRUE(extendedInputAttributes.get_character_ranges(2).empty());
+
+	extendedInputAttributes.set_validation_type(ExtendedInputAttributes::ValidationType::ValidCharactersAreListed);
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x0041));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x004F));
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0x0050));
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0x0040));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x0068));
+	// The same 16-bit value in another code plane is a different character
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(1, 0x0041));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(1, 0xAB15));
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0xAB15));
+	EXPECT_TRUE(extendedInputAttributes.is_code_point_valid(0x1AB15));
+	EXPECT_TRUE(extendedInputAttributes.is_code_point_valid(0x0042));
+	EXPECT_FALSE(extendedInputAttributes.is_code_point_valid(0x2AB15));
+
+	extendedInputAttributes.set_validation_type(ExtendedInputAttributes::ValidationType::InvalidCharactersAreListed);
+	EXPECT_FALSE(extendedInputAttributes.is_character_valid(0, 0x0041));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(0, 0x0050));
+	EXPECT_TRUE(extendedInputAttributes.is_character_valid(2, 0x0041));
+	EXPECT_FALSE(extendedInputAttributes.is_code_point_valid(0x1AB12));
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, MacroTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
@@ -3056,6 +3158,151 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ColourMapTests)
 	std::uint32_t testValue = 0;
 	EXPECT_TRUE(colourMap.get_attribute(static_cast<std::uint8_t>(ColourMap::AttributeName::Type), testValue));
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap));
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, GraphicsContextTests)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto graphicsContext = std::make_shared<GraphicsContext>();
+
+	run_baseline_tests(graphicsContext.get());
+	EXPECT_EQ(graphicsContext->get_object_type(), VirtualTerminalObjectType::GraphicsContext);
+	EXPECT_EQ(34u, graphicsContext->get_minumum_object_length());
+	EXPECT_TRUE(graphicsContext->get_is_valid(objects));
+
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Type, Canvas Width and Canvas Height are read-only (ISO 11783-6 Table B.59)
+	for (const auto readOnlyAttribute : { GraphicsContext::AttributeName::Type, GraphicsContext::AttributeName::CanvasWidth, GraphicsContext::AttributeName::CanvasHeight, GraphicsContext::AttributeName::NumberOfAttributes })
+	{
+		error = VTObject::AttributeError::AnyOtherError;
+		EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(readOnlyAttribute), 4, objects, error));
+		EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	}
+	EXPECT_EQ(0, graphicsContext->get_canvas_width());
+	EXPECT_EQ(0, graphicsContext->get_canvas_height());
+
+	// The viewport size is the object's size
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportWidth), 50, objects, error));
+	EXPECT_EQ(50, graphicsContext->get_width());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportHeight), 32767, objects, error));
+	EXPECT_EQ(32767, graphicsContext->get_height());
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportWidth), 32768, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(50, graphicsContext->get_width());
+
+	// Positions are signed
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportX), 0xFFFB, objects, error));
+	EXPECT_EQ(-5, graphicsContext->get_viewport_x());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportY), 7, objects, error));
+	EXPECT_EQ(7, graphicsContext->get_viewport_y());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::GraphicsCursorX), 0x8000, objects, error));
+	EXPECT_EQ(-32768, graphicsContext->get_graphics_cursor_x());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::GraphicsCursorY), 12, objects, error));
+	EXPECT_EQ(12, graphicsContext->get_graphics_cursor_y());
+
+	// Zoom is a float in the range -32 to +32
+	EXPECT_FLOAT_EQ(1.0f, graphicsContext->get_viewport_zoom());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportZoom), 0xC2000000, objects, error)); // -32.0
+	EXPECT_FLOAT_EQ(-32.0f, graphicsContext->get_viewport_zoom());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportZoom), 0x40000000, objects, error)); // 2.0
+	EXPECT_FLOAT_EQ(2.0f, graphicsContext->get_viewport_zoom());
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportZoom), 0x42040000, objects, error)); // 33.0
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ViewportZoom), 0x7FC00000, objects, error)); // NaN
+	EXPECT_FLOAT_EQ(2.0f, graphicsContext->get_viewport_zoom());
+
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::ForegroundColour), 3, objects, error));
+	EXPECT_EQ(3, graphicsContext->get_foreground_colour());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::BackgroundColour), 10, objects, error));
+	EXPECT_EQ(10, graphicsContext->get_background_color());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::TransparencyColour), 255, objects, error));
+	EXPECT_EQ(255, graphicsContext->get_transparency_colour());
+
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::Format), 2, objects, error));
+	EXPECT_EQ(GraphicsContext::Format::EightBitColour, graphicsContext->get_format());
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::Format), 3, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_EQ(GraphicsContext::Format::EightBitColour, graphicsContext->get_format());
+
+	// Only bits 0 and 1 of the options are defined
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::Options), 0x03, objects, error));
+	EXPECT_TRUE(graphicsContext->get_option(GraphicsContext::Options::Transparent));
+	EXPECT_TRUE(graphicsContext->get_option(GraphicsContext::Options::UseAttributeObjectColours));
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::Options), 0x04, objects, error));
+	EXPECT_EQ(0x03, graphicsContext->get_options());
+	graphicsContext->set_option(GraphicsContext::Options::Transparent, false);
+	EXPECT_EQ(0x02, graphicsContext->get_options());
+
+	// Attribute object references must be NULL or point to the right attribute object
+	auto fontAttributes = std::make_shared<FontAttributes>();
+	fontAttributes->set_id(1);
+	objects[fontAttributes->get_id()] = fontAttributes;
+	auto lineAttributes = std::make_shared<LineAttributes>();
+	lineAttributes->set_id(2);
+	objects[lineAttributes->get_id()] = lineAttributes;
+	auto fillAttributes = std::make_shared<FillAttributes>();
+	fillAttributes->set_id(3);
+	objects[fillAttributes->get_id()] = fillAttributes;
+
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::FontAttributesObject), 1, objects, error));
+	EXPECT_EQ(1, graphicsContext->get_font_attributes());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::LineAttributesObject), 2, objects, error));
+	EXPECT_EQ(2, graphicsContext->get_line_attributes());
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::FillAttributesObject), 3, objects, error));
+	EXPECT_EQ(3, graphicsContext->get_fill_attributes());
+	EXPECT_TRUE(graphicsContext->get_is_valid(objects));
+
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::FontAttributesObject), 2, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::LineAttributesObject), 3, objects, error));
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::FillAttributesObject), 1, objects, error));
+	EXPECT_FALSE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::FillAttributesObject), 99, objects, error));
+	EXPECT_EQ(3, graphicsContext->get_fill_attributes());
+
+	EXPECT_TRUE(graphicsContext->set_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::FontAttributesObject), NULL_OBJECT_ID, objects, error));
+	EXPECT_EQ(NULL_OBJECT_ID, graphicsContext->get_font_attributes());
+
+	// A wrong or missing reference makes the object invalid
+	graphicsContext->set_line_attributes(3);
+	EXPECT_FALSE(graphicsContext->get_is_valid(objects));
+	graphicsContext->set_line_attributes(99);
+	EXPECT_FALSE(graphicsContext->get_is_valid(objects));
+	graphicsContext->set_line_attributes(2);
+	EXPECT_TRUE(graphicsContext->get_is_valid(objects));
+
+	graphicsContext->set_canvas_width(100);
+	graphicsContext->set_canvas_height(80);
+
+	std::uint32_t testValue = 0;
+	const std::pair<GraphicsContext::AttributeName, std::uint32_t> expectedAttributes[] = {
+		{ GraphicsContext::AttributeName::Type, static_cast<std::uint8_t>(VirtualTerminalObjectType::GraphicsContext) },
+		{ GraphicsContext::AttributeName::ViewportWidth, 50 },
+		{ GraphicsContext::AttributeName::ViewportHeight, 32767 },
+		{ GraphicsContext::AttributeName::ViewportX, 0xFFFB },
+		{ GraphicsContext::AttributeName::ViewportY, 7 },
+		{ GraphicsContext::AttributeName::CanvasWidth, 100 },
+		{ GraphicsContext::AttributeName::CanvasHeight, 80 },
+		{ GraphicsContext::AttributeName::ViewportZoom, 0x40000000 },
+		{ GraphicsContext::AttributeName::GraphicsCursorX, 0x8000 },
+		{ GraphicsContext::AttributeName::GraphicsCursorY, 12 },
+		{ GraphicsContext::AttributeName::ForegroundColour, 3 },
+		{ GraphicsContext::AttributeName::BackgroundColour, 10 },
+		{ GraphicsContext::AttributeName::FontAttributesObject, NULL_OBJECT_ID },
+		{ GraphicsContext::AttributeName::LineAttributesObject, 2 },
+		{ GraphicsContext::AttributeName::FillAttributesObject, 3 },
+		{ GraphicsContext::AttributeName::Format, 2 },
+		{ GraphicsContext::AttributeName::Options, 0x02 },
+		{ GraphicsContext::AttributeName::TransparencyColour, 255 },
+	};
+	for (const auto &expected : expectedAttributes)
+	{
+		SCOPED_TRACE(static_cast<int>(expected.first));
+		testValue = 0xDEADBEEF;
+		EXPECT_TRUE(graphicsContext->get_attribute(static_cast<std::uint8_t>(expected.first), testValue));
+		EXPECT_EQ(expected.second, testValue);
+	}
+	EXPECT_FALSE(graphicsContext->get_attribute(static_cast<std::uint8_t>(GraphicsContext::AttributeName::NumberOfAttributes), testValue));
 }
 
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, WindowMaskTests)
@@ -3550,4 +3797,170 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2Tests)
 
 	auxiliaryControlDesignator->get_attribute(static_cast<std::uint8_t>(AuxiliaryControlDesignatorType2::AttributeName::PointerType), testValue);
 	EXPECT_EQ(3, testValue);
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ObjectLabelReferenceListTests)
+{
+	ObjectLabelReferenceList run;
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> testPool;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	std::uint32_t attributeValue = 0;
+
+	EXPECT_EQ(VirtualTerminalObjectType::ObjectLabelRefrenceList, run.get_object_type());
+	EXPECT_EQ(5u, run.get_minumum_object_length());
+	EXPECT_TRUE(run.get_is_valid(testPool));
+	EXPECT_EQ(0, run.get_number_of_labelled_objects());
+	EXPECT_EQ(nullptr, run.get_label(1));
+	EXPECT_EQ(nullptr, run.get_label_at(0));
+
+	EXPECT_TRUE(run.add_label(ObjectLabelReferenceList::ObjectLabel(1, 2, 0, NULL_OBJECT_ID)));
+	EXPECT_TRUE(run.add_label(ObjectLabelReferenceList::ObjectLabel(3, NULL_OBJECT_ID, 0, 4)));
+	// An object has at most one label
+	EXPECT_FALSE(run.add_label(ObjectLabelReferenceList::ObjectLabel(1, 5, 1, 6)));
+	EXPECT_EQ(2, run.get_number_of_labelled_objects());
+
+	ASSERT_NE(nullptr, run.get_label(1));
+	EXPECT_EQ(1, run.get_label(1)->get_object_id());
+	EXPECT_EQ(2, run.get_label(1)->get_string_variable_id());
+	EXPECT_EQ(0, run.get_label(1)->get_font_type());
+	EXPECT_EQ(NULL_OBJECT_ID, run.get_label(1)->get_graphic_id());
+	EXPECT_EQ(run.get_label(3), run.get_label_at(1));
+
+	EXPECT_TRUE(run.change_label(ObjectLabelReferenceList::ObjectLabel(1, NULL_OBJECT_ID, 7, 8)));
+	EXPECT_EQ(NULL_OBJECT_ID, run.get_label(1)->get_string_variable_id());
+	EXPECT_EQ(7, run.get_label(1)->get_font_type());
+	EXPECT_EQ(8, run.get_label(1)->get_graphic_id());
+	// Only listed objects can be changed
+	EXPECT_FALSE(run.change_label(ObjectLabelReferenceList::ObjectLabel(9, NULL_OBJECT_ID, 0, NULL_OBJECT_ID)));
+	EXPECT_EQ(nullptr, run.get_label(9));
+	EXPECT_EQ(2, run.get_number_of_labelled_objects());
+
+	EXPECT_TRUE(run.get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::Type), attributeValue));
+	EXPECT_EQ(static_cast<std::uint32_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), attributeValue);
+	EXPECT_TRUE(run.get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfLabelledObjects), attributeValue));
+	EXPECT_EQ(2u, attributeValue);
+	EXPECT_FALSE(run.get_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfAttributes), attributeValue));
+
+	// All attributes are read-only
+	EXPECT_FALSE(run.set_attribute(static_cast<std::uint8_t>(ObjectLabelReferenceList::AttributeName::NumberOfLabelledObjects), 5, testPool, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_EQ(2, run.get_number_of_labelled_objects());
+}
+
+namespace
+{
+	void expect_attribute_ids(const VTObject &object, const std::vector<std::pair<std::uint8_t, std::uint32_t>> &expected)
+	{
+		for (const auto &entry : expected)
+		{
+			std::uint32_t testValue = 0;
+			EXPECT_TRUE(object.get_attribute(entry.first, testValue)) << "AID " << static_cast<int>(entry.first);
+			EXPECT_EQ(testValue, entry.second) << "AID " << static_cast<int>(entry.first);
+		}
+		std::uint32_t testValue = 0;
+		EXPECT_FALSE(object.get_attribute(static_cast<std::uint8_t>(expected.size()), testValue));
+	}
+} // namespace
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputGraphicAttributeIDsMatchAnnexB)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Output Meter, ISO 11783-6 Table B.35
+	OutputMeter meter;
+	meter.set_width(41);
+	meter.set_needle_colour(2);
+	meter.set_border_colour(3);
+	meter.set_arc_and_tick_colour(4);
+	meter.set_options(0x05);
+	meter.set_number_of_ticks(6);
+	meter.set_start_angle(7);
+	meter.set_end_angle(8);
+	meter.set_min_value(9);
+	meter.set_max_value(100);
+	meter.set_variable_reference(NULL_OBJECT_ID);
+	meter.set_value(50);
+	expect_attribute_ids(meter, { { 0, 17 }, { 1, 41 }, { 2, 2 }, { 3, 3 }, { 4, 4 }, { 5, 0x05 }, { 6, 6 }, { 7, 7 }, { 8, 8 }, { 9, 9 }, { 10, 100 }, { 11, NULL_OBJECT_ID }, { 12, 50 } });
+	EXPECT_FALSE(meter.set_attribute(12, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+
+	// Output Linear Bar Graph, ISO 11783-6 Table B.37
+	OutputLinearBarGraph linear;
+	linear.set_width(40);
+	linear.set_height(20);
+	linear.set_colour(3);
+	linear.set_target_line_colour(4);
+	linear.set_options(0x05);
+	linear.set_number_of_ticks(6);
+	linear.set_min_value(7);
+	linear.set_max_value(100);
+	linear.set_variable_reference(NULL_OBJECT_ID);
+	linear.set_target_value_reference(NULL_OBJECT_ID);
+	linear.set_target_value(25);
+	linear.set_value(50);
+	expect_attribute_ids(linear, { { 0, 18 }, { 1, 40 }, { 2, 20 }, { 3, 3 }, { 4, 4 }, { 5, 0x05 }, { 6, 6 }, { 7, 7 }, { 8, 100 }, { 9, NULL_OBJECT_ID }, { 10, NULL_OBJECT_ID }, { 11, 25 }, { 12, 50 } });
+	error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(linear.set_attribute(12, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+
+	// Output Arched Bar Graph, ISO 11783-6 Table B.39, object 0x4A38 of the AEF test case
+	OutputArchedBarGraph arched;
+	arched.set_width(40);
+	arched.set_height(40);
+	arched.set_colour(6);
+	arched.set_target_line_colour(0);
+	arched.set_options(0x13);
+	arched.set_start_angle(0);
+	arched.set_end_angle(90);
+	arched.set_bar_graph_width(5);
+	arched.set_min_value(0);
+	arched.set_max_value(100);
+	arched.set_variable_reference(NULL_OBJECT_ID);
+	arched.set_value(50);
+	arched.set_target_value_reference(NULL_OBJECT_ID);
+	arched.set_target_value(25);
+	expect_attribute_ids(arched, { { 0, 19 }, { 1, 40 }, { 2, 40 }, { 3, 6 }, { 4, 0 }, { 5, 0x13 }, { 6, 0 }, { 7, 90 }, { 8, 5 }, { 9, 0 }, { 10, 100 }, { 11, NULL_OBJECT_ID }, { 12, NULL_OBJECT_ID }, { 13, 25 }, { 14, 50 } });
+
+	// The value is read-only (bracketed AID), so Change Attribute rejects it
+	error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(arched.set_attribute(14, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+	EXPECT_EQ(arched.get_value(), 50);
+	EXPECT_TRUE(arched.set_attribute(13, 30, objects, error));
+	EXPECT_EQ(arched.get_target_value(), 30);
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicAttributeIDsMatchAnnexB)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Scaled Graphic, ISO 11783-6 Table B.76
+	ScaledGraphicObject scaled;
+	scaled.set_width(100);
+	scaled.set_height(50);
+	scaled.set_scale_type(0x0B);
+	scaled.set_options(0x01);
+	scaled.set_graphic_id(1234);
+	expect_attribute_ids(scaled, { { 0, 48 }, { 1, 100 }, { 2, 50 }, { 3, 0x0B }, { 4, 0x01 }, { 5, 1234 } });
+
+	// The type is read-only (bracketed AID), so Change Attribute rejects it
+	EXPECT_FALSE(scaled.set_attribute(0, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2WithANullReferenceIsValid)
+{
+	// A NULL auxiliary object reference is valid; checking it must not look up a missing object
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto designator = std::make_shared<AuxiliaryControlDesignatorType2>();
+	designator->set_id(10);
+	designator->set_auxiliary_object_id(NULL_OBJECT_ID);
+	objects[designator->get_id()] = designator;
+
+	EXPECT_TRUE(designator->get_is_valid(objects));
+
+	designator->set_auxiliary_object_id(99); // Missing object
+	EXPECT_FALSE(designator->get_is_valid(objects));
 }

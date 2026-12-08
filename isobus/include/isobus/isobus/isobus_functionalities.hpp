@@ -278,10 +278,21 @@ namespace isobus
 		/// @returns The state of the option. If true, the option is being reported as "supported".
 		bool get_task_controller_geo_server_option_state(TaskControllerGeoServerOptions option);
 
+		/// @brief Sets the number of control channels of a task controller geo server.
+		/// @details The value you set will be reported to the requestor of your CF's functionalities
+		/// within the "task controller geo server" functionality section of the message.
+		/// It defaults to 1, and should match the number of position based control channels your TC server reports in its version message.
+		/// @param[in] numberOfControlChannels The number of control channels your TC supports for TC GEO (server side), 1 to 255
+		void set_task_controller_geo_server_number_of_control_channels(std::uint8_t numberOfControlChannels);
+
+		/// @brief Gets the number of control channels of a task controller geo server.
+		/// @returns The number of TC GEO server control channels that are reported as supported, or 0 if the functionality is not supported
+		std::uint8_t get_task_controller_geo_server_number_of_control_channels();
+
 		/// @brief Sets a task controller geo client's only functionality option, which is the number of control channels.
 		/// @details The value you set will be reported to the requestor of your CF's functionalities
 		/// within the "task controller geo client" functionality section of the message.
-		/// @param[in] numberOfControlChannels The number of control channels your ECU supports for TC GEO (client side)
+		/// @param[in] numberOfControlChannels The number of control channels your ECU supports for TC GEO (client side), 0 for a client that only logs data
 		void set_task_controller_geo_client_option(std::uint8_t numberOfControlChannels);
 
 		/// @brief Gets the state of the only TC GEO client functionality option, which is the number of control channels.
@@ -480,6 +491,11 @@ namespace isobus
 		/// @param[in] option The option for which you want to know the bit index into the TIM functionality message data
 		/// @returns The bit offset/index of the specified option int the TIM functionality message data
 		std::uint8_t get_tim_option_bit_index(TractorImplementManagementOptions option) const;
+
+		/// @brief Recomputes the amount of supported auxiliary valves in the TIM functionality option bytes
+		/// @details Counts the aux valves that have their state or flow bit set.
+		/// @param[in,out] timFunctionality The TIM server or client functionality data to update
+		void update_tim_aux_valve_count(FunctionalityData &timFunctionality) const;
 
 		/// @brief Sets where the next multi-frame control function functionalities message goes
 		/// @param[in] destination The requester of a destination-specific request, or nullptr for the global address
