@@ -210,6 +210,7 @@ namespace isobus
 		static Mutex hardwareChannelsMutex; ///< Mutex to protect `hardwareChannels`
 		static Mutex updateMutex; ///< A mutex for the main thread
 		static std::atomic_bool started; ///< Stores if the threads have been started
+		static std::atomic_bool transmitBeforeStartLogged; ///< Stores if a transmit before start() was logged since the last start, so it is logged once
 	};
 }
 #endif // CAN_HARDWARE_INTERFACE_HPP
