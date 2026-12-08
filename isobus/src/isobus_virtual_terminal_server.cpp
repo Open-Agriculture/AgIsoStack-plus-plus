@@ -16,6 +16,7 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iomanip>
 #include <limits>
@@ -26,6 +27,35 @@
 
 namespace isobus
 {
+#ifndef DISABLE_CAN_STACK_LOGGER
+	/// @brief Represents arbitrary string bytes as printable ASCII for logging.
+	/// @param value The original bytes, without assuming a text encoding.
+	/// @returns Printable bytes unchanged, backslashes doubled and other bytes as hexadecimal escapes.
+	static std::string escape_string_for_logging(const std::string &value)
+	{
+		constexpr char HEX_DIGITS[] = "0123456789ABCDEF";
+		std::string escaped;
+		for (const unsigned char byte : value)
+		{
+			if ('\\' == byte)
+			{
+				escaped += "\\\\";
+			}
+			else if ((0x20 <= byte) && (0x7E >= byte))
+			{
+				escaped.push_back(static_cast<char>(byte));
+			}
+			else
+			{
+				escaped += "\\x";
+				escaped.push_back(HEX_DIGITS[byte >> 4]);
+				escaped.push_back(HEX_DIGITS[byte & 0x0F]);
+			}
+		}
+		return escaped;
+	}
+#endif
+
 	/// @brief How deep macros may nest. The standard sets no limit, but each level takes about 2 KB of stack.
 	constexpr std::uint8_t MAX_NESTED_MACROS = 16;
 
@@ -260,13 +290,23 @@ namespace isobus
 	void VirtualTerminalServer::notify_focus_lost(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint16_t focus = workingSet->get_object_focus();
-		// Only the application knows which input it really closed, and it sends the deselect, so the ESC follows that
+		// ISO 11783-6 4.6.17 Table 5: the VT ESC message comes before the VT Select Input Object that deselects the
+		// input, which the application sends from abort_input(). So the ESC goes out first for the input known to be open.
+		const std::uint16_t openForInput = workingSet->get_object_open_for_input();
+		if (NULL_OBJECT_ID != openForInput)
+		{
+			send_esc_message(openForInput, 0, workingSet->get_control_function());
+		}
 		const std::uint16_t aborted = abort_input(workingSet);
 		workingSet->set_object_focus(NULL_OBJECT_ID);
 
 		if (NULL_OBJECT_ID != aborted)
 		{
-			send_esc_message(aborted, 0, workingSet->get_control_function());
+			// An application that kept an input open without telling the server: its ESC can only follow the deselect
+			if (aborted != openForInput)
+			{
+				send_esc_message(aborted, 0, workingSet->get_control_function());
+			}
 			process_esc_macros(workingSet, aborted);
 		}
 		else if (NULL_OBJECT_ID != focus)
@@ -503,7 +543,7 @@ namespace isobus
 
 	void VirtualTerminalServer::identify_vt()
 	{
-		LOG_ERROR("[VT Server]: The Identify VT command is not implemented");
+		LOG_INFO("[VT Server]: Identify VT received, override identify_vt() to show the VT Number");
 	}
 
 	void VirtualTerminalServer::screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor)
@@ -532,6 +572,11 @@ namespace isobus
 
 	void VirtualTerminalServer::control_audio_signal(std::uint8_t, std::uint16_t, std::uint16_t, std::uint16_t, std::shared_ptr<ControlFunction>)
 	{
+	}
+
+	bool VirtualTerminalServer::get_is_audio_device_busy(std::shared_ptr<ControlFunction>) const
+	{
+		return false;
 	}
 
 	void VirtualTerminalServer::set_audio_volume(std::uint8_t, std::shared_ptr<ControlFunction>)
@@ -578,6 +623,186 @@ namespace isobus
 	EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &VirtualTerminalServer::get_on_focus_object_event_dispatcher()
 	{
 		return onFocusObjectEventDispatcher;
+	}
+
+	EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &VirtualTerminalServer::get_on_mask_lock_event_dispatcher()
+	{
+		return onMaskLockEventDispatcher;
+	}
+
+	bool VirtualTerminalServer::get_is_mask_locked(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t maskObjectID) const
+	{
+		return std::any_of(maskLocks.begin(), maskLocks.end(), [&workingSet, maskObjectID](const MaskLock &lock) {
+			return (lock.workingSet == workingSet) && (lock.maskObjectID == maskObjectID);
+		});
+	}
+
+	bool VirtualTerminalServer::release_mask_lock(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		bool retVal = false;
+
+		for (std::size_t i = 0; i < maskLocks.size(); i++)
+		{
+			if (maskLocks[i].workingSet == workingSet)
+			{
+				end_mask_lock(i, LockUnlockMaskErrorBit::UnsolicitedUnlockOperatorInduced);
+				retVal = true;
+				break;
+			}
+		}
+		return retVal;
+	}
+
+	std::uint16_t VirtualTerminalServer::get_visible_data_mask(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) const
+	{
+		std::uint16_t retVal = NULL_OBJECT_ID;
+
+		if ((nullptr != workingSet) && (workingSet == activeWorkingSet))
+		{
+			const auto workingSetObject = workingSet->get_working_set_object();
+
+			if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+			{
+				const auto activeMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+				const auto activeMask = workingSet->get_object_by_id(activeMaskObjectID);
+
+				if ((nullptr != activeMask) && (VirtualTerminalObjectType::DataMask == activeMask->get_object_type()))
+				{
+					retVal = activeMaskObjectID;
+				}
+			}
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::get_is_alarm_mask_shown() const
+	{
+		bool retVal = false;
+
+		if (nullptr != activeWorkingSet)
+		{
+			const auto workingSetObject = activeWorkingSet->get_working_set_object();
+
+			if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+			{
+				const auto activeMask = activeWorkingSet->get_object_by_id(std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask());
+				retVal = (nullptr != activeMask) && (VirtualTerminalObjectType::AlarmMask == activeMask->get_object_type());
+			}
+		}
+		return retVal;
+	}
+
+	void VirtualTerminalServer::process_lock_unlock_mask_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const auto &data = message.get_data();
+		const std::uint8_t command = data.at(1);
+		const std::uint16_t maskObjectID = get_little_endian_uint16(data, 2);
+		const std::uint16_t timeout_ms = get_little_endian_uint16(data, 4);
+		const bool isTheVisibleMask = (NULL_OBJECT_ID != maskObjectID) && (get_visible_data_mask(workingSet) == maskObjectID);
+		const auto lock = std::find_if(maskLocks.begin(), maskLocks.end(), [&workingSet](const MaskLock &existingLock) {
+			return existingLock.workingSet == workingSet;
+		});
+		std::uint8_t errorBitfield = 0;
+
+		if (static_cast<std::uint8_t>(LockUnlockMaskCommand::Lock) == command)
+		{
+			// An Alarm Mask is shown in the same area as the Data Masks
+			if (get_is_alarm_mask_shown())
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::LockIgnoredAlarmMaskActive));
+			}
+			else if (!isTheVisibleMask)
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::NoMaskVisibleOrNotTheVisibleMask));
+			}
+			else if (maskLocks.end() != lock)
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::LockIgnoredAlreadyLocked));
+			}
+			else
+			{
+				maskLocks.push_back({ workingSet, maskObjectID, timeout_ms, SystemTiming::get_timestamp_ms() });
+				LOG_DEBUG("[VT Server]: Client %u locked mask %u, timeout %u ms", workingSet->get_control_function()->get_address(), maskObjectID, timeout_ms);
+				onMaskLockEventDispatcher.call(workingSet, maskObjectID, true);
+			}
+		}
+		else if (static_cast<std::uint8_t>(LockUnlockMaskCommand::Unlock) == command)
+		{
+			if (!isTheVisibleMask)
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::NoMaskVisibleOrNotTheVisibleMask));
+			}
+			else if ((maskLocks.end() == lock) || (lock->maskObjectID != maskObjectID))
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::UnlockIgnoredNotLocked));
+			}
+			else
+			{
+				maskLocks.erase(lock);
+				LOG_DEBUG("[VT Server]: Client %u unlocked mask %u", workingSet->get_control_function()->get_address(), maskObjectID);
+				// The response tells the working set that its changes are shown, so the mask is refreshed first
+				onMaskLockEventDispatcher.call(workingSet, maskObjectID, false);
+				onRepaintEventDispatcher.call(workingSet);
+			}
+		}
+		else
+		{
+			errorBitfield = get_bit(static_cast<std::uint8_t>(LockUnlockMaskErrorBit::AnyOtherError));
+		}
+
+		if (0 != errorBitfield)
+		{
+			LOG_WARNING("[VT Server]: Client %u lock/unlock mask command %u for mask %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), command, maskObjectID, errorBitfield);
+		}
+		send_lock_unlock_mask_response(command, errorBitfield, message.get_source_control_function());
+	}
+
+	void VirtualTerminalServer::end_mask_lock(std::size_t lockIndex, LockUnlockMaskErrorBit errorBit)
+	{
+		const MaskLock lock = maskLocks.at(lockIndex);
+
+		maskLocks.erase(maskLocks.begin() + static_cast<std::ptrdiff_t>(lockIndex));
+		LOG_DEBUG("[VT Server]: Mask %u of client %u is unlocked, error bit %u", lock.maskObjectID, lock.workingSet->get_control_function()->get_address(), static_cast<std::uint8_t>(errorBit));
+		onMaskLockEventDispatcher.call(lock.workingSet, lock.maskObjectID, false);
+		if (LockUnlockMaskErrorBit::UnsolicitedUnlockMaskHidden != errorBit)
+		{
+			onRepaintEventDispatcher.call(lock.workingSet);
+		}
+		send_lock_unlock_mask_response(static_cast<std::uint8_t>(LockUnlockMaskCommand::Unlock), get_bit(static_cast<std::uint8_t>(errorBit)), lock.workingSet->get_control_function(), true);
+	}
+
+	void VirtualTerminalServer::end_expired_or_hidden_mask_locks()
+	{
+		std::size_t i = 0;
+
+		while (i < maskLocks.size())
+		{
+			const MaskLock &lock = maskLocks[i];
+
+			if (managedWorkingSetList.end() == std::find(managedWorkingSetList.begin(), managedWorkingSetList.end(), lock.workingSet))
+			{
+				const MaskLock endedLock = lock;
+				maskLocks.erase(maskLocks.begin() + static_cast<std::ptrdiff_t>(i));
+				onMaskLockEventDispatcher.call(endedLock.workingSet, endedLock.maskObjectID, false);
+			}
+			else if (get_visible_data_mask(lock.workingSet) != lock.maskObjectID)
+			{
+				end_mask_lock(i, LockUnlockMaskErrorBit::UnsolicitedUnlockMaskHidden);
+			}
+			else if ((0 != lock.timeout_ms) && (SystemTiming::time_expired_ms(lock.lockTimestamp_ms, lock.timeout_ms)))
+			{
+				end_mask_lock(i, LockUnlockMaskErrorBit::UnsolicitedUnlockTimeout);
+			}
+			else
+			{
+				i++;
+			}
+		}
+	}
+
+	EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, VirtualTerminalServer::GraphicsContextDrawOperation> &VirtualTerminalServer::get_on_graphics_context_draw_event_dispatcher()
+	{
+		return onGraphicsContextDrawEventDispatcher;
 	}
 
 	LanguageCommandInterface &VirtualTerminalServer::get_language_command_interface()
@@ -774,6 +999,78 @@ namespace isobus
 		  ((0 != (get_supported_font_styles_bitfield() & proportionalBit)) && (fontSize <= get_largest_font_height()));
 	}
 
+	void VirtualTerminalServer::process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const std::uint16_t objectID = get_little_endian_uint16(message.get_data(), 1);
+		std::uint8_t errorBitfield = 0;
+
+		if (NULL_OBJECT_ID == objectID)
+		{
+			workingSet->reset_colour_map();
+		}
+		else
+		{
+			const auto object = workingSet->get_object_by_id(objectID);
+
+			if ((nullptr == object) || (VirtualTerminalObjectType::ColourMap != object->get_object_type()))
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(SelectColourMapErrorBit::InvalidObjectID));
+			}
+			else
+			{
+				const auto colourMap = std::static_pointer_cast<ColourMap>(object);
+				std::uint16_t numberOfVTColours = 256;
+
+				if (GraphicMode::Monochrome == get_graphic_mode())
+				{
+					numberOfVTColours = 2;
+				}
+				else if (GraphicMode::SixteenColour == get_graphic_mode())
+				{
+					numberOfVTColours = 16;
+				}
+
+				// A Colour Map object can have more entries than the VT has colours, but not fewer, and it has to map to colours the VT has (ISO 11783-6:2018 B.17)
+				bool isValid = (colourMap->get_number_of_colour_indexes() >= numberOfVTColours);
+				for (std::uint16_t i = 0; isValid && (i < numberOfVTColours); i++)
+				{
+					isValid = (colourMap->get_colour_map_index(static_cast<std::uint8_t>(i)) < numberOfVTColours);
+				}
+
+				if (isValid)
+				{
+					workingSet->select_colour_map(*colourMap);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectColourMapErrorBit::InvalidColourMapOrPalette));
+				}
+			}
+		}
+
+		if (0 == errorBitfield)
+		{
+			// From VT version 6 on, the Working Set Special Controls object follows the selected Colour Map (ISO 11783-6:2018 F.60)
+			if (VTVersion::Version6 == get_version())
+			{
+				for (const auto &object : workingSet->get_object_tree())
+				{
+					if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
+					{
+						std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->set_colour_map_object_id(objectID);
+					}
+				}
+			}
+			LOG_DEBUG("[VT Server]: Client %u selected colour map %u", workingSet->get_control_function()->get_address(), objectID);
+			onRepaintEventDispatcher.call(workingSet);
+		}
+		else
+		{
+			LOG_WARNING("[VT Server]: Client %u select colour map %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), objectID, errorBitfield);
+		}
+		send_select_colour_map_response(objectID, errorBitfield, message.get_source_control_function());
+	}
+
 	void VirtualTerminalServer::shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason)
 	{
 		deactivate_working_set(workingSet);
@@ -805,10 +1102,33 @@ namespace isobus
 
 	void VirtualTerminalServer::remove_object_pool(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
+		clear_object_pool(workingSet);
+		pendingObjectPoolDeletions.push_back({ workingSet, {} });
+	}
+
+	void VirtualTerminalServer::clear_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
 		deactivate_working_set(workingSet);
 		managedWorkingSetIopLoadStateMap.erase(workingSet);
 		workingSet->clear_object_pool_data({});
-		pendingObjectPoolDeletions.push_back({ workingSet, {} });
+	}
+
+	void VirtualTerminalServer::delete_failed_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+	                                                      std::uint16_t parentIDOfFaultingObject,
+	                                                      std::uint16_t faultingObjectID,
+	                                                      EndOfObjectPoolFailure &failure)
+	{
+		// After an error the VT deletes the whole pool, also the pool from before an update, and the working set can transfer it again (ISO 11783-6:2018 C.2.2, C.2.5, C.2.6).
+		// The faulting object and its parent are looked up before, as the pool is gone after this
+		LOG_ERROR("[VT Server]: Client %u object pool is deleted, because its End of Object Pool failed", workingSet->get_control_function()->get_address());
+		clear_object_pool(workingSet);
+		send_end_of_object_pool_response(false,
+		                                 parentIDOfFaultingObject,
+		                                 faultingObjectID,
+		                                 get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)),
+		                                 workingSet->get_control_function(),
+		                                 false,
+		                                 &failure);
 	}
 
 	void VirtualTerminalServer::report_shut_down_working_sets()
@@ -928,6 +1248,480 @@ namespace isobus
 			}
 		}
 		return (NULL_OBJECT_ID == softKeyMaskID) ? nullptr : workingSet->get_object_by_id(softKeyMaskID);
+	}
+
+	/// @brief Checks if an Object Pointer can show an object of this type in a parent of a type
+	/// @details The allowed types depend on the parent of the Object Pointer (ISO 11783-6:2018, 4.6.11.5).
+	/// A Soft Key Mask shows Keys, every other parent the objects that can be drawn.
+	/// @param[in] parentType The type of the object that holds the Object Pointer
+	/// @param[in] targetType The type of the object it points to
+	/// @returns true if the parent can show the object
+	static bool is_allowed_object_pointer_target(VirtualTerminalObjectType parentType, VirtualTerminalObjectType targetType)
+	{
+		bool retVal = false;
+
+		if (VirtualTerminalObjectType::SoftKeyMask == parentType)
+		{
+			retVal = (VirtualTerminalObjectType::Key == targetType);
+		}
+		else
+		{
+			switch (targetType)
+			{
+				case VirtualTerminalObjectType::WorkingSet:
+				case VirtualTerminalObjectType::Container:
+				case VirtualTerminalObjectType::Button:
+				case VirtualTerminalObjectType::InputBoolean:
+				case VirtualTerminalObjectType::InputString:
+				case VirtualTerminalObjectType::InputNumber:
+				case VirtualTerminalObjectType::InputList:
+				case VirtualTerminalObjectType::OutputString:
+				case VirtualTerminalObjectType::OutputNumber:
+				case VirtualTerminalObjectType::OutputList:
+				case VirtualTerminalObjectType::OutputLine:
+				case VirtualTerminalObjectType::OutputRectangle:
+				case VirtualTerminalObjectType::OutputEllipse:
+				case VirtualTerminalObjectType::OutputPolygon:
+				case VirtualTerminalObjectType::OutputMeter:
+				case VirtualTerminalObjectType::OutputLinearBarGraph:
+				case VirtualTerminalObjectType::OutputArchedBarGraph:
+				case VirtualTerminalObjectType::GraphicsContext:
+				case VirtualTerminalObjectType::Animation:
+				case VirtualTerminalObjectType::PictureGraphic:
+				case VirtualTerminalObjectType::ScaledGraphic:
+				case VirtualTerminalObjectType::AuxiliaryFunctionType2:
+				case VirtualTerminalObjectType::AuxiliaryInputType2:
+				case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
+				{
+					retVal = true;
+				}
+				break;
+
+				default:
+					break;
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief An object that another object references by an attribute, and the types it may have
+	struct AttributeReference
+	{
+		std::uint16_t objectID; ///< The referenced object, or the NULL object ID
+		std::array<VirtualTerminalObjectType, 3> allowedTypes; ///< The types the referenced object may have, repeated to fill the array
+	};
+
+	/// @brief Lists the objects that an object references by its attributes and macros (ISO 11783-6:2018, Annex B)
+	/// @details Children and Object Pointers are not listed, they are shown objects. The Soft Key Mask of a Data or Alarm Mask is not listed either.
+	/// @param[in] object The object whose references are listed
+	/// @returns The referenced objects, some of them may be the NULL object ID
+	static std::vector<AttributeReference> get_attribute_references(const VTObject &object)
+	{
+		std::vector<AttributeReference> references;
+		const auto add = [&references](std::uint16_t objectID, VirtualTerminalObjectType type, VirtualTerminalObjectType alternativeType, VirtualTerminalObjectType otherType) {
+			references.push_back({ objectID, { type, alternativeType, otherType } });
+		};
+		const auto addSingle = [&add](std::uint16_t objectID, VirtualTerminalObjectType type) { add(objectID, type, type, type); };
+
+		switch (object.get_object_type())
+		{
+			case VirtualTerminalObjectType::InputBoolean:
+			{
+				const auto &inputBoolean = static_cast<const InputBoolean &>(object);
+				addSingle(inputBoolean.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(inputBoolean.get_foreground_colour_object_id(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputString:
+			{
+				const auto &inputString = static_cast<const InputString &>(object);
+				addSingle(inputString.get_variable_reference(), VirtualTerminalObjectType::StringVariable);
+				addSingle(inputString.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+				add(inputString.get_input_attributes(), VirtualTerminalObjectType::InputAttributes, VirtualTerminalObjectType::ExtendedInputAttributes, VirtualTerminalObjectType::ExtendedInputAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputString:
+			{
+				const auto &outputString = static_cast<const OutputString &>(object);
+				addSingle(outputString.get_variable_reference(), VirtualTerminalObjectType::StringVariable);
+				addSingle(outputString.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputNumber:
+			case VirtualTerminalObjectType::OutputNumber:
+			{
+				const auto &number = static_cast<const NumberVTObject &>(object);
+				addSingle(number.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(number.get_font_attributes(), VirtualTerminalObjectType::FontAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::InputList:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputMeter:
+			{
+				addSingle(static_cast<const VTObjectWithVariableReference &>(object).get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputLinearBarGraph &>(object);
+				addSingle(barGraph.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(barGraph.get_target_value_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			{
+				const auto &barGraph = static_cast<const OutputArchedBarGraph &>(object);
+				addSingle(barGraph.get_variable_reference(), VirtualTerminalObjectType::NumberVariable);
+				addSingle(barGraph.get_target_value_reference(), VirtualTerminalObjectType::NumberVariable);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputLine:
+			{
+				addSingle(static_cast<const OutputLine &>(object).get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputRectangle:
+			{
+				const auto &rectangle = static_cast<const OutputRectangle &>(object);
+				addSingle(rectangle.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(rectangle.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputEllipse:
+			{
+				const auto &ellipse = static_cast<const OutputEllipse &>(object);
+				addSingle(ellipse.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(ellipse.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::OutputPolygon:
+			{
+				const auto &polygon = static_cast<const OutputPolygon &>(object);
+				addSingle(polygon.get_line_attributes(), VirtualTerminalObjectType::LineAttributes);
+				addSingle(polygon.get_fill_attributes(), VirtualTerminalObjectType::FillAttributes);
+			}
+			break;
+
+			case VirtualTerminalObjectType::FillAttributes:
+			{
+				addSingle(static_cast<const FillAttributes &>(object).get_fill_pattern(), VirtualTerminalObjectType::PictureGraphic);
+			}
+			break;
+
+			case VirtualTerminalObjectType::ScaledGraphic:
+			{
+				add(static_cast<const ScaledGraphicObject &>(object).get_graphic_id(), VirtualTerminalObjectType::PictureGraphic, VirtualTerminalObjectType::GraphicData, VirtualTerminalObjectType::ObjectPointer);
+			}
+			break;
+
+			default:
+				break;
+		}
+
+		for (std::uint8_t i = 0; i < object.get_number_macros(); i++)
+		{
+			addSingle(object.get_macro(i).macroID, VirtualTerminalObjectType::Macro);
+		}
+		return references;
+	}
+
+	VirtualTerminalServer::ShownObjectError VirtualTerminalServer::find_shown_object_error(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t maskObjectID)
+	{
+		/// @brief An object to check, and how it is shown
+		struct ShownObject
+		{
+			std::uint16_t objectID; ///< The object to check
+			std::uint16_t referencingObjectID; ///< The parent or Object Pointer that references it
+			VirtualTerminalObjectType parentType; ///< The type of the parent that shows it, through any Object Pointers
+			bool isPointerTarget; ///< true if an Object Pointer references it, so its type is not checked by the parent
+		};
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const std::uint8_t maskOrChildObjectHasErrorsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MaskOrChildObjectHasErrors));
+		ShownObjectError error;
+		std::vector<ShownObject> stack = { { maskObjectID, NULL_OBJECT_ID, VirtualTerminalObjectType::WorkingSet, false } };
+		std::set<std::uint16_t> visited;
+		const auto &objectTree = workingSet.get_object_tree();
+
+		while ((!stack.empty()) && (0 == (error.errorCodes & missingObjectsBit)))
+		{
+			const ShownObject shown = stack.back();
+			stack.pop_back();
+
+			if ((NULL_OBJECT_ID == shown.objectID) || (!visited.insert(shown.objectID).second))
+			{
+				continue;
+			}
+
+			const auto object = workingSet.get_object_by_id(shown.objectID);
+
+			if (nullptr == object)
+			{
+				// The missing object is reported instead of a faulty one found before it
+				error = { missingObjectsBit, shown.objectID, shown.referencingObjectID };
+				continue;
+			}
+
+			const VirtualTerminalObjectType type = object->get_object_type();
+
+			if (VirtualTerminalObjectType::ExternalObjectPointer == type)
+			{
+				// It shows an object of another working set's pool
+				continue;
+			}
+
+			if (VirtualTerminalObjectType::ObjectPointer == type)
+			{
+				// A chain of Object Pointers is shown by the parent of the first one, and the NULL object ID shows nothing
+				stack.push_back({ std::static_pointer_cast<ObjectPointer>(object)->get_value(), shown.objectID, shown.parentType, true });
+				continue;
+			}
+
+			if (shown.isPointerTarget && (!is_allowed_object_pointer_target(shown.parentType, type)))
+			{
+				if (0 == error.errorCodes)
+				{
+					error = { maskOrChildObjectHasErrorsBit, shown.objectID, shown.referencingObjectID };
+				}
+				continue;
+			}
+
+			// The objects it references by attributes and macros, and those a Fill Attributes object references, have to exist.
+			// The object that holds the reference is reported, with its parent (AEF conformance test 12505).
+			std::vector<std::pair<std::shared_ptr<VTObject>, std::uint16_t>> holders = { { object, shown.referencingObjectID } };
+
+			for (std::size_t i = 0; (i < holders.size()) && (0 == (error.errorCodes & missingObjectsBit)); i++)
+			{
+				const auto holder = holders.at(i);
+
+				for (const auto &reference : get_attribute_references(*holder.first))
+				{
+					const auto target = (NULL_OBJECT_ID == reference.objectID) ? nullptr : workingSet.get_object_by_id(reference.objectID);
+
+					if (NULL_OBJECT_ID == reference.objectID)
+					{
+						// No reference, where the attribute allows it the default is used
+					}
+					else if (nullptr == target)
+					{
+						// The missing object is reported instead of a faulty one found before it
+						error = { missingObjectsBit, holder.first->get_id(), holder.second };
+						break;
+					}
+					else if (reference.allowedTypes.end() == std::find(reference.allowedTypes.begin(), reference.allowedTypes.end(), target->get_object_type()))
+					{
+						// An object of the wrong type can't be used, but the referencing object is still drawn
+						if (0 == error.errorCodes)
+						{
+							error = { maskOrChildObjectHasErrorsBit, holder.first->get_id(), holder.second };
+						}
+					}
+					else if ((VirtualTerminalObjectType::FillAttributes == target->get_object_type()) && visited.insert(reference.objectID).second)
+					{
+						holders.push_back({ target, holder.first->get_id() });
+					}
+				}
+			}
+
+			if (0 != (error.errorCodes & missingObjectsBit))
+			{
+				continue;
+			}
+
+			if ((!object->get_is_valid(objectTree)) && (0 == error.errorCodes))
+			{
+				error = { maskOrChildObjectHasErrorsBit, shown.objectID, shown.referencingObjectID };
+			}
+
+			if ((VirtualTerminalObjectType::Container == type) && std::static_pointer_cast<Container>(object)->get_hidden())
+			{
+				// A hidden Container shows nothing, its children are checked when it is shown
+				continue;
+			}
+
+			for (std::uint16_t i = object->get_number_children(); i > 0; i--)
+			{
+				stack.push_back({ object->get_child_id(static_cast<std::uint16_t>(i - 1)), shown.objectID, type, false });
+			}
+		}
+		return error;
+	}
+
+	VirtualTerminalServer::ShownObjectError VirtualTerminalServer::find_missing_shown_object(VirtualTerminalServerManagedWorkingSet &workingSet)
+	{
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const auto workingSetObject = workingSet.get_working_set_object();
+		ShownObjectError error;
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			const std::uint16_t maskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto mask = workingSet.get_object_by_id(maskObjectID);
+
+			// Like validate_shown_masks(), only a Data or Alarm Mask is checked
+			if ((nullptr != mask) &&
+			    ((VirtualTerminalObjectType::DataMask == mask->get_object_type()) || (VirtualTerminalObjectType::AlarmMask == mask->get_object_type())))
+			{
+				error = find_shown_object_error(workingSet, maskObjectID);
+
+				const std::uint16_t softKeyMaskObjectID = (VirtualTerminalObjectType::DataMask == mask->get_object_type()) ? std::static_pointer_cast<DataMask>(mask)->get_soft_key_mask() : std::static_pointer_cast<AlarmMask>(mask)->get_soft_key_mask();
+				const auto softKeyMask = workingSet.get_object_by_id(softKeyMaskObjectID);
+
+				if ((0 != (error.errorCodes & missingObjectsBit)) || (NULL_OBJECT_ID == softKeyMaskObjectID))
+				{
+					// The mask shows a missing object, or there is no Soft Key Mask
+				}
+				else if (nullptr == softKeyMask)
+				{
+					error = { missingObjectsBit, softKeyMaskObjectID, maskObjectID };
+				}
+				else if (VirtualTerminalObjectType::SoftKeyMask == softKeyMask->get_object_type())
+				{
+					error = find_shown_object_error(workingSet, softKeyMaskObjectID);
+				}
+			}
+		}
+
+		if (0 == (error.errorCodes & missingObjectsBit))
+		{
+			// Other errors leave the pool usable, and are reported when a command changes what the masks show
+			error = {};
+		}
+		return error;
+	}
+
+	void VirtualTerminalServer::reject_object_pool_update(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const ShownObjectError &missing)
+	{
+		LOG_ERROR("[VT Server]: Client %u object pool update leaves its shown masks with missing object %u of parent %u, the object pool is deleted",
+		          workingSet->get_control_function()->get_address(),
+		          missing.objectID,
+		          missing.parentObjectID);
+		remove_object_pool(workingSet);
+		send_end_of_object_pool_response(false,
+		                                 missing.parentObjectID,
+		                                 missing.objectID,
+		                                 get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::UnknownObjectReference)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory)),
+		                                 workingSet->get_control_function(),
+		                                 false,
+		                                 &pendingObjectPoolDeletions.back().failure);
+	}
+
+	bool VirtualTerminalServer::validate_shown_masks(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const std::uint8_t missingObjectsBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MissingObjects));
+		const std::uint8_t poolBeingDeletedBit = get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::PoolBeingDeleted));
+		const auto workingSetObject = (nullptr == workingSet) ? nullptr : workingSet->get_working_set_object();
+		std::uint16_t maskObjectID = NULL_OBJECT_ID;
+		std::shared_ptr<VTObject> mask;
+		ShownObjectError error;
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			maskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			mask = workingSet->get_object_by_id(maskObjectID);
+		}
+
+		// Only a Data or Alarm Mask is shown, Change Active Mask accepts no other object
+		if ((nullptr != mask) &&
+		    ((VirtualTerminalObjectType::DataMask == mask->get_object_type()) || (VirtualTerminalObjectType::AlarmMask == mask->get_object_type())))
+		{
+			error = find_shown_object_error(*workingSet, maskObjectID);
+
+			if (0 != error.errorCodes)
+			{
+				if (0 != (error.errorCodes & missingObjectsBit))
+				{
+					error.errorCodes |= poolBeingDeletedBit;
+				}
+				LOG_ERROR("[VT Server]: Client %u mask %u shows faulty object %u of parent %u, error codes %u",
+				          workingSet->get_control_function()->get_address(),
+				          maskObjectID,
+				          error.objectID,
+				          error.parentObjectID,
+				          error.errorCodes);
+				send_vt_change_active_mask_message(maskObjectID, error, workingSet->get_control_function());
+			}
+
+			const std::uint16_t softKeyMaskObjectID = (VirtualTerminalObjectType::DataMask == mask->get_object_type()) ? std::static_pointer_cast<DataMask>(mask)->get_soft_key_mask() : std::static_pointer_cast<AlarmMask>(mask)->get_soft_key_mask();
+
+			if ((0 == (error.errorCodes & missingObjectsBit)) && (NULL_OBJECT_ID != softKeyMaskObjectID))
+			{
+				const auto softKeyMask = workingSet->get_object_by_id(softKeyMaskObjectID);
+
+				if (nullptr == softKeyMask)
+				{
+					error = { missingObjectsBit, softKeyMaskObjectID, maskObjectID };
+				}
+				else if (VirtualTerminalObjectType::SoftKeyMask != softKeyMask->get_object_type())
+				{
+					error = { get_bit(static_cast<std::uint8_t>(ShownMaskErrorBit::MaskOrChildObjectHasErrors)), softKeyMaskObjectID, maskObjectID };
+				}
+				else
+				{
+					error = find_shown_object_error(*workingSet, softKeyMaskObjectID);
+				}
+
+				if (0 != error.errorCodes)
+				{
+					if (0 != (error.errorCodes & missingObjectsBit))
+					{
+						error.errorCodes |= poolBeingDeletedBit;
+					}
+					LOG_ERROR("[VT Server]: Client %u soft key mask %u of mask %u shows faulty object %u of parent %u, error codes %u",
+					          workingSet->get_control_function()->get_address(),
+					          softKeyMaskObjectID,
+					          maskObjectID,
+					          error.objectID,
+					          error.parentObjectID,
+					          error.errorCodes);
+					send_vt_change_soft_key_mask_message(maskObjectID, softKeyMaskObjectID, error.errorCodes, workingSet->get_control_function());
+				}
+			}
+		}
+
+		// A missing object would leave the display partly drawn, so the pool is deleted (ISO 11783-6:2018, H.14 and H.16)
+		const bool isPoolDeleted = (0 != (error.errorCodes & poolBeingDeletedBit));
+
+		if (isPoolDeleted)
+		{
+			remove_object_pool(workingSet);
+			pendingObjectPoolDeletions.back().failure = { 0x01,
+				                                            error.parentObjectID,
+				                                            error.objectID,
+				                                            static_cast<std::uint8_t>(get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::UnknownObjectReference)) |
+				                                                                      get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory))) };
+		}
+		return !isPoolDeleted;
+	}
+
+	void VirtualTerminalServer::request_shown_mask_validation(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		if ((nullptr != workingSet) && (workingSet == activeWorkingSet))
+		{
+			shownMaskValidationRequested = true;
+		}
+	}
+
+	void VirtualTerminalServer::validate_shown_masks_if_requested()
+	{
+		if (shownMaskValidationRequested)
+		{
+			shownMaskValidationRequested = false;
+			if (nullptr != activeWorkingSet)
+			{
+				validate_shown_masks(activeWorkingSet);
+			}
+		}
 	}
 
 	CANIdentifier::CANPriority VirtualTerminalServer::get_priority() const
@@ -1121,6 +1915,23 @@ namespace isobus
 			{
 				send_get_window_mask_data_response(get_response_destination(message.get_source_control_function()));
 				retVal = true;
+			}
+			break;
+
+			// Any ECU can ask all VTs to show their VT Number, also one without a working set (ISO 11783-6:2018 D.18)
+			case Function::IdentifyVTMessage:
+			{
+				if (get_vt_version_byte(get_version()) >= 4)
+				{
+					identify_vt();
+
+					// Only a destination-specific Identify VT message is answered (D.19)
+					if (!message.is_broadcast())
+					{
+						send_identify_vt_response(message.get_source_control_function());
+					}
+					retVal = true;
+				}
 			}
 			break;
 
@@ -1399,72 +2210,126 @@ namespace isobus
 					{
 						case VirtualTerminalObjectType::InputBoolean:
 						{
-							std::static_pointer_cast<InputBoolean>(lTargetObject)->set_value(get_byte(value, 0));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<InputBoolean>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != targetObject->get_value());
+							targetObject->set_value(get_byte(value, 0));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::InputNumber:
 						{
-							std::static_pointer_cast<InputNumber>(lTargetObject)->set_value(value);
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<InputNumber>(lTargetObject);
+							const bool valueChanged = (value != targetObject->get_value());
+							targetObject->set_value(value);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::InputList:
 						{
-							std::static_pointer_cast<InputList>(lTargetObject)->set_value(get_byte(value, 0));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<InputList>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != targetObject->get_value());
+							targetObject->set_value(get_byte(value, 0));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputNumber:
 						{
-							std::static_pointer_cast<OutputNumber>(lTargetObject)->set_value(value);
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputNumber>(lTargetObject);
+							const bool valueChanged = (value != targetObject->get_value());
+							targetObject->set_value(value);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputList:
 						{
-							std::static_pointer_cast<OutputList>(lTargetObject)->set_value(get_byte(value, 0));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputList>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != targetObject->get_value());
+							targetObject->set_value(get_byte(value, 0));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputMeter:
 						{
-							std::static_pointer_cast<OutputMeter>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputMeter>(lTargetObject);
+							const bool valueChanged = (get_low_16_bits(value) != targetObject->get_value());
+							targetObject->set_value(get_low_16_bits(value));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputLinearBarGraph:
 						{
-							std::static_pointer_cast<OutputLinearBarGraph>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputLinearBarGraph>(lTargetObject);
+							const bool valueChanged = (get_low_16_bits(value) != targetObject->get_value());
+							targetObject->set_value(get_low_16_bits(value));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::OutputArchedBarGraph:
 						{
-							std::static_pointer_cast<OutputArchedBarGraph>(lTargetObject)->set_value(get_low_16_bits(value));
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<OutputArchedBarGraph>(lTargetObject);
+							const bool valueChanged = (get_low_16_bits(value) != targetObject->get_value());
+							targetObject->set_value(get_low_16_bits(value));
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
 
 						case VirtualTerminalObjectType::NumberVariable:
 						{
-							std::static_pointer_cast<NumberVariable>(lTargetObject)->set_value(value);
-							onRepaintEventDispatcher.call(managedWorkingSet);
+							auto targetObject = std::static_pointer_cast<NumberVariable>(lTargetObject);
+							const bool valueChanged = (value != targetObject->get_value());
+							targetObject->set_value(value);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
 							send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 						}
 						break;
@@ -1476,10 +2341,20 @@ namespace isobus
 							// The VT may detect an invalid reference right away and then answers "invalid value" (ISO 11783-6 4.6.11.5)
 							if ((NULL_OBJECT_ID == pointedObjectId) || (nullptr != managedWorkingSet->get_object_by_id(pointedObjectId)))
 							{
-								std::static_pointer_cast<ObjectPointer>(lTargetObject)->set_value(pointedObjectId);
-								onRepaintEventDispatcher.call(managedWorkingSet);
+								auto targetObject = std::static_pointer_cast<ObjectPointer>(lTargetObject);
+								const bool valueChanged = (pointedObjectId != targetObject->get_value());
+								targetObject->set_value(pointedObjectId);
+
+								if (valueChanged)
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
 								send_change_numeric_value_response(objectId, 0, value, managedWorkingSet->get_control_function());
 								notify_focus_lost_if_removed(managedWorkingSet);
+								if (is_shown_on_active_mask(managedWorkingSet, objectId))
+								{
+									request_shown_mask_validation(managedWorkingSet);
+								}
 							}
 							else
 							{
@@ -1543,9 +2418,16 @@ namespace isobus
 
 				if (isContainer && (data[3] <= 1))
 				{
-					std::static_pointer_cast<Container>(targetObject)->set_hidden(0 == data[3]);
+					auto container = std::static_pointer_cast<Container>(targetObject);
+					const bool visibilityChanged = ((0 == data[3]) != container->get_hidden());
+					container->set_hidden(0 == data[3]);
 					send_hide_show_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
-					onRepaintEventDispatcher.call(managedWorkingSet);
+
+					// Working sets often send the state of their objects cyclically, and a repaint can be costly for the application
+					if (visibilityChanged)
+					{
+						onRepaintEventDispatcher.call(managedWorkingSet);
+					}
 
 					if (0 == data[3])
 					{
@@ -1555,6 +2437,10 @@ namespace isobus
 					}
 					else
 					{
+						if (is_shown_on_active_mask(managedWorkingSet, objectId))
+						{
+							request_shown_mask_validation(managedWorkingSet);
+						}
 						LOG_DEBUG("[VT Server]: Client %u show object command %u", managedWorkingSet->get_control_function()->get_address(), objectId);
 						process_macro(targetObject, EventID::OnShow, targetObject->get_object_type(), managedWorkingSet);
 					}
@@ -1580,7 +2466,7 @@ namespace isobus
 				// Cleared on the failure paths below, as only a disable that succeeded takes the focus away
 				bool disabled = (0 == data[3]);
 				const bool enable = (0 != data[3]);
-				bool stateChanged = false;
+				bool accepted = true;
 
 				if ((nullptr != lTargetObject) && disabled && (objectId == managedWorkingSet->get_object_open_for_input()))
 				{
@@ -1595,7 +2481,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputBoolean:
 							{
 								auto inputBoolean = std::static_pointer_cast<InputBoolean>(lTargetObject);
-								stateChanged = (enable != inputBoolean->get_enabled());
 								inputBoolean->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1605,7 +2490,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputList:
 							{
 								auto inputList = std::static_pointer_cast<InputList>(lTargetObject);
-								stateChanged = (enable != inputList->get_option(InputList::Options::Enabled));
 								inputList->set_option(InputList::Options::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1615,7 +2499,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputString:
 							{
 								auto inputString = std::static_pointer_cast<InputString>(lTargetObject);
-								stateChanged = (enable != inputString->get_enabled());
 								inputString->set_enabled(enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1625,7 +2508,6 @@ namespace isobus
 							case VirtualTerminalObjectType::InputNumber:
 							{
 								auto inputNumber = std::static_pointer_cast<InputNumber>(lTargetObject);
-								stateChanged = (enable != inputNumber->get_option2(InputNumber::Options2::Enabled));
 								inputNumber->set_option2(InputNumber::Options2::Enabled, enable);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1638,7 +2520,6 @@ namespace isobus
 								if (get_vt_version_byte(get_version()) > 3)
 								{
 									auto button = std::static_pointer_cast<Button>(lTargetObject);
-									stateChanged = (enable == button->get_option(Button::Options::Disabled));
 									button->set_option(Button::Options::Disabled, !enable);
 									send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 									onRepaintEventDispatcher.call(managedWorkingSet);
@@ -1646,6 +2527,7 @@ namespace isobus
 								else
 								{
 									disabled = false;
+									accepted = false;
 									send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
 								}
 							}
@@ -1654,6 +2536,7 @@ namespace isobus
 							default:
 							{
 								disabled = false;
+								accepted = false;
 								send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), managedWorkingSet->get_control_function());
 							}
 							break;
@@ -1664,8 +2547,8 @@ namespace isobus
 							notify_focus_lost(managedWorkingSet);
 						}
 
-						// The events are for a change of state, so enabling an enabled object runs no macro
-						if (stateChanged)
+						// Also enabling an enabled or disabling a disabled object runs the macros (ISO 11783-6:2018 F.4, 4.6.22.1)
+						if (accepted)
 						{
 							process_macro(lTargetObject, enable ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 						}
@@ -1757,6 +2640,7 @@ namespace isobus
 							notify_focus_lost(managedWorkingSet);
 						}
 						send_change_active_mask_response(newActiveMaskObjectId, 0, managedWorkingSet->get_control_function());
+						request_shown_mask_validation(managedWorkingSet);
 						onChangeActiveMaskEventDispatcher.call(managedWorkingSet, workingSetObjectId, newActiveMaskObjectId);
 
 						// The old mask is hidden and the new one shown only when the active mask really changes on the display (ISO 11783-6:2018 4.6.18).
@@ -1785,6 +2669,16 @@ namespace isobus
 				{
 					send_change_active_mask_response(newActiveMaskObjectId, get_bit(static_cast<std::uint8_t>(ChangeActiveMaskErrorBit::InvalidWorkingSetObjectID)), managedWorkingSet->get_control_function());
 					LOG_WARNING("[VT Server]: Client %u change active mask failed because the working set object ID %u was not valid.", managedWorkingSet->get_control_function()->get_address(), workingSetObjectId);
+				}
+			}
+			break;
+
+			case Function::LockUnlockMaskCommand:
+			{
+				// VT version 4 and later, an older VT does not answer it (ISO 11783-6:2018 F.46)
+				if (4 <= get_vt_version_byte(get_version()))
+				{
+					process_lock_unlock_mask_command(message, managedWorkingSet);
 				}
 			}
 			break;
@@ -1907,7 +2801,7 @@ namespace isobus
 							}
 							send_change_string_value_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
-							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: " + newStringValue, managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
+							LOG_DEBUG("[VT Server]: Client %u change string value command for object %u. Value: %s", managedWorkingSet->get_control_function()->get_address(), objectIdToChange, escape_string_for_logging(newStringValue).c_str());
 							process_macro(stringObject, EventID::OnChangeValue, stringObject->get_object_type(), managedWorkingSet);
 						}
 					}
@@ -2065,6 +2959,10 @@ namespace isobus
 					{
 						send_change_attribute_response(objectID, 0, data.at(3), message.get_source_control_function());
 						notify_focus_lost_if_removed(managedWorkingSet);
+						if (is_shown_on_active_mask(managedWorkingSet, objectID))
+						{
+							request_shown_mask_validation(managedWorkingSet);
+						}
 						LOG_DEBUG("[VT Server]: Client %u changed object %u attribute %u to %u", managedWorkingSet->get_control_function()->get_address(), objectID, attributeID, attributeData);
 						onRepaintEventDispatcher.call(managedWorkingSet);
 						process_macro(targetObject, EventID::OnChangeAttribute, targetObject->get_object_type(), managedWorkingSet);
@@ -2357,6 +3255,10 @@ namespace isobus
 									LOG_DEBUG("[VT Server]: Client %u change soft key mask command: alarm mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
 									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, 0, message.get_source_control_function());
 									notify_focus_lost_if_removed(managedWorkingSet);
+									if (maskIsVisible)
+									{
+										request_shown_mask_validation(managedWorkingSet);
+									}
 									onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
 									changeVisibleSoftKeyMask();
 									process_macro(targetMask, EventID::OnChangeSoftKeyMask, VirtualTerminalObjectType::AlarmMask, managedWorkingSet);
@@ -2376,6 +3278,10 @@ namespace isobus
 									LOG_DEBUG("[VT Server]: Client %u change soft key mask command: data mask object %u to %u", managedWorkingSet->get_control_function()->get_address(), dataOrAlarmMaskId, newSoftKeyMaskId);
 									send_change_soft_key_mask_response(dataOrAlarmMaskId, newSoftKeyMaskId, 0, message.get_source_control_function());
 									notify_focus_lost_if_removed(managedWorkingSet);
+									if (maskIsVisible)
+									{
+										request_shown_mask_validation(managedWorkingSet);
+									}
 									onChangeActiveSoftKeyMaskEventDispatcher.call(managedWorkingSet, dataOrAlarmMaskId, newSoftKeyMaskId);
 									changeVisibleSoftKeyMask();
 									process_macro(targetMask, EventID::OnChangeSoftKeyMask, VirtualTerminalObjectType::DataMask, managedWorkingSet);
@@ -2456,6 +3362,16 @@ namespace isobus
 				{
 					LOG_WARNING("[VT Server]: Client %u change background colour command: invalid object ID of %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 					send_change_background_colour_response(objectID, get_bit(static_cast<std::uint8_t>(ChangeBackgroundColourErrorBit::InvalidObjectID)), backgroundColour, message.get_source_control_function());
+				}
+			}
+			break;
+
+			case Function::SelectColourMapCommand:
+			{
+				// VT version 4 and later, an older VT does not answer it (ISO 11783-6:2018 F.60)
+				if (4 <= get_vt_version_byte(get_version()))
+				{
+					process_select_colour_map_command(message, managedWorkingSet);
 				}
 			}
 			break;
@@ -2611,6 +3527,8 @@ namespace isobus
 					else
 					{
 						send_select_input_object_response(objectID, 0, openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
+						// Navigating to or activating an input object ends a mask lock like operator input does (ISO 11783-6:2018 F.46, F.47 byte 3 bit 6)
+						release_mask_lock(managedWorkingSet);
 						process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
 					}
 				}
@@ -2618,6 +3536,32 @@ namespace isobus
 				{
 					send_select_input_object_response(objectID, errorBitfield, SelectInputObjectResponse::ObjectIsNotSelectedOrIsNullOrError, message.get_source_control_function());
 					LOG_WARNING("[VT Server]: Client %u select input object %u with option %u failed, error bits 0x%02X", managedWorkingSet->get_control_function()->get_address(), objectID, option, errorBitfield);
+				}
+			}
+			break;
+
+			case Function::GetAttributeValueMessage:
+			{
+				// Defined from VT version 4 on, an older VT does not answer it
+				if (get_vt_version_byte(get_version()) >= 4)
+				{
+					auto objectID = get_little_endian_uint16(data, 1);
+					const std::uint8_t attributeID = data[3];
+					auto targetObject = managedWorkingSet->get_object_by_id(objectID);
+					std::uint32_t value = 0;
+
+					if (nullptr == targetObject)
+					{
+						send_get_attribute_value_response(objectID, attributeID, 0, get_bit(static_cast<std::uint8_t>(GetAttributeValueErrorBit::InvalidObjectID)), message.get_source_control_function());
+					}
+					else if (targetObject->get_attribute(attributeID, value))
+					{
+						send_get_attribute_value_response(objectID, attributeID, value, 0, message.get_source_control_function());
+					}
+					else
+					{
+						send_get_attribute_value_response(objectID, attributeID, 0, get_bit(static_cast<std::uint8_t>(GetAttributeValueErrorBit::InvalidAttributeID)), message.get_source_control_function());
+					}
 				}
 			}
 			break;
@@ -2984,12 +3928,19 @@ namespace isobus
 
 			case Function::ControlAudioSignalCommand:
 			{
-				control_audio_signal(data[1],
-				                     get_little_endian_uint16(data, 2),
-				                     get_little_endian_uint16(data, 4),
-				                     get_little_endian_uint16(data, 6),
-				                     message.get_source_control_function());
-				send_audio_signal_successful(message.get_source_control_function());
+				if (get_is_audio_device_busy(message.get_source_control_function()))
+				{
+					send_audio_signal_response(get_bit(static_cast<std::uint8_t>(ControlAudioSignalErrorBit::AudioDeviceIsBusy)), message.get_source_control_function());
+				}
+				else
+				{
+					control_audio_signal(data[1],
+					                     get_little_endian_uint16(data, 2),
+					                     get_little_endian_uint16(data, 4),
+					                     get_little_endian_uint16(data, 6),
+					                     message.get_source_control_function());
+					send_audio_signal_successful(message.get_source_control_function());
+				}
 			}
 			break;
 
@@ -2999,12 +3950,6 @@ namespace isobus
 				constexpr std::uint8_t MAX_AUDIO_VOLUME_PERCENT = 100;
 				set_audio_volume(std::min(data[1], MAX_AUDIO_VOLUME_PERCENT), message.get_source_control_function());
 				send_audio_volume_response(message.get_source_control_function());
-			}
-			break;
-
-			case Function::IdentifyVTMessage:
-			{
-				identify_vt();
 			}
 			break;
 
@@ -3020,10 +3965,10 @@ namespace isobus
 			case Function::VTSelectInputObjectMessage:
 			case Function::VTESCMessage:
 			case Function::VTChangeNumericValueMessage:
-			case Function::VTChangeActiveMaskMessage:
+			case Function::VTChangeActiveMaskMessage: // The VT Change Active Mask response of the working set (H.15)
 			case Function::VTChangeStringValueMessage:
 			case Function::VTControlAudioSignalTerminationMessage:
-			case Function::VTChangeSoftKeyMaskMessage:
+			case Function::VTChangeSoftKeyMaskMessage: // The VT Change Soft Key Mask response of the working set (H.17)
 			case Function::VTOnUserLayoutHideShowMessage:
 			case Function::AuxiliaryAssignmentTypeOneCommand:
 			case Function::AuxiliaryAssignmentTypeTwoCommand:
@@ -3034,7 +3979,14 @@ namespace isobus
 			}
 			break;
 
+			case Function::GraphicsContextCommand:
+			{
+				process_graphics_context_command(message, managedWorkingSet);
+			}
+			break;
+
 			// Already answered by process_stateless_messages, and a received 0xFD must never be answered
+			case Function::IdentifyVTMessage:
 			case Function::GetSupportedWidecharsMessage:
 			case Function::GetNumberOfSoftKeysMessage:
 			case Function::GetTextFontDataMessage:
@@ -3044,10 +3996,6 @@ namespace isobus
 				break;
 
 			// TODO: implement these, until then they are answered as unsupported
-			case Function::LockUnlockMaskCommand:
-			case Function::GetAttributeValueMessage:
-			case Function::SelectColourMapCommand:
-			case Function::GraphicsContextCommand:
 			case Function::AuxiliaryCapabilitiesRequest:
 			case Function::SelectActiveWorkingSet:
 			default:
@@ -3151,6 +4099,10 @@ namespace isobus
 		{
 			rxMessageArrivalTimestamp_ms = entry.arrivalTimestamp_ms;
 			process_rx_message(entry.message, this);
+			// After the response and the macros of the command, so the masks are checked as they are shown
+			validate_shown_masks_if_requested();
+			// A command can hide a locked mask, and the working set is told before its next command is answered
+			end_expired_or_hidden_mask_locks();
 		}
 
 		// After the batch, as nothing from these clients was queued after their dropped transfer
@@ -3265,6 +4217,48 @@ namespace isobus
 			                                                        get_priority());
 		}
 		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_vt_change_active_mask_message(std::uint16_t maskObjectID, const ShownObjectError &error, std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::VTChangeActiveMaskMessage),
+			get_low_byte(maskObjectID),
+			get_high_byte(maskObjectID),
+			error.errorCodes,
+			get_low_byte(error.objectID),
+			get_high_byte(error.objectID),
+			get_low_byte(error.parentObjectID),
+			get_high_byte(error.parentObjectID)
+		};
+		return (nullptr != destination) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_vt_change_soft_key_mask_message(std::uint16_t maskObjectID, std::uint16_t softKeyMaskObjectID, std::uint8_t errorCodes, std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::VTChangeSoftKeyMaskMessage),
+			get_low_byte(maskObjectID),
+			get_high_byte(maskObjectID),
+			get_low_byte(softKeyMaskObjectID),
+			get_high_byte(softKeyMaskObjectID),
+			errorCodes,
+			0xFF,
+			0xFF
+		};
+		return (nullptr != destination) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
 	}
 
 	bool VirtualTerminalServer::send_change_attribute_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t attributeID, std::shared_ptr<ControlFunction> destination) const
@@ -3598,7 +4592,7 @@ namespace isobus
 				get_low_byte(objectId),
 				get_high_byte(objectId),
 				static_cast<std::uint8_t>(isObjectSelected),
-				static_cast<std::uint8_t>(isObjectOpenForInput),
+				(get_vt_version_byte(get_version()) > 3) ? static_cast<std::uint8_t>(isObjectOpenForInput) : static_cast<std::uint8_t>(0xFF),
 				0xFF,
 				0xFF,
 				0xFF // Reserved TODO: TAN
@@ -3719,7 +4713,7 @@ namespace isobus
 		{
 			if (value.length() > 255)
 			{
-				LOG_WARNING("[VT Server] Truncated user input string value to the maximum of 255. The string was: " + value);
+				LOG_WARNING("[VT Server] Truncated user input string value to the maximum of 255. The string was: %s", escape_string_for_logging(value).c_str());
 			}
 
 			std::vector<std::uint8_t> buffer = {
@@ -3797,6 +4791,525 @@ namespace isobus
 			}
 		}
 		return retVal;
+	}
+
+	/// @brief Checks if an object can be drawn with the Draw VT Object sub-command of the Graphics Context command
+	/// @param[in] type The object type to check
+	/// @returns true if the object type is drawable, otherwise false
+	static bool is_drawable_by_graphics_context(VirtualTerminalObjectType type)
+	{
+		bool retVal = false;
+
+		switch (type)
+		{
+			case VirtualTerminalObjectType::WorkingSet:
+			case VirtualTerminalObjectType::DataMask:
+			case VirtualTerminalObjectType::AlarmMask:
+			case VirtualTerminalObjectType::Container:
+			case VirtualTerminalObjectType::WindowMask:
+			case VirtualTerminalObjectType::SoftKeyMask:
+			case VirtualTerminalObjectType::Key:
+			case VirtualTerminalObjectType::Button:
+			case VirtualTerminalObjectType::KeyGroup:
+			case VirtualTerminalObjectType::InputBoolean:
+			case VirtualTerminalObjectType::InputString:
+			case VirtualTerminalObjectType::InputNumber:
+			case VirtualTerminalObjectType::InputList:
+			case VirtualTerminalObjectType::OutputString:
+			case VirtualTerminalObjectType::OutputNumber:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputLine:
+			case VirtualTerminalObjectType::OutputRectangle:
+			case VirtualTerminalObjectType::OutputEllipse:
+			case VirtualTerminalObjectType::OutputPolygon:
+			case VirtualTerminalObjectType::OutputMeter:
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			case VirtualTerminalObjectType::GraphicsContext:
+			case VirtualTerminalObjectType::Animation:
+			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
+			case VirtualTerminalObjectType::ObjectPointer:
+			case VirtualTerminalObjectType::AuxiliaryFunctionType2:
+			case VirtualTerminalObjectType::AuxiliaryInputType2:
+			case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
+			{
+				retVal = true;
+			}
+			break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	/// @brief Checks if an object is, or draws, another object through its children and object pointers
+	/// @param[in] workingSet The working set that owns the objects
+	/// @param[in] rootID The object to start at
+	/// @param[in] searchedID The object to look for
+	/// @returns true if searchedID is rootID or is drawn as part of it, otherwise false
+	static bool object_draws_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t searchedID)
+	{
+		std::vector<std::uint16_t> stack = { rootID };
+		std::set<std::uint16_t> visited;
+		bool found = false;
+
+		while ((!stack.empty()) && (!found))
+		{
+			const std::uint16_t id = stack.back();
+			stack.pop_back();
+
+			if ((NULL_OBJECT_ID == id) || (!visited.insert(id).second))
+			{
+				continue;
+			}
+
+			if (searchedID == id)
+			{
+				found = true;
+			}
+			else
+			{
+				const auto object = workingSet->get_object_by_id(id);
+
+				if (nullptr != object)
+				{
+					if (VirtualTerminalObjectType::ObjectPointer == object->get_object_type())
+					{
+						stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
+					}
+					for (std::uint16_t i = 0; i < object->get_number_children(); i++)
+					{
+						stack.push_back(object->get_child_id(i));
+					}
+				}
+			}
+		}
+		return found;
+	}
+
+	/// @brief Checks if a value fits into the signed 16 bit graphics cursor and canvas positions
+	/// @param[in] value The value to check
+	/// @returns true if the value is in -32768 to 32767
+	static bool fits_graphics_position(std::int32_t value)
+	{
+		return (value >= std::numeric_limits<std::int16_t>::min()) && (value <= std::numeric_limits<std::int16_t>::max());
+	}
+
+	/// @brief Returns the last pixel inside an extent that starts at a position, where ISO 11783-6 Table F.1 moves the graphics cursor to
+	/// @param[in] start The first pixel
+	/// @param[in] size The extent in pixels, 0 leaves the position as it is
+	/// @returns The last pixel inside the extent
+	static std::int32_t last_pixel_of_extent(std::int16_t start, std::uint32_t size)
+	{
+		return (0 == size) ? start : (static_cast<std::int32_t>(start) + static_cast<std::int32_t>(size) - 1);
+	}
+
+	void VirtualTerminalServer::process_graphics_context_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet)
+	{
+		const auto &data = message.get_data();
+		const std::uint16_t objectID = get_little_endian_uint16(data, 1);
+		const std::uint8_t subCommandID = data[3];
+		const auto subCommand = static_cast<GraphicsContextSubCommandID>(subCommandID);
+		const auto object = managedWorkingSet->get_object_by_id(objectID);
+		std::uint8_t errorBitfield = 0;
+		bool isDrawing = false;
+		bool needsRepaint = false;
+		GraphicsContextDrawOperation operation;
+
+		const auto signed_at = [&data](std::size_t index) {
+			return static_cast<std::int16_t>(get_little_endian_uint16(data, index));
+		};
+		const auto is_valid_colour = [this](std::uint8_t colour) {
+			bool retVal = true;
+
+			if (GraphicMode::Monochrome == get_graphic_mode())
+			{
+				retVal = (colour < 2);
+			}
+			else if (GraphicMode::SixteenColour == get_graphic_mode())
+			{
+				retVal = (colour < 16);
+			}
+			return retVal;
+		};
+		const auto is_null_or_object_of_type = [&managedWorkingSet](std::uint16_t id, VirtualTerminalObjectType type) {
+			bool retVal = (NULL_OBJECT_ID == id);
+
+			if (!retVal)
+			{
+				const auto referencedObject = managedWorkingSet->get_object_by_id(id);
+				retVal = ((nullptr != referencedObject) && (type == referencedObject->get_object_type()));
+			}
+			return retVal;
+		};
+		const auto read_zoom = [&data](std::size_t index, float &zoom) {
+			const std::uint32_t rawZoom = get_little_endian_uint16(data, index) | (static_cast<std::uint32_t>(get_little_endian_uint16(data, index + 2)) << 16);
+			std::memcpy(&zoom, &rawZoom, sizeof(zoom));
+			// Table B.59 and Table F.1, a NaN fails both comparisons
+			return (zoom >= -32.0f) && (zoom <= 32.0f);
+		};
+
+		if (get_vt_version_byte(get_version()) < 4)
+		{
+			// The command exists from VT version 4 on, an older VT has no response to an unknown command
+			LOG_WARNING("[VT Server]: Client %u graphics context command ignored, it needs VT version 4 or later.", managedWorkingSet->get_control_function()->get_address());
+			return;
+		}
+
+		if ((nullptr == object) || (VirtualTerminalObjectType::GraphicsContext != object->get_object_type()))
+		{
+			LOG_WARNING("[VT Server]: Client %u graphics context command: object %u is not a graphics context.", managedWorkingSet->get_control_function()->get_address(), objectID);
+			errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidObjectID));
+			send_graphics_context_response(objectID, subCommandID, errorBitfield, message.get_source_control_function());
+			return;
+		}
+
+		auto graphicsContext = std::static_pointer_cast<GraphicsContext>(object);
+		operation.subCommand = subCommand;
+		operation.cursorBefore = { graphicsContext->get_graphics_cursor_x(), graphicsContext->get_graphics_cursor_y() };
+		operation.cursorAfter = operation.cursorBefore;
+
+		// Positions are computed wider, a result outside the signed 16 bit cursor range gives bit 3
+		std::int32_t newCursorX = operation.cursorBefore.x;
+		std::int32_t newCursorY = operation.cursorBefore.y;
+
+		switch (subCommand)
+		{
+			case GraphicsContextSubCommandID::SetGraphicsCursor:
+			{
+				newCursorX = signed_at(4);
+				newCursorY = signed_at(6);
+			}
+			break;
+
+			case GraphicsContextSubCommandID::MoveGraphicsCursor:
+			{
+				newCursorX += signed_at(4);
+				newCursorY += signed_at(6);
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetForegroundColour:
+			{
+				if (is_valid_colour(data[4]))
+				{
+					graphicsContext->set_foreground_colour(data[4]);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetBackgroundColour:
+			{
+				if (is_valid_colour(data[4]))
+				{
+					graphicsContext->set_background_color(data[4]);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetLineAttributesObjectID:
+			{
+				const std::uint16_t attributesID = get_little_endian_uint16(data, 4);
+
+				if (is_null_or_object_of_type(attributesID, VirtualTerminalObjectType::LineAttributes))
+				{
+					graphicsContext->set_line_attributes(attributesID);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetFillAttributesObjectID:
+			{
+				const std::uint16_t attributesID = get_little_endian_uint16(data, 4);
+
+				if (is_null_or_object_of_type(attributesID, VirtualTerminalObjectType::FillAttributes))
+				{
+					graphicsContext->set_fill_attributes(attributesID);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::SetFontAttributesObjectID:
+			{
+				const std::uint16_t attributesID = get_little_endian_uint16(data, 4);
+
+				if (is_null_or_object_of_type(attributesID, VirtualTerminalObjectType::FontAttributes))
+				{
+					graphicsContext->set_font_attributes(attributesID);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::EraseRectangle:
+			case GraphicsContextSubCommandID::DrawRectangle:
+			case GraphicsContextSubCommandID::DrawClosedEllipse:
+			{
+				// The cursor moves to the bottom right pixel inside the rectangle
+				operation.width = get_little_endian_uint16(data, 4);
+				operation.height = get_little_endian_uint16(data, 6);
+				newCursorX = last_pixel_of_extent(operation.cursorBefore.x, operation.width);
+				newCursorY = last_pixel_of_extent(operation.cursorBefore.y, operation.height);
+				isDrawing = true;
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawPoint:
+			case GraphicsContextSubCommandID::DrawLine:
+			{
+				// The cursor moves to the point, or to the end pixel of the line
+				newCursorX += signed_at(4);
+				newCursorY += signed_at(6);
+				isDrawing = true;
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawPolygon:
+			{
+				const std::uint8_t numberOfPoints = data[4];
+
+				if (data.size() < (5U + 4U * numberOfPoints))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					// Each point is an offset to the cursor before the command, the cursor moves to the last point
+					for (std::uint8_t i = 0; (i < numberOfPoints) && (0 == errorBitfield); i++)
+					{
+						const std::int32_t x = operation.cursorBefore.x + signed_at(5U + 4U * i);
+						const std::int32_t y = operation.cursorBefore.y + signed_at(7U + 4U * i);
+
+						if (fits_graphics_position(x) && fits_graphics_position(y))
+						{
+							operation.points.push_back({ static_cast<std::int16_t>(x), static_cast<std::int16_t>(y) });
+							newCursorX = x;
+							newCursorY = y;
+						}
+						else
+						{
+							errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+						}
+					}
+					operation.polygonClosed = (0 != numberOfPoints) &&
+					  (0 == signed_at(5U + 4U * (numberOfPoints - 1U))) &&
+					  (0 == signed_at(7U + 4U * (numberOfPoints - 1U)));
+					isDrawing = true;
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawText:
+			{
+				const std::uint8_t numberOfBytes = data[5];
+
+				if ((data[4] > 1) || (data.size() < (6U + numberOfBytes)))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					operation.transparent = (1 == data[4]);
+					operation.text.assign(data.begin() + 6, data.begin() + 6 + numberOfBytes);
+
+					const bool isWideString = (numberOfBytes >= 2) && (0xFF == data[6]) && (0xFE == data[7]);
+					const auto font = managedWorkingSet->get_object_by_id(graphicsContext->get_font_attributes());
+
+					if (isWideString && (0 != (numberOfBytes % 2)))
+					{
+						// A WideString has two bytes per character after the byte order mark
+						errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+					}
+					else if ((nullptr == font) || (VirtualTerminalObjectType::FontAttributes != font->get_object_type()))
+					{
+						// Text is drawn with the Font Attributes object, without one there is nothing to draw with
+						errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+					}
+					else
+					{
+						// The cursor moves to the bottom right corner of the text extent. A proportional font has no fixed character
+						// width, so for it only the height is known here.
+						const auto fontAttributes = std::static_pointer_cast<FontAttributes>(font);
+						const std::uint32_t numberOfCharacters = isWideString ? ((numberOfBytes - 2U) / 2U) : numberOfBytes;
+
+						if (0 != numberOfCharacters)
+						{
+							const std::uint32_t textWidth = numberOfCharacters * fontAttributes->get_font_width_pixels();
+							operation.width = static_cast<std::uint16_t>(std::min<std::uint32_t>(textWidth, std::numeric_limits<std::uint16_t>::max()));
+							operation.height = fontAttributes->get_font_height_pixels();
+							newCursorX = last_pixel_of_extent(operation.cursorBefore.x, textWidth);
+							newCursorY = last_pixel_of_extent(operation.cursorBefore.y, operation.height);
+						}
+						isDrawing = true;
+					}
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::PanViewport:
+			{
+				graphicsContext->set_viewport_x(signed_at(4));
+				graphicsContext->set_viewport_y(signed_at(6));
+				needsRepaint = true;
+			}
+			break;
+
+			case GraphicsContextSubCommandID::ZoomViewport:
+			{
+				float zoom = 0.0f;
+
+				if (read_zoom(4, zoom))
+				{
+					graphicsContext->set_viewport_zoom(zoom);
+					needsRepaint = true;
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::PanAndZoomViewport:
+			{
+				float zoom = 0.0f;
+
+				if ((data.size() < 12) || (!read_zoom(8, zoom)))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					graphicsContext->set_viewport_x(signed_at(4));
+					graphicsContext->set_viewport_y(signed_at(6));
+					graphicsContext->set_viewport_zoom(zoom);
+					needsRepaint = true;
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::ChangeViewportSize:
+			{
+				// Table F.1, the canvas keeps its size
+				constexpr std::uint16_t MAX_VIEWPORT_SIZE = 32767;
+				const std::uint16_t newWidth = get_little_endian_uint16(data, 4);
+				const std::uint16_t newHeight = get_little_endian_uint16(data, 6);
+
+				if ((newWidth <= MAX_VIEWPORT_SIZE) && (newHeight <= MAX_VIEWPORT_SIZE))
+				{
+					graphicsContext->set_width(newWidth);
+					graphicsContext->set_height(newHeight);
+					needsRepaint = true;
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::DrawVTObject:
+			{
+				operation.objectID = get_little_endian_uint16(data, 4);
+				const auto objectToDraw = managedWorkingSet->get_object_by_id(operation.objectID);
+
+				// A drawable object that is not this Graphics Context and does not contain it
+				if ((nullptr == objectToDraw) ||
+				    (!is_drawable_by_graphics_context(objectToDraw->get_object_type())) ||
+				    object_draws_object(managedWorkingSet, operation.objectID, objectID))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else
+				{
+					// The cursor moves to the bottom right corner of the object
+					operation.width = objectToDraw->get_width();
+					operation.height = objectToDraw->get_height();
+					newCursorX = last_pixel_of_extent(operation.cursorBefore.x, operation.width);
+					newCursorY = last_pixel_of_extent(operation.cursorBefore.y, operation.height);
+					isDrawing = true;
+				}
+			}
+			break;
+
+			case GraphicsContextSubCommandID::CopyCanvasToPictureGraphic:
+			case GraphicsContextSubCommandID::CopyViewportToPictureGraphic:
+			{
+				operation.objectID = get_little_endian_uint16(data, 4);
+				const auto picture = managedWorkingSet->get_object_by_id(operation.objectID);
+
+				if ((nullptr == picture) || (VirtualTerminalObjectType::PictureGraphic != picture->get_object_type()))
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidParameter));
+				}
+				else if (static_cast<std::uint8_t>(std::static_pointer_cast<PictureGraphic>(picture)->get_format()) < static_cast<std::uint8_t>(graphicsContext->get_format()))
+				{
+					// The Picture Graphic needs at least as many colours as the Graphics Context
+					errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+				}
+				else
+				{
+					isDrawing = true;
+				}
+			}
+			break;
+
+			default:
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::InvalidSubCommandID));
+			}
+			break;
+		}
+
+		if ((0 == errorBitfield) && ((!fits_graphics_position(newCursorX)) || (!fits_graphics_position(newCursorY))))
+		{
+			errorBitfield = get_bit(static_cast<std::uint8_t>(GraphicsContextErrorBit::SubCommandWillProduceInvalidResults));
+		}
+
+		if (0 == errorBitfield)
+		{
+			operation.cursorAfter = { static_cast<std::int16_t>(newCursorX), static_cast<std::int16_t>(newCursorY) };
+			graphicsContext->set_graphics_cursor_x(operation.cursorAfter.x);
+			graphicsContext->set_graphics_cursor_y(operation.cursorAfter.y);
+			LOG_DEBUG("[VT Server]: Client %u graphics context %u sub-command %u, cursor %d,%d", managedWorkingSet->get_control_function()->get_address(), objectID, subCommandID, operation.cursorAfter.x, operation.cursorAfter.y);
+
+			if (isDrawing)
+			{
+				onGraphicsContextDrawEventDispatcher.call(managedWorkingSet, graphicsContext, operation);
+				needsRepaint = true;
+			}
+		}
+		else
+		{
+			LOG_WARNING("[VT Server]: Client %u graphics context %u sub-command %u failed with error bits 0x%02X", managedWorkingSet->get_control_function()->get_address(), objectID, subCommandID, errorBitfield);
+		}
+		send_graphics_context_response(objectID, subCommandID, errorBitfield, message.get_source_control_function());
+
+		if (needsRepaint)
+		{
+			onRepaintEventDispatcher.call(managedWorkingSet);
+		}
 	}
 
 	void VirtualTerminalServer::process_macro(std::shared_ptr<isobus::VTObject> object, isobus::EventID macroEvent, isobus::VirtualTerminalObjectType targetObjectType, std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> workingset)
@@ -3885,6 +5398,32 @@ namespace isobus
 				errorBitfield
 			};
 
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_graphics_context_response(std::uint16_t objectID, std::uint8_t subCommandID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::GraphicsContextCommand),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				subCommandID,
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF
+			};
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
@@ -4207,6 +5746,33 @@ namespace isobus
 		                                                 get_priority());
 	}
 
+	bool VirtualTerminalServer::send_lock_unlock_mask_response(std::uint8_t command, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination, bool unsolicited) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (unsolicited || (0 == number_of_running_macros())))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::LockUnlockMaskCommand),
+				command,
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
+			};
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalServer::send_change_priority_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t priority, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
@@ -4249,6 +5815,71 @@ namespace isobus
 		                                                 serverInternalControlFunction,
 		                                                 destination,
 		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_select_colour_map_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::SelectColourMapCommand),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
+			};
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::GetAttributeValueMessage),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				attributeID,
+				static_cast<std::uint8_t>(value & 0xFF),
+				static_cast<std::uint8_t>((value >> 8) & 0xFF),
+				static_cast<std::uint8_t>((value >> 16) & 0xFF),
+				static_cast<std::uint8_t>((value >> 24) & 0xFF)
+			};
+
+			if (0 != errorBitfield)
+			{
+				// The error response moves the object ID behind the attribute ID (ISO 11783-6 F.59)
+				buffer[1] = 0xFF;
+				buffer[2] = 0xFF;
+				buffer[4] = get_low_byte(objectID);
+				buffer[5] = get_high_byte(objectID);
+				buffer[6] = errorBitfield;
+				buffer[7] = 0xFF;
+			}
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
 	}
 
 	bool VirtualTerminalServer::send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
@@ -4327,8 +5958,48 @@ namespace isobus
 
 	bool VirtualTerminalServer::send_audio_signal_successful(std::shared_ptr<ControlFunction> destination) const
 	{
-		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+		return send_audio_signal_response(0, destination);
+	}
+
+	bool VirtualTerminalServer::send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const
+	{
+		// TODO: TAN, version 6 (H.22 byte 3 bits 7-4)
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(Function::VTControlAudioSignalTerminationMessage), 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+		return (nullptr != destination) &&
+		  (get_vt_version_byte(get_version()) >= 4) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), errorBitfield, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 		return (0 == number_of_running_macros()) &&
+		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                 buffer.data(),
+		                                                 CAN_DATA_LENGTH,
+		                                                 serverInternalControlFunction,
+		                                                 destination,
+		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_identify_vt_response(std::shared_ptr<ControlFunction> destination) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+			static_cast<std::uint8_t>(Function::IdentifyVTMessage),
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF
+		};
+		return (nullptr != destination) &&
 		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                 buffer.data(),
 		                                                 CAN_DATA_LENGTH,
@@ -4398,6 +6069,8 @@ namespace isobus
 	{
 		const std::uint32_t drainTimestamp_ms = SystemTiming::get_timestamp_ms();
 		process_rx_messages();
+		// A macro run by the application can change the masks too
+		validate_shown_masks_if_requested();
 
 		std::vector<PendingObjectPoolDeletion> deletedObjectPools;
 		deletedObjectPools.swap(pendingObjectPoolDeletions);
@@ -4423,6 +6096,7 @@ namespace isobus
 			shut_down_working_set(ws, UnexpectedShutdownReason::MaintenanceTimeout);
 		}
 		report_shut_down_working_sets();
+		end_expired_or_hidden_mask_locks();
 
 		// The working set master can change its address, for example after a Commanded Address,
 		// and the VT Status message has to report the address it has now (ISO 11783-6:2018 G.2)
@@ -4454,6 +6128,7 @@ namespace isobus
 			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
 			bool success;
 			EndOfObjectPoolFailure failure;
+			bool deleted; ///< The pool failed and was deleted from volatile memory
 		};
 		std::vector<ParsedWorkingSet> parsedWorkingSets;
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> selectableWorkingSets;
@@ -4468,12 +6143,22 @@ namespace isobus
 
 			if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success == processingState))
 			{
+				// A transfer to a pool that already has its working set object updates the pool at runtime (ISO 11783-6:2018 C.2.6)
+				const bool isRuntimeUpdate = (!ws->get_was_object_pool_loaded_from_non_volatile_memory()) && (nullptr != ws->get_working_set_object());
 				ws->join_parsing_thread();
 				bool success = false;
+				bool deleted = false;
 
 				auto workingSetObject = ws->get_working_set_object();
+				// The masks of the active working set are shown, so the objects they show have to exist after the update.
+				// A missing one is an error in the update, which the End of Object Pool response reports (ISO 11783-6:2018 C.2.6, 4.6.11.5).
+				const ShownObjectError missingShownObject = (isRuntimeUpdate && (ws == activeWorkingSet)) ? find_missing_shown_object(*ws) : ShownObjectError{};
 
-				if (nullptr == workingSetObject)
+				if (0 != missingShownObject.errorCodes)
+				{
+					reject_object_pool_update(ws, missingShownObject);
+				}
+				else if (nullptr == workingSetObject)
 				{
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
@@ -4482,8 +6167,8 @@ namespace isobus
 					}
 					else
 					{
-						send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
-						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting the pool.");
+						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting and deleting the pool.");
+						deleted = true;
 					}
 				}
 				else
@@ -4498,6 +6183,12 @@ namespace isobus
 						send_end_of_object_pool_response(true, NULL_OBJECT_ID, NULL_OBJECT_ID, 0, ws->get_control_function());
 					}
 
+					if (isRuntimeUpdate)
+					{
+						// Other errors in what the masks show are reported like after a command that changed them
+						request_shown_mask_validation(ws);
+					}
+
 					// A Load Version can replace the pool of the active working set, so its mask has to be refreshed
 					if (((nullptr != activeWorkingSet) && (activeWorkingSet->get_control_function() == ws->get_control_function())) ||
 					    (ws->get_control_function()->get_address() == activeWorkingSetMasterAddress))
@@ -4510,20 +6201,26 @@ namespace isobus
 						selectableWorkingSets.push_back(ws);
 					}
 				}
-				parsedWorkingSets.push_back({ ws, success, failure });
+				if (deleted)
+				{
+					delete_failed_object_pool(ws, NULL_OBJECT_ID, NULL_OBJECT_ID, failure);
+				}
+				parsedWorkingSets.push_back({ ws, success, failure, deleted });
 			}
 			else if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail == processingState))
 			{
 				ws->join_parsing_thread();
+				bool deleted = false;
 				if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 				{
 					send_restored_object_pool_response(*ws, get_load_version_parse_error_bitfield());
 				}
 				else
 				{
-					send_end_of_object_pool_response(false, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)), ws->get_control_function(), false, &failure);
+					delete_failed_object_pool(ws, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), failure);
+					deleted = true;
 				}
-				parsedWorkingSets.push_back({ ws, false, failure });
+				parsedWorkingSets.push_back({ ws, false, failure, deleted });
 			}
 		}
 
@@ -4543,8 +6240,13 @@ namespace isobus
 				notify_focus_lost_if_removed(parsed.workingSet, true);
 			}
 			object_pool_parse_finished(parsed.workingSet, parsed.success);
+			if (parsed.deleted)
+			{
+				object_pool_deleted(parsed.workingSet);
+			}
 			report_suspension(parsed.workingSet, parsed.failure);
 		}
+		end_expired_or_hidden_mask_locks();
 	}
 }
 #endif // !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO

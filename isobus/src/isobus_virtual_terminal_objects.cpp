@@ -5851,6 +5851,13 @@ namespace isobus
 				}
 				break;
 
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
+					retVal = true;
+				}
+				break;
+
 				default:
 				{
 					// Do nothing, return false
@@ -7028,6 +7035,12 @@ namespace isobus
 		validationType = newValidationType;
 	}
 
+	bool InputAttributes::is_character_valid(std::uint8_t character) const
+	{
+		const bool listed = (std::string::npos != validationString.find(static_cast<char>(character)));
+		return (ValidationType::ValidCharactersAreListed == validationType) ? listed : !listed;
+	}
+
 	VirtualTerminalObjectType ExtendedInputAttributes::get_object_type() const
 	{
 		return VirtualTerminalObjectType::ExtendedInputAttributes;
@@ -7099,6 +7112,78 @@ namespace isobus
 	void ExtendedInputAttributes::set_validation_type(ValidationType value)
 	{
 		validationType = value;
+	}
+
+	void ExtendedInputAttributes::add_character_range(std::uint8_t codePlane, std::uint16_t firstCharacter, std::uint16_t lastCharacter)
+	{
+		if (firstCharacter > lastCharacter)
+		{
+			std::swap(firstCharacter, lastCharacter);
+		}
+
+		bool added = false;
+
+		for (auto &plane : codePlanes)
+		{
+			if ((!added) && (plane.number == codePlane))
+			{
+				plane.characterRanges.push_back({ firstCharacter, lastCharacter });
+				added = true;
+			}
+		}
+
+		if (!added)
+		{
+			CodePlane newPlane;
+			newPlane.number = codePlane;
+			newPlane.characterRanges.push_back({ firstCharacter, lastCharacter });
+			codePlanes.push_back(newPlane);
+		}
+	}
+
+	std::uint8_t ExtendedInputAttributes::get_code_plane_number(std::uint8_t index) const
+	{
+		return (index < codePlanes.size()) ? codePlanes[index].number : 0;
+	}
+
+	std::vector<ExtendedInputAttributes::CharacterRange> ExtendedInputAttributes::get_character_ranges(std::uint8_t codePlane) const
+	{
+		std::vector<CharacterRange> retVal;
+
+		for (const auto &plane : codePlanes)
+		{
+			if (plane.number == codePlane)
+			{
+				retVal.insert(retVal.end(), plane.characterRanges.begin(), plane.characterRanges.end());
+			}
+		}
+		return retVal;
+	}
+
+	bool ExtendedInputAttributes::is_character_valid(std::uint8_t codePlane, std::uint16_t character) const
+	{
+		bool listed = false;
+
+		for (const auto &plane : codePlanes)
+		{
+			if (plane.number == codePlane)
+			{
+				for (const auto &range : plane.characterRanges)
+				{
+					if ((character >= range.firstCharacter) && (character <= range.lastCharacter))
+					{
+						listed = true;
+						break;
+					}
+				}
+			}
+		}
+		return (ValidationType::ValidCharactersAreListed == validationType) ? listed : !listed;
+	}
+
+	bool ExtendedInputAttributes::is_code_point_valid(std::uint32_t codePoint) const
+	{
+		return is_character_valid(static_cast<std::uint8_t>((codePoint >> 16) & 0xFFU), static_cast<std::uint16_t>(codePoint & 0xFFFFU));
 	}
 
 	VirtualTerminalObjectType ObjectPointer::get_object_type() const
@@ -9299,6 +9384,10 @@ namespace isobus
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
+			case AttributeName::Type:
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+				return true;
+
 			case AttributeName::Width:
 				returnedAttributeData = width;
 				return true;
@@ -9313,6 +9402,10 @@ namespace isobus
 
 			case AttributeName::Options:
 				returnedAttributeData = optionsBitfield;
+				return true;
+
+			case AttributeName::Value:
+				returnedAttributeData = graphicID;
 				return true;
 
 			default:

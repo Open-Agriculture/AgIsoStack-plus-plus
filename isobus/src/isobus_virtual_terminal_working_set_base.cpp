@@ -682,7 +682,32 @@ namespace isobus
 
 	VTColourVector VirtualTerminalWorkingSetBase::get_colour(std::uint8_t colourIndex) const
 	{
-		return workingSetColourTable.get_colour(colourIndex);
+		return workingSetColourTable.get_colour(get_mapped_colour_index(colourIndex));
+	}
+
+	void VirtualTerminalWorkingSetBase::select_colour_map(const ColourMap &colourMap)
+	{
+		for (std::size_t i = 0; i < colourMapIndexes.size(); i++)
+		{
+			const auto colourIndex = static_cast<std::uint8_t>(i);
+			colourMapIndexes[i] = (i < colourMap.get_number_of_colour_indexes()) ? colourMap.get_colour_map_index(colourIndex) : colourIndex;
+		}
+		selectedColourMapObjectID = colourMap.get_id();
+	}
+
+	void VirtualTerminalWorkingSetBase::reset_colour_map()
+	{
+		selectedColourMapObjectID = NULL_OBJECT_ID;
+	}
+
+	std::uint16_t VirtualTerminalWorkingSetBase::get_selected_colour_map() const
+	{
+		return selectedColourMapObjectID;
+	}
+
+	std::uint8_t VirtualTerminalWorkingSetBase::get_mapped_colour_index(std::uint8_t colourIndex) const
+	{
+		return (NULL_OBJECT_ID == selectedColourMapObjectID) ? colourIndex : colourMapIndexes[colourIndex];
 	}
 
 	const std::map<std::uint16_t, std::shared_ptr<VTObject>> &VirtualTerminalWorkingSetBase::get_object_tree() const
@@ -2524,17 +2549,30 @@ namespace isobus
 						}
 
 						const std::uint8_t numberOfCodePlanesToFollow = iopData[4];
-						tempObject->set_number_of_code_planes(numberOfCodePlanesToFollow);
 						iopData += 5;
 						iopLength -= 5;
 						retVal = true;
 
-						// Character ranges are skipped because input is not validated against them yet
+						// Each code plane is its number, the number of ranges, then first/last WideChar pairs (ISO 11783-6 B.14.6)
 						for (std::uint_fast8_t i = 0; (i < numberOfCodePlanesToFollow) && retVal; i++)
 						{
 							if ((iopLength >= 2) && (iopLength >= (2U + (4U * iopData[1]))))
 							{
-								const std::uint32_t codePlaneLength = 2U + (4U * iopData[1]);
+								const std::uint8_t codePlaneNumber = iopData[0];
+								const std::uint8_t numberOfCharacterRanges = iopData[1];
+								const std::uint32_t codePlaneLength = 2U + (4U * numberOfCharacterRanges);
+
+								if (0 == numberOfCharacterRanges)
+								{
+									LOG_WARNING("[WS]: Extended input attributes code plane %u lists no character ranges", codePlaneNumber);
+								}
+
+								for (std::uint_fast8_t j = 0; j < numberOfCharacterRanges; j++)
+								{
+									tempObject->add_character_range(codePlaneNumber,
+									                                get_little_endian_uint16(iopData, 2U + (4U * j)),
+									                                get_little_endian_uint16(iopData, 4U + (4U * j)));
+								}
 								iopData += codePlaneLength;
 								iopLength -= codePlaneLength;
 							}
