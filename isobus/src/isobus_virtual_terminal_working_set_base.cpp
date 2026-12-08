@@ -656,7 +656,32 @@ namespace isobus
 
 	VTColourVector VirtualTerminalWorkingSetBase::get_colour(std::uint8_t colourIndex) const
 	{
-		return workingSetColourTable.get_colour(colourIndex);
+		return workingSetColourTable.get_colour(get_mapped_colour_index(colourIndex));
+	}
+
+	void VirtualTerminalWorkingSetBase::select_colour_map(const ColourMap &colourMap)
+	{
+		for (std::size_t i = 0; i < colourMapIndexes.size(); i++)
+		{
+			const auto colourIndex = static_cast<std::uint8_t>(i);
+			colourMapIndexes[i] = (i < colourMap.get_number_of_colour_indexes()) ? colourMap.get_colour_map_index(colourIndex) : colourIndex;
+		}
+		selectedColourMapObjectID = colourMap.get_id();
+	}
+
+	void VirtualTerminalWorkingSetBase::reset_colour_map()
+	{
+		selectedColourMapObjectID = NULL_OBJECT_ID;
+	}
+
+	std::uint16_t VirtualTerminalWorkingSetBase::get_selected_colour_map() const
+	{
+		return selectedColourMapObjectID;
+	}
+
+	std::uint8_t VirtualTerminalWorkingSetBase::get_mapped_colour_index(std::uint8_t colourIndex) const
+	{
+		return (NULL_OBJECT_ID == selectedColourMapObjectID) ? colourIndex : colourMapIndexes[colourIndex];
 	}
 
 	const std::map<std::uint16_t, std::shared_ptr<VTObject>> &VirtualTerminalWorkingSetBase::get_object_tree() const

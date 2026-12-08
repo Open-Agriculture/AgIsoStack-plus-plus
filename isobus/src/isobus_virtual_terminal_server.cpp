@@ -999,6 +999,78 @@ namespace isobus
 		  ((0 != (get_supported_font_styles_bitfield() & proportionalBit)) && (fontSize <= get_largest_font_height()));
 	}
 
+	void VirtualTerminalServer::process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const std::uint16_t objectID = get_little_endian_uint16(message.get_data(), 1);
+		std::uint8_t errorBitfield = 0;
+
+		if (NULL_OBJECT_ID == objectID)
+		{
+			workingSet->reset_colour_map();
+		}
+		else
+		{
+			const auto object = workingSet->get_object_by_id(objectID);
+
+			if ((nullptr == object) || (VirtualTerminalObjectType::ColourMap != object->get_object_type()))
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(SelectColourMapErrorBit::InvalidObjectID));
+			}
+			else
+			{
+				const auto colourMap = std::static_pointer_cast<ColourMap>(object);
+				std::uint16_t numberOfVTColours = 256;
+
+				if (GraphicMode::Monochrome == get_graphic_mode())
+				{
+					numberOfVTColours = 2;
+				}
+				else if (GraphicMode::SixteenColour == get_graphic_mode())
+				{
+					numberOfVTColours = 16;
+				}
+
+				// A Colour Map object can have more entries than the VT has colours, but not fewer, and it has to map to colours the VT has (ISO 11783-6:2018 B.17)
+				bool isValid = (colourMap->get_number_of_colour_indexes() >= numberOfVTColours);
+				for (std::uint16_t i = 0; isValid && (i < numberOfVTColours); i++)
+				{
+					isValid = (colourMap->get_colour_map_index(static_cast<std::uint8_t>(i)) < numberOfVTColours);
+				}
+
+				if (isValid)
+				{
+					workingSet->select_colour_map(*colourMap);
+				}
+				else
+				{
+					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectColourMapErrorBit::InvalidColourMapOrPalette));
+				}
+			}
+		}
+
+		if (0 == errorBitfield)
+		{
+			// From VT version 6 on, the Working Set Special Controls object follows the selected Colour Map (ISO 11783-6:2018 F.60)
+			if (VTVersion::Version6 == get_version())
+			{
+				for (const auto &object : workingSet->get_object_tree())
+				{
+					if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
+					{
+						std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->set_colour_map_object_id(objectID);
+					}
+				}
+			}
+			LOG_DEBUG("[VT Server]: Client %u selected colour map %u", workingSet->get_control_function()->get_address(), objectID);
+			onRepaintEventDispatcher.call(workingSet);
+		}
+		else
+		{
+			LOG_WARNING("[VT Server]: Client %u select colour map %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), objectID, errorBitfield);
+		}
+		send_select_colour_map_response(objectID, errorBitfield, message.get_source_control_function());
+	}
+
 	void VirtualTerminalServer::shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason)
 	{
 		deactivate_working_set(workingSet);
@@ -3294,6 +3366,16 @@ namespace isobus
 			}
 			break;
 
+			case Function::SelectColourMapCommand:
+			{
+				// VT version 4 and later, an older VT does not answer it (ISO 11783-6:2018 F.60)
+				if (4 <= get_vt_version_byte(get_version()))
+				{
+					process_select_colour_map_command(message, managedWorkingSet);
+				}
+			}
+			break;
+
 			case Function::ChangePriorityCommand:
 			{
 				auto objectID = get_little_endian_uint16(data, 1);
@@ -3914,7 +3996,6 @@ namespace isobus
 				break;
 
 			// TODO: implement these, until then they are answered as unsupported
-			case Function::SelectColourMapCommand:
 			case Function::AuxiliaryCapabilitiesRequest:
 			case Function::SelectActiveWorkingSet:
 			default:
@@ -5734,6 +5815,33 @@ namespace isobus
 		                                                 serverInternalControlFunction,
 		                                                 destination,
 		                                                 get_priority());
+	}
+
+	bool VirtualTerminalServer::send_select_colour_map_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (0 == number_of_running_macros()))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::SelectColourMapCommand),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				errorBitfield,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
+			};
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
 	}
 
 	bool VirtualTerminalServer::send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
