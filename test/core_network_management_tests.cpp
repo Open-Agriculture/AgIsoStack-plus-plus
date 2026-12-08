@@ -1759,6 +1759,46 @@ TEST_F(CoreTest, NackForAnUnhandledPgnRequestIsSentToTheRequester)
 	CANHardwareInterface::stop();
 }
 
+TEST_F(CoreTest, DestinationSpecificRequestForAddressClaimIsAnsweredWithoutANack)
+{
+	// The network manager answers a Request for Address Claimed with an address claim. The PGN request protocol has no
+	// callback for it, but it must not NACK it as an unsupported PGN.
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x4C, 0, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0x7E, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	auto requester = CANNetworkManager::CANNetwork.get_control_function(0, 0x7E);
+	ASSERT_NE(nullptr, requester);
+	drain_frames(plugin);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xEE00, requester, internalECU));
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(100);
+	CANNetworkManager::CANNetwork.update();
+
+	bool addressClaimSent = false;
+	bool acknowledgementSent = false;
+	CANMessageFrame frame;
+	while (!plugin.get_queue_empty())
+	{
+		plugin.read_frame(frame);
+		const std::uint32_t pduFormatAndSpecific = (frame.identifier >> 8) & 0x3FFFF;
+		if (0x4C == (frame.identifier & 0xFF))
+		{
+			addressClaimSent = addressClaimSent || (0xEEFF == pduFormatAndSpecific);
+			acknowledgementSent = acknowledgementSent || (0xE800 == (pduFormatAndSpecific & 0x3FF00));
+		}
+	}
+	EXPECT_TRUE(addressClaimSent);
+	EXPECT_FALSE(acknowledgementSent);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
 static std::uint32_t count_frames_with_identifier(VirtualCANPlugin &plugin, std::uint32_t identifier)
 {
 	std::uint32_t count = 0;
