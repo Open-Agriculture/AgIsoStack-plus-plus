@@ -4642,6 +4642,244 @@ TEST_F(VirtualTerminalServerMaskChangeMacroTest, ChangeSoftKeyMaskUsesTheVisibil
 	EXPECT_EQ((std::vector<std::uint16_t>{ 10, 12, 13, 16, 17, 18 }), macrosThatRan);
 }
 
+// Working Set 0 (active mask 1000), Data Mask 1000 with Input Boolean 7, Data Mask 1001, Alarm Mask 1002, and Macro 5 that
+// locks Data Mask 1000
+class VirtualTerminalServerMaskLockTest : public VirtualTerminalServerBusTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		server->version = VirtualTerminalBase::VTVersion::Version4;
+
+		std::vector<std::uint8_t> pool = { 0x11 };
+		pool.insert(pool.end(), { 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 }); // Working Set 0
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Data Mask 1000
+		pool.insert(pool.end(), { 0x07, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00 }); // Input Boolean 7
+		pool.insert(pool.end(), { 0xE9, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }); // Data Mask 1001
+		pool.insert(pool.end(), { 0xEA, 0x03, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 }); // Alarm Mask 1002
+		pool.insert(pool.end(), { 0x05, 0x00, 0x1C, 0x08, 0x00, 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }); // Macro 5
+		ASSERT_TRUE(upload_pool(pool));
+		workingSet = server->get_active_working_set();
+		ASSERT_NE(nullptr, workingSet);
+		server->get_on_mask_lock_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t maskID, bool locked) {
+			EXPECT_EQ(workingSet, ws);
+			lockEvents.emplace_back(maskID, locked);
+		});
+		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+		testPlugin.clear_queue();
+	}
+
+	// The 8 data bytes of everything but VT Status messages the VT sent to the clients since the last read, in the order it was sent
+	std::vector<std::vector<std::uint8_t>> read_vt_frames()
+	{
+		std::vector<std::vector<std::uint8_t>> frames;
+		CANMessageFrame frame = {};
+
+		CANNetworkManager::CANNetwork.update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0xFE != frame.data[0]))
+			{
+				frames.push_back(payload_of(frame));
+			}
+		}
+		return frames;
+	}
+
+	std::vector<std::vector<std::uint8_t>> send(std::initializer_list<std::uint8_t> command)
+	{
+		receive_from_client(internalECU, client, command);
+		return read_vt_frames();
+	}
+
+	static std::vector<std::uint8_t> lock_response(std::uint8_t command, std::uint8_t errorCodes)
+	{
+		return { 0xBD, command, errorCodes, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
+	std::vector<std::pair<std::uint16_t, bool>> lockEvents;
+	std::uint32_t repaints = 0;
+};
+
+TEST_F(VirtualTerminalServerMaskLockTest, LockAndUnlockTheVisibleDataMask)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x00) }), send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1001));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true } }), lockEvents);
+
+	repaints = 0;
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x00) }), send({ 0xBD, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+	EXPECT_EQ(1U, repaints);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AMaskThatIsNotVisibleIsNotLockedOrUnlocked)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x01) }), send({ 0xBD, 0x01, 0xE9, 0x03, 0x00, 0x00, 0xFF, 0xFF })); // Data Mask 1001 is not the active mask
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x01) }), send({ 0xBD, 0x01, 0x39, 0x30, 0x00, 0x00, 0xFF, 0xFF })); // No object 12345
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x01) }), send({ 0xBD, 0x01, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x01) }), send({ 0xBD, 0x00, 0xE9, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1001));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, NoMaskIsVisibleWhenTheWorkingSetIsNotActive)
+{
+	// Working set 0 of the first client stays the active one
+	const auto secondClient = test_helpers::force_claim_partnered_control_function(0x82, 0);
+	ASSERT_TRUE(upload_pool({ 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }, secondClient));
+	read_vt_frames();
+
+	receive_from_client(internalECU, secondClient, { 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+	const auto frames = read_vt_frames();
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(lock_response(0x01, 0x01), frames.front());
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, ASecondLockIsIgnored)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x64, 0x00, 0xFF, 0xFF });
+
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x02) }), send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ(1U, lockEvents.size());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, UnlockWithoutALockIsIgnored)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x04) }), send({ 0xBD, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, LockIsIgnoredWhileAnAlarmMaskIsShown)
+{
+	send({ 0xAD, 0x00, 0x00, 0xEA, 0x03, 0xFF, 0xFF, 0xFF }); // Alarm Mask 1002 becomes the active mask
+
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x08) }), send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x08) }), send({ 0xBD, 0x01, 0xEA, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AnInvalidCommandIsAnsweredWithAnyOtherError)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x02, 0x80) }), send({ 0xBD, 0x02, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheLockEndsWhenItsTimeoutExpires)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x64, 0x00, 0xFF, 0xFF }); // 100 ms
+
+	time_source.update_for_ms(85);
+	server->run_update();
+	EXPECT_TRUE(read_vt_frames().empty());
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+
+	time_source.update_for_ms(10);
+	server->run_update();
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x10) }), read_vt_frames());
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, ALockWithoutTimeoutDoesNotExpire)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	// Within the working set maintenance timeout, as no maintenance message is sent
+	time_source.update_for_ms(2500);
+	server->run_update();
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x00) }), send({ 0xBD, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheLockEndsWhenTheMaskIsHidden)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xAD, 0x00, 0x00, 0xE9, 0x03, 0xFF, 0xFF, 0xFF }); // Data Mask 1001 becomes the active mask
+
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xAD, frames[0][0]);
+	EXPECT_EQ(lock_response(0x00, 0x20), frames[1]);
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheLockEndsWhenThePoolIsDeleted)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xB2, frames[0][0]);
+	EXPECT_EQ(lock_response(0x00, 0x20), frames[1]);
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheApplicationCanReleaseTheLock)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+	repaints = 0;
+
+	EXPECT_TRUE(server->release_mask_lock(workingSet));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x40) }), read_vt_frames());
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ(1U, repaints);
+	EXPECT_FALSE(server->release_mask_lock(workingSet));
+	EXPECT_TRUE(read_vt_frames().empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, SelectingAnInputObjectEndsTheLock)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xA2, 0x07, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Select Input Boolean 7
+
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xA2, frames[0][0]);
+	EXPECT_EQ(0x00, frames[0][4]);
+	EXPECT_EQ(lock_response(0x00, 0x40), frames[1]);
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, RemovingTheFocusKeepsTheLock)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xA2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(0xA2, frames[0][0]);
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AMacroLocksTheMaskWithoutAResponse)
+{
+	const auto frames = send({ 0xBE, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(0xBE, frames[0][0]);
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AVersion3VTDoesNotAnswer)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+
+	EXPECT_TRUE(send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }).empty());
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+}
+
 TEST_F(VirtualTerminalServerBusTest, VersionCommandsCheckTheLabelAndUseTheLastStoredVersionForABlankLabel)
 {
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });

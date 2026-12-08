@@ -137,6 +137,24 @@ namespace isobus
 		/// @returns true if the object is drawn on the working set's active mask or its soft key mask, following object pointers and skipping hidden containers, otherwise false
 		static bool is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
 
+		/// @brief Checks if a working set has locked a mask with the Lock/Unlock Mask command (ISO 11783-6:2018 F.46)
+		/// @details While its mask is locked, keep showing the operator the mask as it was when the lock started, including its flashing
+		/// and animated objects, and draw the changes only once the lock ends. Soft Key Masks and Alarm Masks are drawn as usual.
+		/// The lock ends with an Unlock command, its timeout, release_mask_lock(), or when the mask is no longer visible.
+		/// The mask lock event tells when a lock starts and ends.
+		/// @param[in] workingSet The working set that owns the mask
+		/// @param[in] maskObjectID The Data Mask to check
+		/// @returns true if the mask is locked, otherwise false
+		bool get_is_mask_locked(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t maskObjectID) const;
+
+		/// @brief Releases the mask lock of a working set for an operator induced or proprietary reason (ISO 11783-6:2018 F.46),
+		/// for example because the operator navigates to or activates an input object or Button on the locked mask
+		/// @details The working set gets an unsolicited Lock/Unlock Mask response with the operator induced error bit.
+		/// Call it on the thread that calls update().
+		/// @param[in] workingSet The working set whose mask lock is released
+		/// @returns true if the working set had locked its mask, otherwise false
+		bool release_mask_lock(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a Button object to the Working
 		/// Set Master
 		/// @param[in] activationCode 0 for released, 1 for "pressed", 2 for "still held", or 3 for "aborted"
@@ -534,6 +552,12 @@ namespace isobus
 		/// @returns The event dispatcher for when an object is focused
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_focus_object_event_dispatcher();
 
+		/// @brief Returns the event dispatcher for when a working set locks or unlocks its mask, see get_is_mask_locked()
+		/// The object ID is the locked Data Mask, the bool is true when the lock starts and false when it ends.
+		/// When a working set unlocks its mask with the Unlock command, the server answers it after this event and a repaint event,
+		/// as the response tells the working set that its changes are shown (ISO 11783-6:2018 F.46).
+		/// @returns The event dispatcher for mask lock events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_mask_lock_event_dispatcher();
 		/// @brief Returns the event dispatcher for drawing on the canvas of a Graphics Context object
 		/// @details The server parses and answers the Graphics Context command (ISO 11783-6 F.56) and changes the state that lives
 		/// in the object: graphics cursor, colours, attribute objects and viewport. It does not keep the canvas pixels, so it calls
@@ -717,6 +741,26 @@ namespace isobus
 			CommandError = 2,
 			Undefined = 3,
 			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a lock/unlock mask response (ISO 11783-6:2018 F.47)
+		enum class LockUnlockMaskErrorBit : std::uint8_t
+		{
+			NoMaskVisibleOrNotTheVisibleMask = 0,
+			LockIgnoredAlreadyLocked = 1,
+			UnlockIgnoredNotLocked = 2,
+			LockIgnoredAlarmMaskActive = 3,
+			UnsolicitedUnlockTimeout = 4,
+			UnsolicitedUnlockMaskHidden = 5,
+			UnsolicitedUnlockOperatorInduced = 6,
+			AnyOtherError = 7
+		};
+
+		/// @brief Enumerates the values of the command byte of the Lock/Unlock Mask command and response (ISO 11783-6:2018 F.46)
+		enum class LockUnlockMaskCommand : std::uint8_t
+		{
+			Unlock = 0,
+			Lock = 1
 		};
 
 		/// @brief Enumerates the bit indices of the error fields that can be set in a select input object response
@@ -1159,6 +1203,14 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_hide_show_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, bool value, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends a lock/unlock mask response, as the answer to a command or unsolicited when a lock ends (ISO 11783-6:2018 F.47)
+		/// @param[in] command The command byte, 0 for unlock or 1 for lock
+		/// @param[in] errorBitfield An error bitfield of LockUnlockMaskErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @param[in] unsolicited True if the response is sent because a lock ended, which is sent even while a macro runs
+		/// @returns true if the message was sent, otherwise false
+		bool send_lock_unlock_mask_response(std::uint8_t command, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination, bool unsolicited = false) const;
+
 		/// @brief Sends a response to the change priority command
 		/// @param[in] objectID The object ID for the object
 		/// @param[in] errorBitfield An error bitfield
@@ -1263,6 +1315,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveMaskEventDispatcher; ///< Event dispatcher for active data/alarm mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveSoftKeyMaskEventDispatcher; ///< Event dispatcher for active softkey mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onFocusObjectEventDispatcher; ///< Event dispatcher for focus object events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onMaskLockEventDispatcher; ///< Event dispatcher for mask lock events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> onGraphicsContextDrawEventDispatcher; ///< Event dispatcher for Graphics Context drawing operations
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface for the server
 		std::shared_ptr<InternalControlFunction> serverInternalControlFunction; ///< The internal control function for the server
@@ -1327,6 +1380,38 @@ namespace isobus
 		/// @param[in] workingSet The working set to check
 		/// @param[in] poolWasParsed True right after a pool parse, so that an object the parse replaced counts as removed
 		void notify_focus_lost_if_removed(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool poolWasParsed = false);
+
+		/// @brief A Data Mask that a working set locked with the Lock/Unlock Mask command (ISO 11783-6:2018 F.46)
+		struct MaskLock
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that locked its mask
+			std::uint16_t maskObjectID; ///< The locked Data Mask
+			std::uint16_t timeout_ms; ///< The lock timeout from the command, 0 for none
+			std::uint32_t lockTimestamp_ms; ///< When the lock started
+		};
+
+		/// @brief Answers a Lock/Unlock Mask command (ISO 11783-6:2018 F.46 and F.47)
+		/// @param[in] message The command
+		/// @param[in] workingSet The working set that sent the command
+		void process_lock_unlock_mask_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Returns the Data Mask of a working set that the operator can see
+		/// @param[in] workingSet The working set
+		/// @returns The active mask of the working set if it is the active working set and the mask is a Data Mask, otherwise NULL_OBJECT_ID
+		std::uint16_t get_visible_data_mask(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) const;
+
+		/// @brief Checks if the active working set shows one of its Alarm Masks
+		/// @returns true if the active mask of the active working set is an Alarm Mask, otherwise false
+		bool get_is_alarm_mask_shown() const;
+
+		/// @brief Ends a mask lock, tells the application and sends the working set an unsolicited response
+		/// @param[in] lockIndex The index of the lock in maskLocks
+		/// @param[in] errorBit Why the lock ended
+		void end_mask_lock(std::size_t lockIndex, LockUnlockMaskErrorBit errorBit);
+
+		/// @brief Ends the mask locks whose timeout expired or whose mask is no longer visible (ISO 11783-6:2018 F.46)
+		/// @details A lock of a working set that is no longer managed ends without a response, as its master is gone.
+		void end_expired_or_hidden_mask_locks();
 
 		static constexpr std::uint8_t EXTENDED_VERSION_LABEL_LENGTH = 32; ///< The length of an extended object pool version label (VT version 5 and later)
 
@@ -1498,6 +1583,7 @@ namespace isobus
 		std::vector<PendingObjectPoolDeletion> pendingObjectPoolDeletions; ///< Object pool deletions that update() has not passed to object_pool_deleted() yet
 		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<NAME>>> workingSetMembers; ///< The members each working set master announced with Working Set Member messages
 		std::vector<std::shared_ptr<ControlFunction>> announcedWorkingSetMasters; ///< Unmanaged control functions that sent a Working Set Master message, see process_working_set_master_message()
+		std::vector<MaskLock> maskLocks; ///< The mask locks, at most one per working set
 
 		/// @brief A received message and the time it arrived
 		struct QueuedMessage
