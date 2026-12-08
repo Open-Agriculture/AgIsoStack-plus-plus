@@ -1351,6 +1351,89 @@ TEST_F(VirtualTerminalServerBusTest, DeleteObjectPoolDeletesThePoolAndKeepsTheWo
 	EXPECT_TRUE(server->suspensions.empty());
 }
 
+TEST_F(VirtualTerminalServerBusTest, ObjectTreeLockHoldsOffTheDeletionOfThePool)
+{
+	ASSERT_TRUE(upload_pool(POLYGON_AND_LINE_OBJECT_POOL));
+	const auto workingSet = server->managedWorkingSetList.front();
+	receive_from_client_without_processing(internalECU, client, { 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	auto lock = workingSet->lock_object_tree();
+	const std::size_t objectsBeforeUpdate = workingSet->get_object_tree().size();
+	std::atomic<bool> updated = { false };
+	std::thread updater([&]() {
+		server->run_update();
+		updated = true;
+	});
+
+	// update() deletes the pool only once the lock is released
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	const bool updatedWhileLocked = updated;
+	const std::size_t objectsWhileLocked = workingSet->get_object_tree().size();
+	const bool workingSetObjectWhileLocked = (nullptr != workingSet->get_working_set_object());
+	lock.unlock();
+	updater.join();
+
+	EXPECT_LT(1U, objectsBeforeUpdate);
+	EXPECT_FALSE(updatedWhileLocked);
+	EXPECT_EQ(objectsBeforeUpdate, objectsWhileLocked);
+	EXPECT_TRUE(workingSetObjectWhileLocked);
+	EXPECT_EQ(1U, server->objectPoolDeletionRequests);
+	EXPECT_TRUE(workingSet->get_object_tree().empty());
+	EXPECT_EQ(nullptr, workingSet->get_working_set_object());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ObjectTreeCanBeReadOnAnotherThreadWhileThePoolIsDeletedAndTransferredAgain)
+{
+	constexpr std::uint_fast8_t NUMBER_OF_RELOADS = 10;
+	CANMessageFrame response = {};
+
+	ASSERT_TRUE(upload_pool(POLYGON_AND_LINE_OBJECT_POOL));
+	const auto workingSet = server->managedWorkingSetList.front();
+	std::atomic<bool> stop = { false };
+	std::atomic<std::uint32_t> reads = { 0 };
+	std::atomic<std::uint32_t> inconsistentReads = { 0 };
+
+	// Reads like an application that draws the working set on its own thread
+	std::thread reader([&]() {
+		while (!stop)
+		{
+			const auto lock = workingSet->lock_object_tree();
+			std::size_t objectsFound = 0;
+
+			for (const auto &object : workingSet->get_object_tree())
+			{
+				if ((nullptr != object.second) && (object.second == workingSet->get_object_by_id(object.first)))
+				{
+					objectsFound++;
+				}
+			}
+			if (objectsFound != workingSet->get_object_tree().size())
+			{
+				inconsistentReads++;
+			}
+			reads++;
+		}
+	});
+
+	bool allDeleted = true;
+	bool allTransferred = true;
+	for (std::uint_fast8_t i = 0; i < NUMBER_OF_RELOADS; i++)
+	{
+		allDeleted = allDeleted && send_and_poll({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response) && (0x00 == response.data[1]);
+		receive_tp_from_client(internalECU, client, POLYGON_AND_LINE_OBJECT_POOL);
+		allTransferred = allTransferred && send_and_poll({ 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response) && (0x00 == response.data[1]);
+	}
+	stop = true;
+	reader.join();
+
+	EXPECT_TRUE(allDeleted);
+	EXPECT_TRUE(allTransferred);
+	EXPECT_EQ(NUMBER_OF_RELOADS, server->objectPoolDeletionRequests);
+	EXPECT_LT(0U, reads.load());
+	EXPECT_EQ(0U, inconsistentReads.load());
+	EXPECT_NE(nullptr, workingSet->get_working_set_object());
+}
+
 TEST_F(VirtualTerminalServerBusTest, ObjectPoolDeletedIsCalledFromUpdate)
 {
 	const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL);

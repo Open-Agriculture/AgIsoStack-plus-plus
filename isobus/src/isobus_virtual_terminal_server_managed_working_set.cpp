@@ -194,6 +194,7 @@ namespace isobus
 	{
 		// Merged into the current object tree, so objects added to it while the thread ran stay.
 		// The parsed objects are in ID order, so replacedObjects stays sorted.
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		replacedObjects.clear();
 		for (const auto &object : objectPoolParser->get_object_tree())
 		{
@@ -297,6 +298,7 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::clear_object_pool_data(CANLibBadge<VirtualTerminalServer>)
 	{
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
@@ -308,6 +310,11 @@ namespace isobus
 		set_object_pool_faulting_object_id(NULL_OBJECT_ID);
 		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
 		objectPoolTransferDropped = false;
+	}
+
+	std::unique_lock<std::mutex> VirtualTerminalServerManagedWorkingSet::lock_object_tree()
+	{
+		return std::unique_lock<std::mutex>(objectTreeMutex);
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_transfer_dropped()
