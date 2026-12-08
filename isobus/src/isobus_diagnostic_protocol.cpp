@@ -105,8 +105,11 @@ namespace isobus
 			if (auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
 			{
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), process_parameter_group_number_request, this);
-				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
-				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+				if (previouslyActiveDTCMessagesSupported)
+				{
+					requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+					requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+				}
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage11), process_parameter_group_number_request, this);
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification), process_parameter_group_number_request, this);
 				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticProtocolIdentification), process_parameter_group_number_request, this);
@@ -155,6 +158,23 @@ namespace isobus
 
 	void DiagnosticProtocol::update()
 	{
+		// The address violation DTC is a condition, so it becomes inactive when no violation was seen for a while
+		bool addressViolationEnded = false;
+		std::uint32_t endedAddressViolationSPN = 0;
+		{
+			LOCK_GUARD(Mutex, dtcMutex);
+			if (addressViolationActive && SystemTiming::time_expired_ms(lastAddressViolationTimestamp_ms, ADDRESS_VIOLATION_CLEAR_TIME_MS))
+			{
+				addressViolationActive = false;
+				addressViolationEnded = true;
+				endedAddressViolationSPN = addressViolationSPN;
+			}
+		}
+		if (addressViolationEnded)
+		{
+			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(endedAddressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
+		}
+
 		if (0 != customDM13SuspensionTime)
 		{
 			if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
@@ -216,6 +236,36 @@ namespace isobus
 	bool DiagnosticProtocol::get_j1939_mode() const
 	{
 		return j1939Mode;
+	}
+
+	void DiagnosticProtocol::set_previously_active_dtc_messages_supported(bool supported)
+	{
+		if (previouslyActiveDTCMessagesSupported != supported)
+		{
+			previouslyActiveDTCMessagesSupported = supported;
+
+			if (initialized)
+			{
+				if (auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+				{
+					if (supported)
+					{
+						requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+						requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+					}
+					else
+					{
+						requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+						requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+					}
+				}
+			}
+		}
+	}
+
+	bool DiagnosticProtocol::get_previously_active_dtc_messages_supported() const
+	{
+		return previouslyActiveDTCMessagesSupported;
 	}
 
 	void DiagnosticProtocol::clear_active_diagnostic_trouble_codes()
@@ -720,8 +770,24 @@ namespace isobus
 		    (NULL_CAN_ADDRESS != affectedControlFunction->get_address()))
 		{
 			constexpr std::uint32_t ADDRESS_VIOLATION_SPN_BASE = 2000; // Defined in ISO 11783-5 section 4.4.4.3
+			const std::uint32_t violationSPN = ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address();
+			bool previousViolationEnded = false;
+			std::uint32_t previousViolationSPN = 0;
+			{
+				LOCK_GUARD(Mutex, dtcMutex);
+				// A violation at another address means that the one at the old address is over
+				previousViolationEnded = addressViolationActive && (addressViolationSPN != violationSPN);
+				previousViolationSPN = addressViolationSPN;
+				addressViolationSPN = violationSPN;
+				lastAddressViolationTimestamp_ms = SystemTiming::get_timestamp_ms();
+				addressViolationActive = true;
+			}
+			if (previousViolationEnded)
+			{
+				set_diagnostic_trouble_code_active(DiagnosticTroubleCode(previousViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
+			}
 
-			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address(),
+			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(violationSPN,
 			                                                         FailureModeIdentifier::ConditionExists,
 			                                                         LampStatus::None),
 			                                   true);
