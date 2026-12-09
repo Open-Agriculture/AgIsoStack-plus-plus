@@ -175,37 +175,39 @@ namespace isobus
 			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(endedAddressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
 		}
 
-		if (0 != customDM13SuspensionTime)
-		{
-			if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
-			{
-				broadcastState = true;
-				customDM13SuspensionTime = 0;
-			}
-		}
-		else if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, DM13_TIMEOUT_MS))
-		{
-			broadcastState = true;
-		}
-
-		if (broadcastState)
 		{
 			LOCK_GUARD(Mutex, dtcMutex);
-			if (j1939Mode)
+			if (0 != customDM13SuspensionTime)
 			{
-				if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS))
+				if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
 				{
-					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					schedule_next_dm1();
+					broadcastState = true;
+					customDM13SuspensionTime = 0;
 				}
 			}
-			else
+			else if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, DM13_TIMEOUT_MS))
 			{
-				if (((!activeDTCList.empty()) || noFaultsDM1Pending) &&
-				    (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS)))
+				broadcastState = true;
+			}
+
+			if (broadcastState)
+			{
+				if (j1939Mode)
 				{
-					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					schedule_next_dm1();
+					if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS))
+					{
+						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
+						schedule_next_dm1();
+					}
+				}
+				else
+				{
+					if (((!activeDTCList.empty()) || noFaultsDM1Pending) &&
+					    (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS)))
+					{
+						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
+						schedule_next_dm1();
+					}
 				}
 			}
 		}
@@ -386,6 +388,7 @@ namespace isobus
 
 	bool DiagnosticProtocol::get_diagnostic_trouble_code_active(const DiagnosticTroubleCode &dtc)
 	{
+		LOCK_GUARD(Mutex, dtcMutex);
 		auto activeLocation = std::find(activeDTCList.begin(), activeDTCList.end(), dtc);
 		bool retVal = false;
 
@@ -514,18 +517,22 @@ namespace isobus
 
 	bool DiagnosticProtocol::suspend_broadcasts(std::uint16_t suspendTime_seconds)
 	{
-		broadcastState = false;
-		lastDM13ReceivedTimestamp = SystemTiming::get_timestamp_ms();
-
-		if (customDM13SuspensionTime < MAX_DM13_CUSTOM_SUSPEND_TIME_MS)
 		{
-			customDM13SuspensionTime = suspendTime_seconds;
+			LOCK_GUARD(Mutex, dtcMutex);
+			broadcastState = false;
+			lastDM13ReceivedTimestamp = SystemTiming::get_timestamp_ms();
+
+			if (customDM13SuspensionTime < MAX_DM13_CUSTOM_SUSPEND_TIME_MS)
+			{
+				customDM13SuspensionTime = suspendTime_seconds;
+			}
 		}
 		return send_dm13_announce_suspension(suspendTime_seconds);
 	}
 
 	bool DiagnosticProtocol::get_broadcast_state() const
 	{
+		LOCK_GUARD(Mutex, dtcMutex);
 		return broadcastState;
 	}
 
@@ -1136,6 +1143,7 @@ namespace isobus
 
 	bool DiagnosticProtocol::process_all_dm22_responses()
 	{
+		LOCK_GUARD(Mutex, dtcMutex);
 		bool retVal = false;
 
 		if (!dm22ResponseQueue.empty())
@@ -1206,6 +1214,7 @@ namespace isobus
 			{
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage13):
 				{
+					LOCK_GUARD(Mutex, dtcMutex);
 					if (parse_j1939_network_states(message))
 					{
 						lastDM13ReceivedTimestamp = SystemTiming::get_timestamp_ms();
@@ -1217,6 +1226,7 @@ namespace isobus
 				{
 					if (CAN_DATA_LENGTH == message.get_data_length())
 					{
+						LOCK_GUARD(Mutex, dtcMutex);
 						const auto &messageData = message.get_data();
 
 						DM22Data tempDM22Data;

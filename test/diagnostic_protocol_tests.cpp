@@ -1,4 +1,6 @@
 #include <array>
+#include <atomic>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -1958,6 +1960,17 @@ public:
 		advance_ms(5);
 	}
 
+	void feed_dm22_clear_requests(std::uint32_t count)
+	{
+		const CANMessageFrame clearRequest = test_helpers::create_message_frame_raw(test_helpers::create_ext_can_id(6, 0xC300, internalECU, partneredECU),
+		                                                                            { 0x11, 0xFF, 0xFF, 0xFF, 0xFF, 0xD2, 0x04, 0x1F });
+		for (std::uint32_t i = 0; i < count; i++)
+		{
+			CANNetworkManager::CANNetwork.process_receive_can_message_frame(clearRequest);
+			CANNetworkManager::CANNetwork.update();
+		}
+	}
+
 	void advance_ms(std::uint32_t milliseconds)
 	{
 		time_source.update_for_ms(milliseconds);
@@ -2280,3 +2293,25 @@ TEST_F(DiagnosticProtocolTroubleCodeTest, AddressViolationAtAnotherAddressEndsTh
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(secondInternalECU);
 }
+
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+TEST_F(DiagnosticProtocolTroubleCodeTest, ReceiveThreadDoesNotRaceTroubleCodeCalls)
+{
+	std::atomic<bool> done = { false };
+	std::thread receiver([this, &done]() {
+		feed_dm22_clear_requests(200);
+		done = true;
+	});
+
+	while (!done)
+	{
+		protocol->set_diagnostic_trouble_code_active(dtc, true);
+		protocol->get_diagnostic_trouble_code_active(dtc);
+		protocol->update();
+	}
+	receiver.join();
+
+	protocol->set_diagnostic_trouble_code_active(dtc, false);
+	EXPECT_FALSE(protocol->get_diagnostic_trouble_code_active(dtc));
+}
+#endif
