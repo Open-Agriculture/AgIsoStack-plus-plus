@@ -294,8 +294,8 @@ namespace isobus
 		/// data for all fields. Any additional ECU identification fields defined in the future will be appended at the end.
 		/// @attention Only use HardwareID when not in J1939 mode.
 		/// @param[in] field The field to set
-		/// @param[in] value The string value associated with the ECU ID field. It must not contain the "*" delimiter.
-		/// @returns true if the value was set, false if the field is out of range or the value contains a "*"
+		/// @param[in] value The string value associated with the ECU ID field. It must not contain the "*" delimiter or a control character. HardwareID also excludes "#".
+		/// @returns true if the value was set, false if the field or value is invalid
 		bool set_ecu_id_field(ECUIdentificationFields field, const std::string &value);
 
 		/// @brief Adds a DTC to the active list, or removes one from the active list
@@ -317,21 +317,21 @@ namespace isobus
 		/// type plate of a product. For vehicles, this number can be the same as the VIN. For stand-alone systems, such as VTs,
 		/// this number can be the same as the ECU ID number. The combination of the product identification code and brand shall
 		/// make the product globally unique.
-		/// @param value The ascii product identification code, up to 50 characters long, without a "*"
-		/// @returns true if the value was set, false if the string is too long or contains a "*"
+		/// @param value The ascii product identification code, up to 50 characters long, without a "*" or a control character
+		/// @returns true if the value was set, false if the string is too long or contains a "*" or a control character
 		bool set_product_identification_code(const std::string &value);
 
 		/// @brief Sets the product identification brand used in the diagnostic protocol "Product Identification" message (PGN 0xFC8D)
 		/// @details The product identification brand specifies the brand of a product. The combination of the product ID code and brand
 		/// shall make the product unique in the world.
-		/// @param value The ascii product brand, up to 50 characters long, without a "*"
-		/// @returns true if the value was set, false if the string is too long or contains a "*"
+		/// @param value The ascii product brand, up to 50 characters long, without a "*" or a control character
+		/// @returns true if the value was set, false if the string is too long or contains a "*" or a control character
 		bool set_product_identification_brand(const std::string &value);
 
 		/// @brief Sets the product identification model used in the diagnostic protocol "Product Identification" message (PGN 0xFC8D)
 		/// @details The product identification model specifies a unique product within a brand.
-		/// @param value The ascii model string, up to 50 characters, without a "*"
-		/// @returns true if the value was set, false if the string is too long or contains a "*"
+		/// @param value The ascii model string, up to 50 characters, without a "*" or a control character
+		/// @returns true if the value was set, false if the string is too long or contains a "*" or a control character
 		bool set_product_identification_model(const std::string &value);
 
 		/// @brief Sets the diagnostic protocols that this control function supports in addition to ISO 11783,
@@ -369,8 +369,8 @@ namespace isobus
 		/// "App v1.00*Bootloader v2.00*" in accordance with ISO 11783-12
 		/// You can clear a field by setting it to "". Cleared fields at the end of the list are removed, so they aren't sent.
 		/// @param[in] index The field index to set, 0 to 249, as the message has at most 250 fields (ISO 11783-12:2019 A.3)
-		/// @param[in] value The software ID string to add. It must not contain the "*" delimiter.
-		/// @returns true if the value was set, false if the index is out of range or the value contains a "*"
+		/// @param[in] value The software ID string to add. It must not contain the "*" delimiter or a control character.
+		/// @returns true if the value was set, false if the index is out of range or the value contains a "*" or a control character
 		bool set_software_id_field(std::uint32_t index, const std::string &value);
 
 		/// @brief Informs the diagnostic protocol that you are going to suspend broadcasts
@@ -561,7 +561,7 @@ namespace isobus
 
 		/// @brief Checks that a value can be used as a field in the identification messages
 		/// @param[in] value The value to check
-		/// @returns true if the value doesn't contain the "*" field delimiter
+		/// @returns true if the value contains neither the "*" field delimiter nor a control character (0x00 to 0x1F, 0x7F to 0x9F)
 		static bool is_valid_identification_field(const std::string &value);
 
 		// @brief Handles PGN requests for the diagnostic protocol

@@ -53,10 +53,13 @@ TEST_F(DiagnosticProtocolTest, IdentificationFieldValidation)
 
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "1234"));
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, ""));
+	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "HW-1234"));
+	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "HW#1234"));
 	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::NumberOfFields, "1234"));
 	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "12*34"));
 
 	EXPECT_TRUE(protocolUnderTest.set_software_id_field(0, "App v1.0"));
+	EXPECT_TRUE(protocolUnderTest.set_software_id_field(0, "App v1.0#Module v1.0"));
 	EXPECT_FALSE(protocolUnderTest.set_software_id_field(0, "App*v1.0"));
 	EXPECT_FALSE(protocolUnderTest.set_software_id_field(1, "*"));
 	// ISO 11783-12:2019 A.3: at most 250 fields
@@ -79,6 +82,21 @@ TEST_F(DiagnosticProtocolTest, IdentificationFieldValidation)
 	EXPECT_FALSE(protocolUnderTest.set_product_identification_brand(fiftyOneCharacters));
 	EXPECT_TRUE(protocolUnderTest.set_product_identification_model(fiftyCharacters));
 	EXPECT_FALSE(protocolUnderTest.set_product_identification_model(fiftyOneCharacters));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
+}
+
+TEST_F(DiagnosticProtocolTest, IdentificationFieldsRejectControlCharacters)
+{
+	NAME TestDeviceNAME(0);
+	auto TestInternalECU = CANNetworkManager::CANNetwork.create_internal_control_function(TestDeviceNAME, 0, 0x1D);
+	DiagnosticProtocol protocolUnderTest(TestInternalECU);
+
+	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "12\n34"));
+	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "1234\x7F"));
+	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "1234\x85"));
+	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "1234\xC4"));
+	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "12#34"));
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
 }
@@ -1987,6 +2005,42 @@ TEST_F(DiagnosticProtocolTest, ShortIdentificationMessagesAreSentWithEightBytes)
 	EXPECT_EQ('1', testFrame.data[1]);
 	EXPECT_EQ('*', testFrame.data[2]);
 	for (std::uint8_t i = 3; i < CAN_DATA_LENGTH; i++)
+	{
+		EXPECT_EQ(0xFF, testFrame.data[i]) << static_cast<int>(i);
+	}
+
+	protocolUnderTest.terminate();
+	CANHardwareInterface::stop();
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestPartneredECU);
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
+}
+
+TEST_F(DiagnosticProtocolTest, SoftwareIdentificationWithNoFieldsIsStillAnswered)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto TestInternalECU = test_helpers::claim_internal_control_function(0xD6, 0, time_source);
+	auto TestPartneredECU = test_helpers::force_claim_partnered_control_function(0xD7, 0);
+	DiagnosticProtocol protocolUnderTest(TestInternalECU);
+	protocolUnderTest.initialize();
+
+	CANMessageFrame testFrame = {};
+	while (!testPlugin.get_queue_empty())
+	{
+		testPlugin.read_frame(testFrame);
+	}
+
+	// ISO 11783-12:2019 A.3 allows zero fields: the number of fields is 0 and nothing follows
+	ASSERT_TRUE(request_and_read_single_frame(protocolUnderTest, testPlugin, TestInternalECU, TestPartneredECU, 0xFEDA, testFrame, time_source));
+	EXPECT_EQ(CAN_DATA_LENGTH, testFrame.dataLength);
+	EXPECT_EQ(0x00, testFrame.data[0]);
+	for (std::uint8_t i = 1; i < CAN_DATA_LENGTH; i++)
 	{
 		EXPECT_EQ(0xFF, testFrame.data[i]) << static_cast<int>(i);
 	}

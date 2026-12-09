@@ -305,7 +305,10 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if ((field < ECUIdentificationFields::NumberOfFields) && is_valid_identification_field(value))
+		// ISO 11783-12 A.13 reserves '#' in Hardware ID.
+		if ((field < ECUIdentificationFields::NumberOfFields) &&
+		    ((ECUIdentificationFields::HardwareID != field) || (std::string::npos == value.find('#'))) &&
+		    is_valid_identification_field(value))
 		{
 			ecuIdentificationFields[static_cast<std::size_t>(field)] = value + "*";
 			retVal = true;
@@ -516,7 +519,16 @@ namespace isobus
 
 	bool DiagnosticProtocol::is_valid_identification_field(const std::string &value)
 	{
-		return std::string::npos == value.find('*');
+		// Only the graphic ISO 8859-1 characters are allowed, and "*" delimits the fields
+		constexpr std::uint8_t FIELD_DELIMITER = '*';
+		constexpr std::uint8_t LAST_C0_CONTROL_CHARACTER = 0x1F;
+		constexpr std::uint8_t DELETE_CHARACTER = 0x7F;
+		constexpr std::uint8_t LAST_C1_CONTROL_CHARACTER = 0x9F;
+
+		return std::none_of(value.begin(), value.end(), [](char character) {
+			const auto code = static_cast<std::uint8_t>(character);
+			return (FIELD_DELIMITER == code) || (code <= LAST_C0_CONTROL_CHARACTER) || ((code >= DELETE_CHARACTER) && (code <= LAST_C1_CONTROL_CHARACTER));
+		});
 	}
 
 	bool DiagnosticProtocol::suspend_broadcasts(std::uint16_t suspendTime_seconds)
@@ -1143,27 +1155,21 @@ namespace isobus
 
 	bool DiagnosticProtocol::send_software_identification()
 	{
-		bool retVal = false;
+		std::string softIDString = "";
 
-		if (!softwareIdentificationFields.empty())
-		{
-			std::string softIDString = "";
+		std::for_each(softwareIdentificationFields.begin(),
+		              softwareIdentificationFields.end(),
+		              [&softIDString](const std::string &field) {
+			              softIDString.append(field);
+			              softIDString.append("*");
+		              });
 
-			std::for_each(softwareIdentificationFields.begin(),
-			              softwareIdentificationFields.end(),
-			              [&softIDString](const std::string &field) {
-				              softIDString.append(field);
-				              softIDString.append("*");
-			              });
+		softIDString = char(softwareIdentificationFields.size()) + softIDString;
+		std::vector<std::uint8_t> buffer(softIDString.begin(), softIDString.end());
+		// Pad to a DLC of eight, see send_ecu_identification()
+		buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
 
-			softIDString = char(softwareIdentificationFields.size()) + softIDString;
-			std::vector<std::uint8_t> buffer(softIDString.begin(), softIDString.end());
-			// Pad to a DLC of eight, see send_ecu_identification()
-			buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
-
-			retVal = (PendingRequestResult::Retry != send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification), buffer));
-		}
-		return retVal;
+		return (PendingRequestResult::Retry != send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification), buffer));
 	}
 
 	bool DiagnosticProtocol::process_all_dm22_responses()
