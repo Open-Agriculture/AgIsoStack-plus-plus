@@ -9,8 +9,6 @@
 
 #include "isobus/utility/processing_flags.hpp"
 
-#include <cstring>
-
 namespace isobus
 {
 	ProcessingFlags::ProcessingFlags(std::uint32_t numberOfFlags, ProcessFlagsCallback processingCallback, void *parentPointer) :
@@ -20,8 +18,7 @@ namespace isobus
 	  parent(parentPointer)
 	{
 		const std::uint32_t numberBytes = (numberOfFlags / 8) + 1;
-		flagBitfield = new std::uint8_t[numberBytes];
-		memset(flagBitfield, 0, numberBytes);
+		flagBitfield = new std::atomic<std::uint8_t>[numberBytes]();
 	}
 
 	ProcessingFlags ::~ProcessingFlags()
@@ -34,7 +31,7 @@ namespace isobus
 	{
 		if (flag <= maxFlag)
 		{
-			flagBitfield[(flag / 8)] |= (1 << (flag % 8));
+			flagBitfield[(flag / 8)].fetch_or(static_cast<std::uint8_t>(1 << (flag % 8)));
 		}
 	}
 
@@ -48,11 +45,11 @@ namespace isobus
 			{
 				for (std::uint8_t j = 0; j < 8; j++)
 				{
-					std::uint8_t currentFlag = (flagBitfield[i] & (1 << j));
+					const auto mask = static_cast<std::uint8_t>(1 << j);
 
-					if (currentFlag)
+					// fetch_and keeps a flag set from another thread while the others are being cleared
+					if (flagBitfield[i].fetch_and(static_cast<std::uint8_t>(~mask)) & mask)
 					{
-						flagBitfield[i] &= ~(currentFlag);
 						callback((8 * i) + j, parent);
 					}
 				}

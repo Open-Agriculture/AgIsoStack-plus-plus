@@ -9,6 +9,7 @@
 #ifndef PROCESSING_FLAGS_HPP
 #define PROCESSING_FLAGS_HPP
 
+#include <atomic>
 #include <cstdint>
 
 namespace isobus
@@ -27,7 +28,7 @@ namespace isobus
 	private:
 		ProcessFlagsCallback callback;
 		const std::uint32_t maxFlag;
-		std::uint8_t *flagBitfield;
+		std::atomic<std::uint8_t> *flagBitfield;
 		void *parent;
 	};
 } // namespace isobus
