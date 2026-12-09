@@ -12,6 +12,7 @@
 #define PCAN_BASIC_WINDOWS_PLUGIN_HPP
 
 #include <string>
+#include <vector>
 
 // This needs to be included before PCANBasic for definitions of
 // anachronistic windows C types like WORD, DWORD etc
@@ -66,6 +67,20 @@ namespace isobus
 		/// @param[in] canFrame The frame to write to the bus
 		/// @returns `true` if the frame was written, otherwise `false`
 		bool write_frame(const isobus::CANMessageFrame &canFrame) override;
+
+		/// @brief Lists the PCAN channels attached to the system
+		/// @details `name` is the PCAN channel handle in decimal, like "81" for `PCAN_USBBUS1`. It can change when
+		/// devices are plugged in or removed, so do not keep it: to open a saved device, look its `serial` up in a
+		/// fresh listing and pass that entry's `name` to the constructor. `serial` is the device type and the device
+		/// ID, like "PCAN-USB/255". The device ID can be set with PCAN-View, so give each adapter its own ID to tell
+		/// identical adapters apart. The channels of a device share them, so for every channel but the first the
+		/// channel on the device is appended, like "PCAN-USB Pro FD/1:1" for the second one. `description` is the
+		/// device name and the channel, like "PCAN-USB (ID 255), channel 1", followed by " (in use)" when a program,
+		/// this one included, has the channel open. PCAN-View shares the channel, so it doesn't count.
+		/// The PCAN driver is asked each time, so this can be called again after plugging in a device.
+		/// Returns an empty list if the PCAN driver is not available.
+		/// @returns The attached channels, whose `name` can be passed to std::stoi() for the constructor
+		static std::vector<CANDeviceInfo> get_available_devices();
 
 	private:
 		TPCANHandle handle; ///< The handle as defined in the PCAN driver API

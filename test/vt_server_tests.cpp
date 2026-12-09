@@ -15,11 +15,14 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/hardware_integration/virtual_can_plugin.hpp"
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server.hpp"
 #include "isobus/utility/system_timing.hpp"
 
@@ -182,6 +185,11 @@ public:
 		return true;
 	}
 
+	void identify_vt() override
+	{
+		identifyCount++;
+	}
+
 	void handle_unexpected_working_set_shutdown(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason) override
 	{
 		shutDownWorkingSets.push_back(workingSet);
@@ -196,6 +204,10 @@ public:
 	std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws) override
 	{
 		abortInputCount++;
+		if (abortInputFindsNothing)
+		{
+			return NULL_OBJECT_ID; // Like a VT that opened no editor for the input
+		}
 		std::uint16_t id = ws->get_object_open_for_input();
 
 		if (NULL_OBJECT_ID == id)
@@ -248,6 +260,11 @@ public:
 		audioSignalSources.push_back(source);
 	}
 
+	bool get_is_audio_device_busy(std::shared_ptr<ControlFunction>) const override
+	{
+		return audioDeviceBusy;
+	}
+
 	void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source) override
 	{
 		audioVolumes.push_back(volumePercent);
@@ -257,6 +274,21 @@ public:
 	void on_update_needed() override
 	{
 		updateNeededCalls++;
+	}
+
+	std::uint8_t check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+	                                        const std::vector<std::uint8_t> &data,
+	                                        std::uint16_t &faultyFunctionObjectID) override
+	{
+		preferredAssignmentWorkingSets.push_back(workingSet);
+		preferredAssignmentCommands.push_back(data);
+		preferredAssignmentFaultyIDsWhenCalled.push_back(faultyFunctionObjectID);
+		if (!preferredAssignmentIsChecked)
+		{
+			return VirtualTerminalServer::check_preferred_assignment(workingSet, data, faultyFunctionObjectID);
+		}
+		faultyFunctionObjectID = preferredAssignmentFaultyFunctionObjectID;
+		return preferredAssignmentErrorBitfield;
 	}
 
 	void run_update()
@@ -292,8 +324,10 @@ public:
 	using VirtualTerminalServer::busyCodesBitfield;
 	using VirtualTerminalServer::DEFAULT_MAX_RX_QUEUE_SIZE_BYTES;
 	using VirtualTerminalServer::managedWorkingSetList;
+	using PreferredAssignmentErrorBit = VirtualTerminalServer::PreferredAssignmentErrorBit; // An alias, as MSVC rejects a using-declaration of a protected nested enum
 	using VirtualTerminalServer::process_rx_messages;
 	using VirtualTerminalServer::send_capture_screen_response;
+	using VirtualTerminalServer::send_control_audio_signal_termination;
 	using VirtualTerminalServer::send_status_message;
 	using VirtualTerminalServer::store_rx_message;
 
@@ -323,17 +357,26 @@ public:
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> activeWorkingSetsWhenDeleted;
 	std::vector<Suspension> suspensions;
 	std::uint_fast8_t abortInputCount = 0;
+	bool abortInputFindsNothing = false;
+	std::uint_fast8_t identifyCount = 0;
 	std::uint16_t inputOpenOnlyInApp = NULL_OBJECT_ID; ///< An input the app has open without calling set_object_open_for_input(), like a VT built against an older stack
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolParseFinished;
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolDeleted;
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onSuspendWorkingSet;
 	std::uint_fast8_t objectPoolDeletionRequests = 0;
 	std::vector<std::uint8_t> supportedObjects;
+	bool audioDeviceBusy = false;
 	std::vector<std::array<std::uint16_t, 4>> audioSignals;
 	std::vector<std::shared_ptr<ControlFunction>> audioSignalSources;
 	std::vector<std::uint8_t> audioVolumes;
 	std::vector<std::shared_ptr<ControlFunction>> audioVolumeSources;
 	std::atomic<std::uint32_t> updateNeededCalls = { 0 };
+	bool preferredAssignmentIsChecked = false; ///< False to leave check_preferred_assignment() to the base class
+	std::uint8_t preferredAssignmentErrorBitfield = 0;
+	std::uint16_t preferredAssignmentFaultyFunctionObjectID = NULL_OBJECT_ID;
+	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> preferredAssignmentWorkingSets;
+	std::vector<std::vector<std::uint8_t>> preferredAssignmentCommands;
+	std::vector<std::uint16_t> preferredAssignmentFaultyIDsWhenCalled;
 };
 
 class VirtualTerminalServerMessagingTest : public AgIsoStackTestFixture
@@ -642,6 +685,11 @@ static const std::vector<std::uint8_t> POLYGON_AND_LINE_OBJECT_POOL = { 0x11, 0x
 /// @brief Working Set 0 holds Object Pointer 1; Data Mask 1000 holds disabled Input Boolean 4 and hidden Container 2 (Input Boolean 3); Input Boolean 5 is on no mask
 static const std::vector<std::uint8_t> INPUT_AND_CONTAINER_OBJECT_POOL = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x01, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x04, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x05, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00 };
 
+/// @brief The selectable pool with String Variable 0x55F0 ("AB"), String Variable 0x55F1 (a WideString), Object Pointer 0x20 (NULL),
+/// Number Variable 0x21, Macro 0x40 (labels object 1 with designator 0x20) and Object Label Reference List 0x30,
+/// which labels object 0xA029 (no text, no designator) and object 1 (String Variable 0x55F0, font type 0, designator 0x20)
+static const std::vector<std::uint8_t> OBJECT_LABEL_OBJECT_POOL = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF, 0xF0, 0x55, 0x16, 0x02, 0x00, 'A', 'B', 0xF1, 0x55, 0x16, 0x04, 0x00, 0xFF, 0xFE, 0x41, 0x00, 0x20, 0x00, 0x1B, 0xFF, 0xFF, 0x21, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x1C, 0x08, 0x00, 0xB5, 0x01, 0x00, 0xFF, 0xFF, 0x07, 0x20, 0x00, 0x30, 0x00, 0x28, 0x02, 0x00, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0xF0, 0x55, 0x00, 0x20, 0x00 };
+
 /// @brief Polygon 2 (100x50); Input Boolean 4 (enabled) runs Macro 6 On Enable, Macro 7 On Disable and Macro 11 On ESC;
 /// Font Attributes 8, Line Attributes 9 and Fill Attributes 10 run Macro 6 on their change command.
 /// Macros 6, 7 and 11 change the size of Polygon 2 to 7x8, 9x10 and 11x12.
@@ -656,6 +704,29 @@ static const std::vector<std::uint8_t> MACRO_CHAIN_OBJECT_POOL = { 0x11, 0x00, 0
 class VirtualTerminalServerBusTest : public VirtualTerminalServerMessagingTest
 {
 protected:
+	void expect_vt_to_client_frame(const CANMessageFrame &frame) const
+	{
+		const CANIdentifier identifier(frame.identifier);
+		EXPECT_TRUE(frame.isExtendedFrame);
+		EXPECT_EQ(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), identifier.get_parameter_group_number());
+		EXPECT_EQ(internalECU->get_address(), identifier.get_source_address());
+		EXPECT_EQ(client->get_address(), identifier.get_destination_address());
+	}
+
+	void expect_select_input_object_message(bool selected, bool openForInput, const std::vector<std::uint8_t> &expected)
+	{
+		testPlugin.clear_queue();
+		ASSERT_TRUE(server->send_select_input_object_message(0x1234, selected, openForInput, client));
+		time_source.update_for_ms(5);
+
+		CANMessageFrame frame = {};
+		ASSERT_TRUE(testPlugin.read_frame(frame));
+		ASSERT_EQ(CAN_DATA_LENGTH, frame.dataLength);
+		expect_vt_to_client_frame(frame);
+		const std::vector<std::uint8_t> actual(frame.data, frame.data + expected.size());
+		EXPECT_EQ(expected, actual);
+	}
+
 	void SetUp() override
 	{
 		VirtualTerminalServerMessagingTest::SetUp();
@@ -683,7 +754,7 @@ protected:
 	}
 
 	/// @brief Connects the uploader and sends it the pool, returns true when the End of Object Pool response reports no error
-	bool upload_pool(const std::vector<std::uint8_t> &pool, std::shared_ptr<ControlFunction> uploader = nullptr)
+	bool upload_pool(const std::vector<std::uint8_t> &pool, std::shared_ptr<ControlFunction> uploader = nullptr, std::uint8_t workingSetVersion = 3)
 	{
 		CANMessageFrame response = {};
 
@@ -691,7 +762,7 @@ protected:
 		{
 			uploader = client;
 		}
-		receive_from_client(internalECU, uploader, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		receive_from_client(internalECU, uploader, { 0xFF, 0x01, workingSetVersion, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 		receive_tp_from_client(internalECU, uploader, pool);
 		receive_from_client(internalECU, uploader, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 		testPlugin.clear_queue();
@@ -1040,6 +1111,9 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsAnErrorWhenTh
 	server->onObjectPoolParseFinished = [&](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) {
 		order.push_back(describe_hook_call("parsed", workingSet));
 	};
+	server->onObjectPoolDeleted = [&](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) {
+		order.push_back(describe_hook_call("deleted", workingSet));
+	};
 	server->onSuspendWorkingSet = [&](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) {
 		order.push_back(describe_hook_call("suspended", workingSet));
 	};
@@ -1049,13 +1123,14 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsAnErrorWhenTh
 
 	ASSERT_TRUE(foundResponse);
 	EXPECT_EQ(0x01, responseFrame.data[1]); // Error in object pool
-	EXPECT_EQ(0x04, responseFrame.data[6]); // Any other error
+	EXPECT_EQ(0x0C, responseFrame.data[6]); // Any other error, and the pool was deleted
 	ASSERT_EQ(1U, server->parseResults.size());
 	EXPECT_FALSE(server->parseResults.front());
 	ASSERT_EQ(1U, server->suspensions.size());
 	EXPECT_EQ(0x01, server->suspensions.front().errorCodes);
-	EXPECT_EQ(0x04, server->suspensions.front().objectPoolErrorCodes);
-	EXPECT_EQ((std::vector<std::string>{ "parsed:81", "suspended:81" }), order);
+	EXPECT_EQ(0x0C, server->suspensions.front().objectPoolErrorCodes);
+	EXPECT_EQ((std::vector<std::string>{ "parsed:81", "deleted:81", "suspended:81" }), order);
+	EXPECT_FALSE(server->managedWorkingSetList.front()->get_any_object_pools());
 }
 
 TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolWithNoObjectPoolIsAnsweredWithAnError)
@@ -1086,8 +1161,9 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsAnErrorWhenTh
 
 	ASSERT_TRUE(foundResponse);
 	EXPECT_EQ(0x01, responseFrame.data[1]); // Error in object pool
-	EXPECT_EQ(0x04, responseFrame.data[6]); // Any other error
-	expect_single_suspension(0x01, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x04);
+	EXPECT_EQ(0x0C, responseFrame.data[6]); // Any other error, and the pool was deleted
+	expect_single_suspension(0x01, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x0C);
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(1));
 }
 
 TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsTheParentOfTheFaultyObject)
@@ -1105,7 +1181,8 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsTheParentOfTh
 	EXPECT_EQ(0x01, responseFrame.data[1]);
 	EXPECT_EQ(258, responseFrame.data[2] | (responseFrame.data[3] << 8));
 	EXPECT_EQ(1, responseFrame.data[4] | (responseFrame.data[5] << 8));
-	expect_single_suspension(0x01, 258, 1, 0x04);
+	EXPECT_EQ(0x0C, responseFrame.data[6]);
+	expect_single_suspension(0x01, 258, 1, 0x0C);
 }
 
 TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsNoParentWhenTheFaultyObjectHasNoID)
@@ -1300,6 +1377,89 @@ TEST_F(VirtualTerminalServerBusTest, DeleteObjectPoolDeletesThePoolAndKeepsTheWo
 	EXPECT_EQ(2U, server->parseResults.size());
 	EXPECT_TRUE(server->shutDownWorkingSets.empty());
 	EXPECT_TRUE(server->suspensions.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ObjectTreeLockHoldsOffTheDeletionOfThePool)
+{
+	ASSERT_TRUE(upload_pool(POLYGON_AND_LINE_OBJECT_POOL));
+	const auto workingSet = server->managedWorkingSetList.front();
+	receive_from_client_without_processing(internalECU, client, { 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	auto lock = workingSet->lock_object_tree();
+	const std::size_t objectsBeforeUpdate = workingSet->get_object_tree().size();
+	std::atomic<bool> updated = { false };
+	std::thread updater([&]() {
+		server->run_update();
+		updated = true;
+	});
+
+	// update() deletes the pool only once the lock is released
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	const bool updatedWhileLocked = updated;
+	const std::size_t objectsWhileLocked = workingSet->get_object_tree().size();
+	const bool workingSetObjectWhileLocked = (nullptr != workingSet->get_working_set_object());
+	lock.unlock();
+	updater.join();
+
+	EXPECT_LT(1U, objectsBeforeUpdate);
+	EXPECT_FALSE(updatedWhileLocked);
+	EXPECT_EQ(objectsBeforeUpdate, objectsWhileLocked);
+	EXPECT_TRUE(workingSetObjectWhileLocked);
+	EXPECT_EQ(1U, server->objectPoolDeletionRequests);
+	EXPECT_TRUE(workingSet->get_object_tree().empty());
+	EXPECT_EQ(nullptr, workingSet->get_working_set_object());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ObjectTreeCanBeReadOnAnotherThreadWhileThePoolIsDeletedAndTransferredAgain)
+{
+	constexpr std::uint_fast8_t NUMBER_OF_RELOADS = 10;
+	CANMessageFrame response = {};
+
+	ASSERT_TRUE(upload_pool(POLYGON_AND_LINE_OBJECT_POOL));
+	const auto workingSet = server->managedWorkingSetList.front();
+	std::atomic<bool> stop = { false };
+	std::atomic<std::uint32_t> reads = { 0 };
+	std::atomic<std::uint32_t> inconsistentReads = { 0 };
+
+	// Reads like an application that draws the working set on its own thread
+	std::thread reader([&]() {
+		while (!stop)
+		{
+			const auto lock = workingSet->lock_object_tree();
+			std::size_t objectsFound = 0;
+
+			for (const auto &object : workingSet->get_object_tree())
+			{
+				if ((nullptr != object.second) && (object.second == workingSet->get_object_by_id(object.first)))
+				{
+					objectsFound++;
+				}
+			}
+			if (objectsFound != workingSet->get_object_tree().size())
+			{
+				inconsistentReads++;
+			}
+			reads++;
+		}
+	});
+
+	bool allDeleted = true;
+	bool allTransferred = true;
+	for (std::uint_fast8_t i = 0; i < NUMBER_OF_RELOADS; i++)
+	{
+		allDeleted = allDeleted && send_and_poll({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response) && (0x00 == response.data[1]);
+		receive_tp_from_client(internalECU, client, POLYGON_AND_LINE_OBJECT_POOL);
+		allTransferred = allTransferred && send_and_poll({ 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response) && (0x00 == response.data[1]);
+	}
+	stop = true;
+	reader.join();
+
+	EXPECT_TRUE(allDeleted);
+	EXPECT_TRUE(allTransferred);
+	EXPECT_EQ(NUMBER_OF_RELOADS, server->objectPoolDeletionRequests);
+	EXPECT_LT(0U, reads.load());
+	EXPECT_EQ(0U, inconsistentReads.load());
+	EXPECT_NE(nullptr, workingSet->get_working_set_object());
 }
 
 TEST_F(VirtualTerminalServerBusTest, ObjectPoolDeletedIsCalledFromUpdate)
@@ -1501,6 +1661,392 @@ TEST_F(VirtualTerminalServerBusTest, ChangeActiveMaskRejectsObjectsOfTheWrongTyp
 	EXPECT_EQ(objectCountBeforeUnknownMask, server->managedWorkingSetList.front()->get_object_tree().size());
 }
 
+/// @brief Builds the object pool of AEF conformance test 12048
+/// @details Working Set 0 is selectable, with Data Mask 3 active. Data Mask 3 shows Container 10 and Button 11, and its Soft Key Mask 4
+/// holds only Object Pointer 8, which points to the missing object 99. Key 9 is on no mask. Data Mask 13 shows Container 15, which holds
+/// Button 19 or, if the container's child is replaced, another object, and its Soft Key Mask 14 holds Key 16.
+/// @param[in] containerChild The child of Container 15
+/// @param[in] containerHidden 1 if Container 15 is hidden, 0 if it is shown
+/// @returns The object pool, starting with the Object Pool Transfer function code
+static std::vector<std::uint8_t> create_mask_validation_pool(std::uint16_t containerChild = 19, std::uint8_t containerHidden = 0)
+{
+	std::vector<std::uint8_t> pool = { 0x11 };
+	const auto add = [&pool](std::initializer_list<std::uint8_t> object) { pool.insert(pool.end(), object); };
+
+	// Working Set 0, Data Mask 3 active, shows Object Pointer 1, which points to NULL
+	add({ 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x01, 0x00, 0x1B, 0xFF, 0xFF });
+	// Data Mask 3 with Soft Key Mask 4 shows Container 10 (empty) and Button 11 (key code 2)
+	add({ 0x03, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x0A, 0x00, 0x0A, 0x00 });
+	add({ 0x0A, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0B, 0x00, 0x06, 0x14, 0x00, 0x14, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00 });
+	// Soft Key Mask 4 holds Object Pointer 8, which points to the missing object 99, and Key 9 (key code 1) is on no mask
+	add({ 0x04, 0x00, 0x04, 0x00, 0x01, 0x00, 0x08, 0x00 });
+	add({ 0x08, 0x00, 0x1B, 0x63, 0x00 });
+	add({ 0x09, 0x00, 0x05, 0x00, 0x01, 0x00, 0x00 });
+	// Data Mask 13 with Soft Key Mask 14 shows Container 15, which holds Button 19 (key code 4) or containerChild
+	add({ 0x0D, 0x00, 0x01, 0x00, 0x0E, 0x00, 0x01, 0x00, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0F, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, containerHidden, 0x01, 0x00, static_cast<std::uint8_t>(containerChild & 0xFF), static_cast<std::uint8_t>(containerChild >> 8), 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x13, 0x00, 0x06, 0x14, 0x00, 0x14, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00 });
+	// Soft Key Mask 14 holds Key 16 (key code 3)
+	add({ 0x0E, 0x00, 0x04, 0x00, 0x01, 0x00, 0x10, 0x00 });
+	add({ 0x10, 0x00, 0x05, 0x00, 0x03, 0x00, 0x00 });
+	return pool;
+}
+
+TEST_F(VirtualTerminalServerBusTest, SoftKeyMaskShowingAMissingObjectIsReportedAndThePoolDeleted)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeSoftKeyMaskMessage = {};
+
+	// AEF conformance test 12048: the pool is accepted, and the missing object is found when the mask is shown
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0xAD, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x07, changeSoftKeyMaskMessage));
+
+	// Missing objects and pool being deleted, sent to the working set master
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x24, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(changeSoftKeyMaskMessage.identifier >> 8));
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	expect_single_suspension(0x01, 8, 99, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, ValidMasksSendNoVTChangeMaskMessages)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t changeSoftKeyMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+
+	receive_from_client(internalECU, client, { 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0x07, changeSoftKeyMaskMessages, nacks);
+	EXPECT_EQ(0U, changeSoftKeyMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_TRUE(server->suspensions.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, DataMaskShowingAMissingChildSendsVTChangeActiveMask)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Container 15 on Data Mask 13 holds the missing object 99
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool(99)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+
+	// Mask 13, missing objects and pool being deleted, object 99 of parent 15
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0x0D, 0x00, 0x24, 0x63, 0x00, 0x0F, 0x00 }), payload_of(changeActiveMaskMessage));
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x01, 15, 99, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingChildOfAHiddenContainerIsReportedWhenTheContainerIsShown)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool(99, 1)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x0D, 0x00, 0xFF, 0xFF, 0xFF }, response));
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+
+	ASSERT_TRUE(send_and_poll({ 0xA0, 0x0F, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[4]);
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0x0D, 0x00, 0x24, 0x63, 0x00, 0x0F, 0x00 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ObjectPointerOfTheShownSoftKeyMaskIsCheckedWhenItChanges)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeSoftKeyMaskMessage = {};
+	std::uint32_t changeSoftKeyMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+
+	// Object Pointer 8 of the shown Soft Key Mask 4 to NULL shows nothing, and to Key 9 shows the key
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[3]);
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0xFF }, response));
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x09, 0x00, 0x00, 0x00 }, response));
+	count_responses_and_nacks(0x07, changeSoftKeyMaskMessages, nacks);
+	EXPECT_EQ(0U, changeSoftKeyMaskMessages);
+
+	// A Button can't be shown in a Soft Key Mask: an error, but the pool is kept
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x0B, 0x00, 0x00, 0x00 }, response));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x07, changeSoftKeyMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x07, 0x03, 0x00, 0x04, 0x00, 0x08, 0xFF, 0xFF }), payload_of(changeSoftKeyMaskMessage));
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+
+	// The missing object 99 is refused right away as an invalid value (ISO 11783-6 4.6.11.5), so the pool is kept
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x08, 0x00, 0xFF, 0x63, 0x00, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x02, response.data[3]);
+	changeSoftKeyMaskMessages = 0;
+	count_responses_and_nacks(0x07, changeSoftKeyMaskMessages, nacks);
+	EXPECT_EQ(0U, changeSoftKeyMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
+/// @brief Builds the object pool of AEF conformance test 12505 ("Invalid_VariableReference.iop")
+/// @details Working Set 0 is selectable, with Data Mask 1 active, which shows Output String 10 ("VALID"). Data Mask 1000 shows
+/// Output String 11 ("FAULTY") with Font Attributes fontReference and String Variable variableReference. In the conformance test the variable
+/// 0x1111 does not exist.
+/// @param[in] variableReference The variable reference of Output String 11
+/// @param[in] fontReference The font attributes of Output String 11, Font Attributes 0x59D9 exists
+/// @param[in] extraObjects Objects added at the end of the pool
+/// @param[in] macroID The macro Output String 11 runs on a change of its value, or 0xFF for none
+/// @returns The object pool, starting with the Object Pool Transfer function code
+static std::vector<std::uint8_t> create_variable_reference_pool(std::uint16_t variableReference = 0x1111,
+                                                                std::uint16_t fontReference = 0x59D9,
+                                                                std::initializer_list<std::uint8_t> extraObjects = {},
+                                                                std::uint8_t macroID = 0xFF)
+{
+	std::vector<std::uint8_t> pool = { 0x11 };
+	const auto add = [&pool](std::initializer_list<std::uint8_t> object) { pool.insert(pool.end(), object); };
+
+	// Working Set 0, Data Mask 1 active, shows Object Pointer 2, which points to NULL
+	add({ 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x02, 0x00, 0x1B, 0xFF, 0xFF });
+	// Data Mask 1 shows Output String 10 "VALID"
+	add({ 0x01, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0A, 0x00, 0x0B, 0x64, 0x00, 0x14, 0x00, 0x00, 0xD9, 0x59, 0x00, 0xFF, 0xFF, 0x00, 0x05, 0x00, 'V', 'A', 'L', 'I', 'D', 0x00 });
+	add({ 0xD9, 0x59, 0x17, 0x00, 0x02, 0x00, 0x00, 0x00 });
+	// Data Mask 1000 shows Output String 11 "FAULTY"
+	add({ 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	add({ 0x0B,
+	      0x00,
+	      0x0B,
+	      0x64,
+	      0x00,
+	      0x14,
+	      0x00,
+	      0x00,
+	      static_cast<std::uint8_t>(fontReference & 0xFF),
+	      static_cast<std::uint8_t>(fontReference >> 8),
+	      0x00,
+	      static_cast<std::uint8_t>(variableReference & 0xFF),
+	      static_cast<std::uint8_t>(variableReference >> 8),
+	      0x00,
+	      0x06,
+	      0x00,
+	      'F',
+	      'A',
+	      'U',
+	      'L',
+	      'T',
+	      'Y' });
+	if (0xFF == macroID)
+	{
+		add({ 0x00 });
+	}
+	else
+	{
+		add({ 0x01, 0x0A, macroID });
+	}
+	add(extraObjects);
+	return pool;
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingVariableReferenceOfAShownObjectDeletesThePool)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// AEF conformance test 12505: the pool is accepted, and the missing variable is found when Data Mask 1000 is shown
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0xAD, 0xE8, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+
+	// Mask 1000, missing objects and pool being deleted, Output String 11 of parent 1000
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(changeActiveMaskMessage.identifier >> 8));
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	expect_single_suspension(0x01, 0x03E8, 0x000B, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, VariableReferenceOfTheWrongTypeIsReportedButThePoolKept)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Number Variable 0x1111 can't be the value of an Output String
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(0x1111, 0x59D9, { 0x11, 0x11, 0x15, 0x00, 0x00, 0x00, 0x00 })));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x08, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_TRUE(server->suspensions.empty());
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ExistingVariableReferenceSendsNoVTChangeActiveMask)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	// String Variable 0x1111 exists
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(0x1111, 0x59D9, { 0x11, 0x11, 0x16, 0x02, 0x00, 'O', 'K' })));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, NullVariableReferenceSendsNoVTChangeActiveMask)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	EXPECT_EQ(0x00, changeActiveMaskResponse.data[3]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingFontAttributesOfAShownObjectDeletesThePool)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID, 0x59DA)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x01, 0x03E8, 0x000B, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, MissingMacroOfAShownObjectDeletesThePool)
+{
+	CANMessageFrame changeActiveMaskResponse = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Output String 11 runs the missing Macro 5
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID, 0x59D9, {}, 0x05)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, changeActiveMaskResponse));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
+/// @brief Builds Output String 11 of create_variable_reference_pool() for a runtime update of the pool
+/// @param[in] fontReference The font attributes of Output String 11, Font Attributes 0x59D9 exists
+/// @returns The object pool update, starting with the Object Pool Transfer function code
+static std::vector<std::uint8_t> create_output_string_11_update(std::uint16_t fontReference)
+{
+	return { 0x11, 0x0B, 0x00, 0x0B, 0x64, 0x00, 0x14, 0x00, 0x00, static_cast<std::uint8_t>(fontReference & 0xFF), static_cast<std::uint8_t>(fontReference >> 8), 0x00, 0xFF, 0xFF, 0x00, 0x06, 0x00, 'F', 'A', 'U', 'L', 'T', 'Y', 0x00 };
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateThatLeavesTheShownMaskWithAMissingObjectIsRejected)
+{
+	CANMessageFrame response = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	// AEF conformance test 12554: Data Mask 1000 is shown, and the update gives its Output String 11 the missing Font Attributes 0x59DA
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[3]);
+	receive_tp_from_client(internalECU, client, create_output_string_11_update(0x59DA));
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+
+	// Errors in the pool, Output String 11 of parent 1000, unknown object reference and pool deleted (C.2.5, C.2.6)
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x12, 0x01, 0xE8, 0x03, 0x0B, 0x00, 0x0A, 0xFF }), payload_of(response));
+	server->run_update();
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	ASSERT_FALSE(server->parseResults.empty());
+	EXPECT_FALSE(server->parseResults.back());
+	expect_single_suspension(0x01, 0x03E8, 0x000B, 0x0A);
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateOfAnObjectThatIsNotShownIsCheckedWhenItIsShown)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	// Data Mask 1 is shown, and Output String 11 is on Data Mask 1000
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	receive_tp_from_client(internalECU, client, create_output_string_11_update(0x59DA));
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF }), payload_of(response));
+	server->run_update();
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_NE(nullptr, server->get_active_working_set());
+
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, response));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x06, 0xE8, 0x03, 0x24, 0x0B, 0x00, 0xE8, 0x03 }), payload_of(changeActiveMaskMessage));
+	EXPECT_EQ(1U, server->deletedObjectPools.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateOfAShownObjectWithValidReferencesIsAccepted)
+{
+	CANMessageFrame response = {};
+	std::uint32_t changeActiveMaskMessages = 0;
+	std::uint32_t nacks = 0;
+
+	ASSERT_TRUE(upload_pool(create_variable_reference_pool(NULL_OBJECT_ID)));
+	ASSERT_TRUE(send_and_poll({ 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF }, response));
+	receive_tp_from_client(internalECU, client, create_output_string_11_update(0x59D9));
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x00, response.data[1]);
+	count_responses_and_nacks(0x06, changeActiveMaskMessages, nacks);
+	EXPECT_EQ(0U, changeActiveMaskMessages);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+	EXPECT_TRUE(server->suspensions.empty());
+	EXPECT_NE(nullptr, server->get_active_working_set());
+}
+
+TEST_F(VirtualTerminalServerBusTest, VTChangeMaskResponsesOfTheWorkingSetAreNotAnsweredAsUnsupported)
+{
+	std::uint32_t unsupportedResponses = 0;
+	std::uint32_t nacks = 0;
+
+	server->version = VirtualTerminalBase::VTVersion::Version5;
+	ASSERT_TRUE(upload_pool(create_mask_validation_pool()));
+
+	// H.15 and H.17, which the working set sends after the VT Change Active Mask and VT Change Soft Key Mask messages
+	receive_from_client(internalECU, client, { 0x06, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0x07, 0x03, 0x00, 0x04, 0x00, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xFD, unsupportedResponses, nacks);
+	EXPECT_EQ(0U, unsupportedResponses);
+	EXPECT_EQ(0U, nacks);
+	EXPECT_TRUE(server->deletedObjectPools.empty());
+}
+
 TEST_F(VirtualTerminalServerBusTest, ChangePolygonScaleRescalesThePointsAndRepaints)
 {
 	std::uint32_t repaints = 0;
@@ -1614,6 +2160,81 @@ TEST_F(VirtualTerminalServerBusTest, ChangePolygonScaleInAShortFrameIsIgnored)
 	ASSERT_TRUE(connected);
 	EXPECT_FALSE(answered);
 	EXPECT_EQ(100, server->managedWorkingSetList.front()->get_object_by_id(2)->get_width());
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueAnswersWithTheCurrentValue)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame widthResponse = {};
+	CANMessageFrame lineHeightResponse = {};
+
+	const bool connected = upload_pool(POLYGON_AND_LINE_OBJECT_POOL);
+	// Polygon 2 attribute 1 is its width, Line 3 attribute 3 its height
+	const bool widthAnswered = send_and_poll({ 0xB9, 0x02, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, widthResponse);
+	const bool lineHeightAnswered = send_and_poll({ 0xB9, 0x03, 0x00, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }, lineHeightResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(widthAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x02, 0x00, 0x01, 0x64, 0x00, 0x00, 0x00 }), payload_of(widthResponse));
+	ASSERT_TRUE(lineHeightAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x03, 0x00, 0x03, 0x14, 0x00, 0x00, 0x00 }), payload_of(lineHeightResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueReportsAnUnknownObjectOrAttribute)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame unknownObjectResponse = {};
+	CANMessageFrame unknownAttributeResponse = {};
+
+	const bool connected = upload_pool(POLYGON_AND_LINE_OBJECT_POOL);
+	const bool unknownObjectAnswered = send_and_poll({ 0xB9, 0xD0, 0x07, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, unknownObjectResponse);
+	const bool unknownAttributeAnswered = send_and_poll({ 0xB9, 0x02, 0x00, 0x63, 0xFF, 0xFF, 0xFF, 0xFF }, unknownAttributeResponse);
+
+	ASSERT_TRUE(connected);
+	// ISO 11783-6 F.59: object ID field 0xFFFF, the attribute ID, the requested object ID, then the error codes
+	ASSERT_TRUE(unknownObjectAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0xFF, 0xFF, 0x01, 0xD0, 0x07, 0x01, 0xFF }), payload_of(unknownObjectResponse));
+	ASSERT_TRUE(unknownAttributeAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0xFF, 0xFF, 0x63, 0x02, 0x00, 0x02, 0xFF }), payload_of(unknownAttributeResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueAnswersReadOnlyAndTypeAttributes)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	CANMessageFrame archedValueResponse = {};
+	CANMessageFrame scaledTypeResponse = {};
+	CANMessageFrame scaledValueResponse = {};
+
+	// The polygon and line pool plus Output Arched Bar Graph 6 (value 50) and Scaled Graphic 7 (no graphic), on no mask
+	std::vector<std::uint8_t> pool = POLYGON_AND_LINE_OBJECT_POOL;
+	pool.insert(pool.end(), { 0x06, 0x00, 0x13, 0x28, 0x00, 0x28, 0x00, 0x06, 0x00, 0x13, 0x00, 0x5A, 0x05, 0x00, 0x00, 0x00, 0x64, 0x00, 0xFF, 0xFF, 0x32, 0x00, 0xFF, 0xFF, 0x19, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0x07, 0x00, 0x30, 0x64, 0x00, 0x32, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00 });
+
+	const bool connected = upload_pool(pool);
+	// ISO 11783-6 Table B.39: the arched bar graph's value is the read-only attribute 14
+	const bool archedValueAnswered = send_and_poll({ 0xB9, 0x06, 0x00, 0x0E, 0xFF, 0xFF, 0xFF, 0xFF }, archedValueResponse);
+	// Table B.76: the scaled graphic's type is attribute 0, its graphic object attribute 5
+	const bool scaledTypeAnswered = send_and_poll({ 0xB9, 0x07, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, scaledTypeResponse);
+	const bool scaledValueAnswered = send_and_poll({ 0xB9, 0x07, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF }, scaledValueResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(archedValueAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x06, 0x00, 0x0E, 0x32, 0x00, 0x00, 0x00 }), payload_of(archedValueResponse));
+	ASSERT_TRUE(scaledTypeAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x07, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00 }), payload_of(scaledTypeResponse));
+	ASSERT_TRUE(scaledValueAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB9, 0x07, 0x00, 0x05, 0xFF, 0xFF, 0x00, 0x00 }), payload_of(scaledValueResponse));
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetAttributeValueIsNotAnsweredBeforeVersion4)
+{
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(POLYGON_AND_LINE_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB9, 0x02, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	EXPECT_FALSE(answered);
 }
 
 TEST_F(VirtualTerminalServerBusTest, ChangeEndPointChangesTheLineRepaintsAndRunsItsMacro)
@@ -1745,6 +2366,196 @@ TEST_F(VirtualTerminalServerBusTest, ChangeEndPointInAShortFrameIsIgnored)
 	ASSERT_TRUE(connected);
 	EXPECT_FALSE(answered);
 	EXPECT_EQ(10, server->managedWorkingSetList.front()->get_object_by_id(3)->get_width());
+}
+
+/// @brief Returns the label of an object in the Object Label Reference List 0x30 of the OBJECT_LABEL_OBJECT_POOL
+static const ObjectLabelReferenceList::ObjectLabel *get_test_object_label(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t labelledObjectID)
+{
+	const ObjectLabelReferenceList::ObjectLabel *retVal = nullptr;
+	auto labelList = workingSet->get_object_by_id(0x30);
+
+	if ((nullptr != labelList) && (VirtualTerminalObjectType::ObjectLabelRefrenceList == labelList->get_object_type()))
+	{
+		retVal = std::static_pointer_cast<ObjectLabelReferenceList>(labelList)->get_label(labelledObjectID);
+	}
+	return retVal;
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelChangesTheLabel)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x01, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB5, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(0x55F0, label->get_string_variable_id());
+	EXPECT_EQ(1, label->get_font_type());
+	EXPECT_EQ(NULL_OBJECT_ID, label->get_graphic_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRejectsAnObjectThatIsNotListed)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	// Object 0 exists, but has no label, and the command does not add one
+	const bool answered = send_and_poll({ 0xB5, 0x00, 0x00, 0xF0, 0x55, 0x01, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB5, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(nullptr, get_test_object_label(server->managedWorkingSetList.front(), 0x0000));
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRejectsAStringThatIsNoStringVariable)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame numberVariableResponse = {};
+	CANMessageFrame unknownObjectResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool numberVariableAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0x21, 0x00, 0x01, 0xFF, 0xFF }, numberVariableResponse);
+	const bool unknownObjectAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0x77, 0x77, 0x01, 0xFF, 0xFF }, unknownObjectResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(numberVariableAnswered);
+	EXPECT_EQ(0x02, numberVariableResponse.data[1]);
+	ASSERT_TRUE(unknownObjectAnswered);
+	EXPECT_EQ(0x02, unknownObjectResponse.data[1]);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(NULL_OBJECT_ID, label->get_string_variable_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelChecksTheFontTypeOnlyOfAnEightBitString)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame reservedResponse = {};
+	CANMessageFrame proprietaryResponse = {};
+	CANMessageFrame noStringResponse = {};
+	CANMessageFrame wideStringResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool reservedAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x03, 0xFF, 0xFF }, reservedResponse);
+	const bool proprietaryAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0xF0, 0xFF, 0xFF }, proprietaryResponse);
+	const auto labelAfterInvalidFontTypes = *get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	// The font type is ignored without a string and for a WideString
+	const bool noStringAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x03, 0xFF, 0xFF }, noStringResponse);
+	const bool wideStringAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF1, 0x55, 0x03, 0xFF, 0xFF }, wideStringResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(reservedAnswered);
+	EXPECT_EQ(0x04, reservedResponse.data[1]);
+	ASSERT_TRUE(proprietaryAnswered);
+	EXPECT_EQ(0x04, proprietaryResponse.data[1]);
+	EXPECT_EQ(NULL_OBJECT_ID, labelAfterInvalidFontTypes.get_string_variable_id());
+	ASSERT_TRUE(noStringAnswered);
+	EXPECT_EQ(0x00, noStringResponse.data[1]);
+	ASSERT_TRUE(wideStringAnswered);
+	EXPECT_EQ(0x00, wideStringResponse.data[1]);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(0x55F1, label->get_string_variable_id());
+	EXPECT_EQ(3, label->get_font_type());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelWithoutAnObjectLabelReferenceListReportsIt)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(SELECTABLE_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x01, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xB5, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRejectsADesignatorOfAnInvalidObject)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame numberVariableResponse = {};
+	CANMessageFrame unknownObjectResponse = {};
+	CANMessageFrame objectPointerResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool numberVariableAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0x21, 0x00 }, numberVariableResponse);
+	const bool unknownObjectAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0x77, 0x77 }, unknownObjectResponse);
+	const auto labelAfterInvalidDesignators = *get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	const bool objectPointerAnswered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xFF, 0xFF, 0x00, 0x20, 0x00 }, objectPointerResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(numberVariableAnswered);
+	EXPECT_EQ(0x10, numberVariableResponse.data[1]);
+	ASSERT_TRUE(unknownObjectAnswered);
+	EXPECT_EQ(0x10, unknownObjectResponse.data[1]);
+	EXPECT_EQ(NULL_OBJECT_ID, labelAfterInvalidDesignators.get_graphic_id());
+	ASSERT_TRUE(objectPointerAnswered);
+	EXPECT_EQ(0x00, objectPointerResponse.data[1]);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0xA029);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(0x0020, label->get_graphic_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelReportsEveryErrorOfTheCommand)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	// Object 0 is not listed, 0x21 is no String Variable and no designator
+	const bool answered = send_and_poll({ 0xB5, 0x00, 0x00, 0x21, 0x00, 0x03, 0x21, 0x00 }, response);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ(0x13, response.data[1]);
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelRunByAMacroChangesTheLabelWithoutAResponse)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame macroResponse = {};
+	CANMessageFrame labelResponse = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool macroAnswered = send_and_poll({ 0xBE, 0x40, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, macroResponse);
+	const bool labelAnswered = poll_for_response(*server, testPlugin, 0xB5, labelResponse);
+
+	ASSERT_TRUE(connected);
+	ASSERT_TRUE(macroAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xBE, 0x40, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(macroResponse));
+	EXPECT_FALSE(labelAnswered);
+
+	const auto label = get_test_object_label(server->managedWorkingSetList.front(), 0x0001);
+	ASSERT_NE(nullptr, label);
+	EXPECT_EQ(NULL_OBJECT_ID, label->get_string_variable_id());
+	EXPECT_EQ(7, label->get_font_type());
+	EXPECT_EQ(0x0020, label->get_graphic_id());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ChangeObjectLabelInAShortFrameIsIgnored)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool connected = upload_pool(OBJECT_LABEL_OBJECT_POOL);
+	const bool answered = send_and_poll({ 0xB5, 0x29, 0xA0, 0xF0, 0x55, 0x01, 0xFF }, response);
+
+	ASSERT_TRUE(connected);
+	EXPECT_FALSE(answered);
+	EXPECT_EQ(NULL_OBJECT_ID, get_test_object_label(server->managedWorkingSetList.front(), 0xA029)->get_string_variable_id());
 }
 
 TEST_F(VirtualTerminalServerBusTest, CommandsToObjectsOfTheWrongTypeReportTheErrorBitOfThatCommand)
@@ -2233,6 +3044,34 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionReplacesTheVersionStoredUnderTh
 	ASSERT_EQ(2U, server->storedVersion.size());
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 }), server->storedVersion.at(0));
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E }), server->storedVersion.at(1));
+}
+
+TEST_F(VirtualTerminalServerBusTest, LoadVersionRestoresTheValuesTheObjectsHadWhenTheVersionWasStored)
+{
+	// Data mask 0xF001, working set 0xF000 and number variable 6 with value 0
+	const bool poolUploaded = upload_pool({ 0x11, 0x01, 0xF0, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xF0, 0x00, 0x01, 0x01, 0x01, 0xF0, 0x00, 0x00, 0x03, 'e', 'n', 'd', 'e', 'f', 'r', 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(poolUploaded);
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x06, 0x00, 0xFF, 0x01, 0x00, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[7]);
+	ASSERT_TRUE(send_and_poll({ 0xD0, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	EXPECT_EQ(0x00, response.data[5]);
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x06, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00 }, response));
+
+	// The objects are stored as they are (ISO 11783-6:2018 E.4), and save_version() was called once per transfer
+	server->versionToLoad.clear();
+	for (const auto &transfer : server->storedVersion)
+	{
+		server->versionToLoad.insert(server->versionToLoad.end(), transfer.begin(), transfer.end());
+	}
+	ASSERT_TRUE(send_and_poll({ 0xD1, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	EXPECT_EQ(0x00, response.data[5]);
+
+	auto workingSet = server->managedWorkingSetList.front();
+	auto variable = std::static_pointer_cast<NumberVariable>(workingSet->get_object_by_id(6));
+	ASSERT_NE(nullptr, variable);
+	EXPECT_EQ(1U, variable->get_value());
 }
 
 TEST_F(VirtualTerminalServerBusTest, StoreVersionSucceedsWhenNothingIsStoredUnderTheLabelYet)
@@ -2797,6 +3636,160 @@ public:
 	}
 };
 
+/// @brief A VT server on a virtual bus whose client is the master of a working set with one member
+class VirtualTerminalServerWorkingSetMemberTest : public VirtualTerminalServerBusTest
+{
+protected:
+	/// @brief Loads the master's pool with this working set version, then the master announces the member
+	bool connect_master_and_member(std::uint8_t workingSetVersion)
+	{
+		member = test_helpers::force_claim_partnered_control_function(0x85, 0);
+		const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL, client, workingSetVersion);
+		receive_working_set_master_with_members_from_client(client, 0x02);
+		receive_working_set_member_from_client(client, member);
+		testPlugin.clear_queue();
+		return poolLoaded;
+	}
+
+	/// @brief Runs update() a few times and looks for a NACK of an ECU to VT message, returns the address it was sent to
+	bool read_nack(std::uint8_t &destination)
+	{
+		std::uint8_t groupFunctionValue = 0;
+		return read_nack(destination, groupFunctionValue);
+	}
+
+	/// @brief Reads the NACK of a VT command, with the group function value that names the refused VT function
+	bool read_nack(std::uint8_t &destination, std::uint8_t &groupFunctionValue)
+	{
+		CANMessageFrame frame = {};
+		bool foundNack = false;
+
+		for (std::uint_fast8_t attempt = 0; (attempt < 10) && (!foundNack); attempt++)
+		{
+			server->run_update();
+			time_source.update_for_ms(5);
+			while ((!foundNack) && testPlugin.read_frame(frame, 10))
+			{
+				foundNack = (0xE8 == get_pdu_format(frame)) && (0x01 == frame.data[0]) && (0x00 == frame.data[5]) && (0xE7 == frame.data[6]);
+			}
+		}
+		destination = static_cast<std::uint8_t>(frame.identifier >> 8);
+		groupFunctionValue = frame.data[1];
+		return foundNack;
+	}
+
+	std::shared_ptr<ControlFunction> member; ///< The working set member, at address 0x85
+};
+
+// ISO 11783-6 4.6.2: a member can change attributes in the object pool of its master
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MemberCommandActsOnThePoolOfItsMasterAndIsAnsweredToTheMaster)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xA7, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xA7, response));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x00, response.data[4]);
+	EXPECT_EQ(0x05, server->managedWorkingSetList.front()->get_working_set_object()->get_background_color());
+}
+
+// ISO 11783-6 Table 1, configuration 4
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MemberCommandIsAnsweredToTheMemberWhenBothAreVersion4OrLater)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xA7, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xA7, response));
+	EXPECT_EQ(member->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x00, response.data[4]);
+}
+
+// ISO 11783-6 4.6.2 and C.1, AEF UT CAN test 12690: only the master transfers the object pool
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, ObjectPoolTransferFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	std::vector<std::uint8_t> transfer(0x161, 0xFF);
+	transfer[0] = 0x11;
+	receive_tp_from_client(internalECU, member, transfer);
+
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0x11, groupFunctionValue); // The refused Object Pool Transfer
+}
+
+// ISO 11783-6 4.6.2, C.1 and E.1.1: the object pool and version commands are for the master only
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, MasterOnlyCommandsFromAMemberAreNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	std::uint8_t destination = 0;
+	receive_from_client(internalECU, member, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, member, { 0xD0, 'M', 'E', 'M', 'B', 'E', 'R', 0x20 });
+	EXPECT_TRUE(read_nack(destination));
+	EXPECT_EQ(member->get_address(), destination);
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, member, { 0xDF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t groupFunctionValue = 0;
+	EXPECT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(0xDF, groupFunctionValue);
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_TRUE(server->storedVersion.empty());
+}
+
+// ISO 11783-6 4.6.2 and F.44: the object pool belongs to the master, a member can't delete it
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, DeleteObjectPoolFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(3));
+
+	receive_from_client(internalECU, member, { 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0xB2, groupFunctionValue);
+	ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+// ISO 11783-6 4.6.9: only a master sends working set maintenance, an initiating one from a member starts no working set
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, InitiatingMaintenanceFromAMemberIsNacked)
+{
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	receive_from_client(internalECU, member, { 0xFF, 0x01, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	std::uint8_t destination = 0;
+	std::uint8_t groupFunctionValue = 0;
+	ASSERT_TRUE(read_nack(destination, groupFunctionValue));
+	EXPECT_EQ(member->get_address(), destination);
+	EXPECT_EQ(0xFF, groupFunctionValue);
+	ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_EQ(client, server->managedWorkingSetList.front()->get_control_function());
+}
+
+// ISO 11783-6 Table 1, configuration 4: handlers that used to answer the master answer the originating member
+TEST_F(VirtualTerminalServerWorkingSetMemberTest, ChangeActiveMaskFromAMemberIsAnsweredToTheMemberWhenBothAreVersion4OrLater)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(connect_master_and_member(5));
+
+	CANMessageFrame response = {};
+	receive_from_client(internalECU, member, { 0xAD, 0x00, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xAD, response));
+	EXPECT_EQ(member->get_address(), static_cast<std::uint8_t>(response.identifier >> 8));
+	EXPECT_EQ(0x02, response.data[3]); // This pool has only the working set object, so mask 1000 is an invalid mask object ID
+}
+
 TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 {
 	ASSERT_TRUE(server->send_esc_message(0x1234, 0, client));
@@ -2808,6 +3801,55 @@ TEST_F(VirtualTerminalServerBusTest, ESCMessageIsSentToTheWorkingSet)
 	EXPECT_EQ(0xE6, get_pdu_format(frame)); // VT to ECU
 	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>(frame.identifier >> 8));
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x04, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(frame));
+}
+
+TEST_F(VirtualTerminalServerBusTest, SelectInputObjectUsesReservedByteThroughVT3)
+{
+	using VTVersion = VirtualTerminalBase::VTVersion;
+	const std::vector<std::uint8_t> expected = { 0x03, 0x34, 0x12, 0x01, 0xFF, 0xFF, 0xFF, 0xFF };
+	// H.8 reserves protocol byte 5 through VT version 3, regardless of editor state.
+	{
+		SCOPED_TRACE("VT2 or earlier, selected and closed");
+		server->version = VTVersion::Version2OrOlder;
+		expect_select_input_object_message(true, false, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, selected and closed");
+		server->version = VTVersion::Version3;
+		expect_select_input_object_message(true, false, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, selected and open");
+		expect_select_input_object_message(true, true, expected);
+	}
+	{
+		SCOPED_TRACE("VT3, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+}
+
+TEST_F(VirtualTerminalServerBusTest, SelectInputObjectReportsOpenStateFromVT4)
+{
+	using VTVersion = VirtualTerminalBase::VTVersion;
+	server->version = VTVersion::Version4;
+	{
+		SCOPED_TRACE("VT4, deselected and closed");
+		expect_select_input_object_message(false, false, { 0x03, 0x34, 0x12, 0x00, 0x00, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT4, selected and closed");
+		expect_select_input_object_message(true, false, { 0x03, 0x34, 0x12, 0x01, 0x00, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT4, selected and open");
+		expect_select_input_object_message(true, true, { 0x03, 0x34, 0x12, 0x01, 0x01, 0xFF, 0xFF, 0xFF });
+	}
+	{
+		SCOPED_TRACE("VT6, selected and open");
+		server->version = VTVersion::Version6;
+		// VT6 uses byte 8 for TAN. Only check bytes 1-7 here.
+		expect_select_input_object_message(true, true, { 0x03, 0x34, 0x12, 0x01, 0x01, 0xFF, 0xFF });
+	}
 }
 
 TEST_F(VirtualTerminalServerBusTest, PointingEventMessageMatchesTheVTVersion)
@@ -2869,30 +3911,52 @@ TEST_F(VirtualTerminalServerBusTest, ESCCommandIsAnsweredWithTheObjectWhoseInput
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(inputAbortedResponse));
 }
 
-TEST_F(VirtualTerminalServerBusTest, EnableDisableObjectRunsOnEnableAndOnDisableWhenTheStateChanges)
+TEST_F(VirtualTerminalServerBusTest, EnableDisableObjectRunsOnEnableAndOnDisableEveryTime)
 {
 	CANMessageFrame response = {};
 
 	const bool connected = upload_pool(MACRO_EVENT_OBJECT_POOL);
 	auto polygon = server->managedWorkingSetList.front()->get_object_by_id(2);
 
-	// Input Boolean 4 is already enabled, so enabling it is no change and runs no macro
+	// Input Boolean 4 is already enabled; enabling it again still runs its On Enable macro (ISO 11783-6:2018 F.4)
 	const bool enableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
-	const std::uint16_t widthAfterNoChange = polygon->get_width();
+	const std::uint8_t enableError = response.data[4];
+	const std::uint16_t widthAfterRepeatedEnable = polygon->get_width();
 	const bool disableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, response);
 	const std::uint16_t widthAfterDisable = polygon->get_width();
 	const std::uint16_t heightAfterDisable = polygon->get_height();
+	polygon->set_width(100);
+	polygon->set_height(50);
+	// Disabling the disabled object again answers without error and runs On Disable again
+	const bool redisableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint8_t redisableError = response.data[4];
+	const std::uint16_t widthAfterRepeatedDisable = polygon->get_width();
+	const bool stillDisabled = !std::static_pointer_cast<InputBoolean>(server->managedWorkingSetList.front()->get_object_by_id(4))->get_enabled();
 	const bool reenableAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint16_t widthAfterReenable = polygon->get_width();
+	const std::uint16_t heightAfterReenable = polygon->get_height();
+	polygon->set_width(100);
+	// An invalid command value is rejected and runs no macro
+	const bool invalidAnswered = send_and_poll({ 0xA1, 0x04, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+	const std::uint8_t invalidError = response.data[4];
 
 	ASSERT_TRUE(connected);
 	ASSERT_TRUE(enableAnswered);
-	EXPECT_EQ(100, widthAfterNoChange);
+	EXPECT_EQ(0, enableError);
+	EXPECT_EQ(7, widthAfterRepeatedEnable);
 	ASSERT_TRUE(disableAnswered);
 	EXPECT_EQ(9, widthAfterDisable);
 	EXPECT_EQ(10, heightAfterDisable);
+	ASSERT_TRUE(redisableAnswered);
+	EXPECT_EQ(0, redisableError);
+	EXPECT_EQ(9, widthAfterRepeatedDisable);
+	EXPECT_TRUE(stillDisabled);
 	ASSERT_TRUE(reenableAnswered);
-	EXPECT_EQ(7, polygon->get_width());
-	EXPECT_EQ(8, polygon->get_height());
+	EXPECT_EQ(7, widthAfterReenable);
+	EXPECT_EQ(8, heightAfterReenable);
+	ASSERT_TRUE(invalidAnswered);
+	EXPECT_NE(0, invalidError);
+	EXPECT_EQ(100, polygon->get_width());
 }
 
 TEST_F(VirtualTerminalServerBusTest, ChangeFontLineAndFillAttributesRunTheirMacros)
@@ -2959,6 +4023,85 @@ TEST_F(VirtualTerminalServerBusTest, ESCCommandRunsTheOnESCMacroOfTheAbortedInpu
 	EXPECT_EQ(12, server->managedWorkingSetList.front()->get_object_by_id(2)->get_height());
 }
 
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsShownAndAnsweredToTheRequesterWithoutAWorkingSet)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	CANMessageFrame response = {};
+
+	const bool answered = send_and_poll({ 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(client->get_address(), (response.identifier >> 8) & 0xFFU); // Destination-specific to the requester
+	EXPECT_EQ(1U, server->identifyCount);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTSentToTheVTIsAnsweredOnceWithoutANack)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(1U, responses);
+	EXPECT_EQ(0U, nacks);
+	EXPECT_EQ(1U, server->identifyCount);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTBroadcastIsShownButNotAnswered)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(7,
+	                                                                                                             static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal),
+	                                                                                                             client,
+	                                                                                                             { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	CANNetworkManager::CANNetwork.update();
+	server->process_rx_messages();
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(1U, server->identifyCount);
+	EXPECT_EQ(0U, responses);
+	EXPECT_EQ(0U, nacks);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTFromAConnectedWorkingSetIsShownAndAnsweredOnce)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
+	EXPECT_EQ(1U, server->identifyCount);
+	EXPECT_EQ(1U, responses);
+	EXPECT_EQ(0U, nacks);
+}
+
+TEST_F(VirtualTerminalServerBusTest, IdentifyVTIsIgnoredBeforeVTVersion4)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	std::uint32_t responses = 0;
+	std::uint32_t nacks = 0;
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	receive_from_client(internalECU, client, { 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	count_responses_and_nacks(0xBB, responses, nacks);
+
+	EXPECT_EQ(0U, server->identifyCount);
+	EXPECT_EQ(0U, responses);
+}
+
 TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)
 {
 	CANMessageFrame response = {};
@@ -2969,7 +4112,203 @@ TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)
 
 	ASSERT_TRUE(answered);
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(1U, server->preferredAssignmentCommands.size());
 }
+
+TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentIsAnsweredOnceWithTheApplicationsResult)
+{
+	// One input unit with two assignments: function 0x0010 to input 0x0020 and function 0x0011 to input 0x0021
+	const std::vector<std::uint8_t> command = { 0x22, 0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x17, 0x00, 0x02, 0x10, 0x00, 0x20, 0x00, 0x11, 0x00, 0x21, 0x00, 0xFF, 0xFF, 0xFF };
+	std::vector<std::vector<std::uint8_t>> responses;
+	std::uint32_t otherFramesToClient = 0;
+	CANMessageFrame frame = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentErrorBitfield = static_cast<std::uint8_t>((1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::InputObjectIDNotValid)) |
+	                                                                     (1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::AnyOtherError)));
+	server->preferredAssignmentFaultyFunctionObjectID = 0x0011;
+	testPlugin.clear_queue();
+	receive_tp_from_client(internalECU, client, command);
+	for (std::uint_fast8_t attempt = 0; attempt < 10; attempt++)
+	{
+		server->run_update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0x22 == frame.data[0]))
+			{
+				responses.push_back(payload_of(frame));
+			}
+			else if (((0xE6 == get_pdu_format(frame)) || (0xE8 == get_pdu_format(frame))) && (0x81 == static_cast<std::uint8_t>(frame.identifier >> 8)))
+			{
+				otherFramesToClient++;
+			}
+		}
+	}
+
+	ASSERT_EQ(1U, server->preferredAssignmentCommands.size());
+	EXPECT_EQ(command, server->preferredAssignmentCommands.front());
+	EXPECT_EQ(server->managedWorkingSetList.front(), server->preferredAssignmentWorkingSets.front());
+	EXPECT_EQ(NULL_OBJECT_ID, server->preferredAssignmentFaultyIDsWhenCalled.front());
+	ASSERT_EQ(1U, responses.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x14, 0x11, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), responses.front());
+	EXPECT_EQ(0U, otherFramesToClient);
+}
+
+TEST_F(VirtualTerminalServerBusTest, AcceptedPreferredAssignmentReportsTheNullObjectID)
+{
+	CANMessageFrame response = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentFaultyFunctionObjectID = 0x0010;
+	testPlugin.clear_queue();
+	const bool answered = send_and_poll({ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+}
+
+#ifndef DISABLE_CAN_STACK_LOGGER
+
+class VTServerCapturingLogger : public CANStackLogger
+{
+public:
+	explicit VTServerCapturingLogger(CANStackLogger *sinkToRestore) :
+	  previousSink(sinkToRestore),
+	  previousLevel(get_log_level())
+	{
+		set_log_level(LoggingLevel::Debug);
+		set_can_stack_logger_sink(this);
+	}
+	~VTServerCapturingLogger() override
+	{
+		set_can_stack_logger_sink(previousSink);
+		set_log_level(previousLevel);
+	}
+	void sink_CAN_stack_log(LoggingLevel, const std::string &text) override
+	{
+		logs.push_back(text);
+	}
+	std::vector<std::string> logs;
+
+private:
+	CANStackLogger *previousSink;
+	LoggingLevel previousLevel;
+};
+
+class VirtualTerminalStringLoggingTest : public VirtualTerminalServerMessagingTest
+  , public ::testing::WithParamInterface<VirtualTerminalObjectType>
+{
+};
+
+TEST_P(VirtualTerminalStringLoggingTest, ChangedValuesPreserveBytesAndLogEscapedValues)
+{
+	const std::vector<std::pair<std::string, std::string>> payloads = {
+		{ "ASCII", "ASCII" },
+		{ std::string("\xDCzem", 4), "\\xDCzem" },
+		{ std::string("\xFF\xFE\xDC\0z\0", 6), "\\xFF\\xFE\\xDC\\x00z\\x00" },
+		{ "", "" },
+		{ "%s%s%s%s%s%s%s%s%s%s%s%s", "%s%s%s%s%s%s%s%s%s%s%s%s" },
+		{ "\\xDC", "\\\\xDC" },
+		{ std::string("\x1F !~\x7F\x80", 6), "\\x1F !~\\x7F\\x80" }
+	};
+	for (const auto &testCase : payloads)
+	{
+		const auto &payload = testCase.first;
+		SCOPED_TRACE(testCase.second);
+		auto serverCF = test_helpers::create_mock_internal_control_function(0x80);
+		auto clientCF = test_helpers::create_mock_control_function(0x81);
+		DerivedTestVTServer server(serverCF);
+		auto workingSet = std::make_shared<TestWorkingSet>(clientCF);
+		std::shared_ptr<VTObject> object;
+		const auto objectLength = std::max<std::size_t>(8, payload.size());
+		if (VirtualTerminalObjectType::StringVariable == GetParam())
+		{
+			auto stringObject = std::make_shared<StringVariable>();
+			stringObject->set_value(std::string(objectLength, ' '));
+			object = stringObject;
+		}
+		else if (VirtualTerminalObjectType::OutputString == GetParam())
+		{
+			auto stringObject = std::make_shared<OutputString>();
+			stringObject->set_value(std::string(objectLength, ' '));
+			object = stringObject;
+		}
+		else
+		{
+			auto stringObject = std::make_shared<InputString>();
+			stringObject->set_value(std::string(objectLength, ' '));
+			object = stringObject;
+		}
+		object->set_id(0x1234);
+		ASSERT_TRUE(workingSet->add_object(object));
+		auto macro = std::make_shared<Macro>();
+		macro->set_id(0x5678);
+		std::vector<std::uint8_t> command = { static_cast<std::uint8_t>(Macro::Command::ChangeStringValue), 0x34, 0x12, static_cast<std::uint8_t>(payload.size()), 0 };
+		command.insert(command.end(), payload.begin(), payload.end());
+		command.resize(std::max<std::size_t>(8, command.size()), 0xFF);
+		ASSERT_TRUE(macro->add_command_packet(command));
+		ASSERT_TRUE(workingSet->add_object(macro));
+		server.add_managed_working_set(workingSet);
+		VTServerCapturingLogger logger(&discardingLogger);
+		EXPECT_TRUE(server.execute_macro_for_test(macro->get_id(), workingSet));
+		std::string expectedValue = payload;
+		const bool wideString = (payload.size() >= 2) && (static_cast<unsigned char>(payload[0]) == 0xFF) && (static_cast<unsigned char>(payload[1]) == 0xFE);
+		std::string escapedPadding;
+		while (expectedValue.size() < objectLength)
+		{
+			if (wideString && (1 == (expectedValue.size() % 2)))
+			{
+				expectedValue.push_back('\0');
+				escapedPadding += "\\x00";
+			}
+			else
+			{
+				expectedValue.push_back(' ');
+				escapedPadding += ' ';
+			}
+		}
+		if (VirtualTerminalObjectType::StringVariable == GetParam())
+		{
+			EXPECT_EQ(expectedValue, std::static_pointer_cast<StringVariable>(object)->get_value());
+		}
+		else if (VirtualTerminalObjectType::OutputString == GetParam())
+		{
+			EXPECT_EQ(expectedValue, std::static_pointer_cast<OutputString>(object)->get_value());
+		}
+		else
+		{
+			EXPECT_EQ(expectedValue, std::static_pointer_cast<InputString>(object)->get_value());
+		}
+		const auto expectedLog = "[VT Server]: Client 129 change string value command for object 4660. Value: " + testCase.second + escapedPadding;
+		EXPECT_NE(logger.logs.end(), std::find(logger.logs.begin(), logger.logs.end(), expectedLog));
+	}
+}
+
+INSTANTIATE_TEST_SUITE_P(StringObjects, VirtualTerminalStringLoggingTest, ::testing::Values(VirtualTerminalObjectType::StringVariable, VirtualTerminalObjectType::OutputString, VirtualTerminalObjectType::InputString));
+
+TEST_F(VirtualTerminalServerMessagingTest, TruncatedInputWarnsWithEscapedValue)
+{
+	VTServerCapturingLogger logger(&discardingLogger);
+	auto serverCF = test_helpers::create_mock_internal_control_function(0x80);
+	auto clientCF = test_helpers::create_mock_control_function(0x81);
+	DerivedTestVTServer server(serverCF);
+	std::string value;
+	std::string escapedValue;
+	for (std::size_t i = 0; i < 44; ++i)
+	{
+		value += std::string("A%\\\0\xDC\n", 6);
+		escapedValue += "A%\\\\\\x00\\xDC\\x0A";
+	}
+	// The warning is logged before transport; this test does not require a successful send.
+	static_cast<void>(server.send_change_string_value_message(0x1234, value, clientCF));
+	const std::string expectedLog = "[VT Server] Truncated user input string value to the maximum of 255. The string was: " + escapedValue;
+	EXPECT_NE(logger.logs.end(), std::find(logger.logs.begin(), logger.logs.end(), expectedLog));
+}
+
+#endif // DISABLE_CAN_STACK_LOGGER
 
 TEST_F(VirtualTerminalServerMessagingTest, MacroExecutesLongMacro)
 {
@@ -3175,6 +4514,45 @@ TEST_F(VirtualTerminalServerBusTest, AudioCommandsAreForwardedToTheApplication)
 	ASSERT_TRUE(audioSignalAnswered);
 	EXPECT_EQ(0x00, audioSignalResponse.data[1]);
 	ASSERT_TRUE(audioVolumeAnswered);
+}
+
+TEST_F(VirtualTerminalServerBusTest, BusyAudioDeviceAnswersControlAudioSignalWithBusy)
+{
+	CANMessageFrame response = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	server->audioDeviceBusy = true;
+	ASSERT_TRUE(send_and_poll({ 0xA3, 0x01, 0x2C, 0x01, 0xE8, 0x03, 0x00, 0x00 }, response));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA3, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_TRUE(server->audioSignals.empty());
+
+	server->audioDeviceBusy = false;
+	ASSERT_TRUE(send_and_poll({ 0xA3, 0x01, 0x2C, 0x01, 0xE8, 0x03, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[1]);
+	EXPECT_EQ(1U, server->audioSignals.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ControlAudioSignalTerminationIsNotSentBeforeVersion4)
+{
+	CANMessageFrame frame = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	testPlugin.clear_queue();
+	EXPECT_FALSE(server->send_control_audio_signal_termination(client));
+	EXPECT_FALSE(poll_for_response(*server, testPlugin, 0x0A, frame));
+}
+
+TEST_F(VirtualTerminalServerBusTest, ControlAudioSignalTerminationIsSentToTheClient)
+{
+	CANMessageFrame frame = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	testPlugin.clear_queue();
+	ASSERT_TRUE(server->send_control_audio_signal_termination(client));
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x0A, frame));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(frame));
+	EXPECT_EQ(client->get_address(), static_cast<std::uint8_t>((frame.identifier >> 8) & 0xFF)); // Destination specific
 }
 
 TEST_F(VirtualTerminalServerBusTest, ScreenCaptureIsAnsweredNotEnabledByDefault)
@@ -3585,6 +4963,244 @@ TEST_F(VirtualTerminalServerMaskChangeMacroTest, ChangeSoftKeyMaskUsesTheVisibil
 	EXPECT_EQ((std::vector<std::uint16_t>{ 10, 12, 13, 16, 17, 18 }), macrosThatRan);
 }
 
+// Working Set 0 (active mask 1000), Data Mask 1000 with Input Boolean 7, Data Mask 1001, Alarm Mask 1002, and Macro 5 that
+// locks Data Mask 1000
+class VirtualTerminalServerMaskLockTest : public VirtualTerminalServerBusTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		server->version = VirtualTerminalBase::VTVersion::Version4;
+
+		std::vector<std::uint8_t> pool = { 0x11 };
+		pool.insert(pool.end(), { 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 }); // Working Set 0
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Data Mask 1000
+		pool.insert(pool.end(), { 0x07, 0x00, 0x07, 0x00, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00 }); // Input Boolean 7
+		pool.insert(pool.end(), { 0xE9, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }); // Data Mask 1001
+		pool.insert(pool.end(), { 0xEA, 0x03, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 }); // Alarm Mask 1002
+		pool.insert(pool.end(), { 0x05, 0x00, 0x1C, 0x08, 0x00, 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }); // Macro 5
+		ASSERT_TRUE(upload_pool(pool));
+		workingSet = server->get_active_working_set();
+		ASSERT_NE(nullptr, workingSet);
+		server->get_on_mask_lock_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t maskID, bool locked) {
+			EXPECT_EQ(workingSet, ws);
+			lockEvents.emplace_back(maskID, locked);
+		});
+		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+		testPlugin.clear_queue();
+	}
+
+	// The 8 data bytes of everything but VT Status messages the VT sent to the clients since the last read, in the order it was sent
+	std::vector<std::vector<std::uint8_t>> read_vt_frames()
+	{
+		std::vector<std::vector<std::uint8_t>> frames;
+		CANMessageFrame frame = {};
+
+		CANNetworkManager::CANNetwork.update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0xFE != frame.data[0]))
+			{
+				frames.push_back(payload_of(frame));
+			}
+		}
+		return frames;
+	}
+
+	std::vector<std::vector<std::uint8_t>> send(std::initializer_list<std::uint8_t> command)
+	{
+		receive_from_client(internalECU, client, command);
+		return read_vt_frames();
+	}
+
+	static std::vector<std::uint8_t> lock_response(std::uint8_t command, std::uint8_t errorCodes)
+	{
+		return { 0xBD, command, errorCodes, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
+	std::vector<std::pair<std::uint16_t, bool>> lockEvents;
+	std::uint32_t repaints = 0;
+};
+
+TEST_F(VirtualTerminalServerMaskLockTest, LockAndUnlockTheVisibleDataMask)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x00) }), send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1001));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true } }), lockEvents);
+
+	repaints = 0;
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x00) }), send({ 0xBD, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+	EXPECT_EQ(1U, repaints);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AMaskThatIsNotVisibleIsNotLockedOrUnlocked)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x01) }), send({ 0xBD, 0x01, 0xE9, 0x03, 0x00, 0x00, 0xFF, 0xFF })); // Data Mask 1001 is not the active mask
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x01) }), send({ 0xBD, 0x01, 0x39, 0x30, 0x00, 0x00, 0xFF, 0xFF })); // No object 12345
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x01) }), send({ 0xBD, 0x01, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x01) }), send({ 0xBD, 0x00, 0xE9, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1001));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, NoMaskIsVisibleWhenTheWorkingSetIsNotActive)
+{
+	// Working set 0 of the first client stays the active one
+	const auto secondClient = test_helpers::force_claim_partnered_control_function(0x82, 0);
+	ASSERT_TRUE(upload_pool({ 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }, secondClient));
+	read_vt_frames();
+
+	receive_from_client(internalECU, secondClient, { 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+	const auto frames = read_vt_frames();
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(lock_response(0x01, 0x01), frames.front());
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, ASecondLockIsIgnored)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x64, 0x00, 0xFF, 0xFF });
+
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x02) }), send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ(1U, lockEvents.size());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, UnlockWithoutALockIsIgnored)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x04) }), send({ 0xBD, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, LockIsIgnoredWhileAnAlarmMaskIsShown)
+{
+	send({ 0xAD, 0x00, 0x00, 0xEA, 0x03, 0xFF, 0xFF, 0xFF }); // Alarm Mask 1002 becomes the active mask
+
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x08) }), send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x01, 0x08) }), send({ 0xBD, 0x01, 0xEA, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AnInvalidCommandIsAnsweredWithAnyOtherError)
+{
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x02, 0x80) }), send({ 0xBD, 0x02, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }));
+	EXPECT_TRUE(lockEvents.empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheLockEndsWhenItsTimeoutExpires)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x64, 0x00, 0xFF, 0xFF }); // 100 ms
+
+	time_source.update_for_ms(85);
+	server->run_update();
+	EXPECT_TRUE(read_vt_frames().empty());
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+
+	time_source.update_for_ms(10);
+	server->run_update();
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x10) }), read_vt_frames());
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, ALockWithoutTimeoutDoesNotExpire)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	// Within the working set maintenance timeout, as no maintenance message is sent
+	time_source.update_for_ms(2500);
+	server->run_update();
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x00) }), send({ 0xBD, 0x00, 0xE8, 0x03, 0xFF, 0xFF, 0xFF, 0xFF }));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheLockEndsWhenTheMaskIsHidden)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xAD, 0x00, 0x00, 0xE9, 0x03, 0xFF, 0xFF, 0xFF }); // Data Mask 1001 becomes the active mask
+
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xAD, frames[0][0]);
+	EXPECT_EQ(lock_response(0x00, 0x20), frames[1]);
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheLockEndsWhenThePoolIsDeleted)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xB2, frames[0][0]);
+	EXPECT_EQ(lock_response(0x00, 0x20), frames[1]);
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, TheApplicationCanReleaseTheLock)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+	repaints = 0;
+
+	EXPECT_TRUE(server->release_mask_lock(workingSet));
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ lock_response(0x00, 0x40) }), read_vt_frames());
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ(1U, repaints);
+	EXPECT_FALSE(server->release_mask_lock(workingSet));
+	EXPECT_TRUE(read_vt_frames().empty());
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, SelectingAnInputObjectEndsTheLock)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xA2, 0x07, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Select Input Boolean 7
+
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xA2, frames[0][0]);
+	EXPECT_EQ(0x00, frames[0][4]);
+	EXPECT_EQ(lock_response(0x00, 0x40), frames[1]);
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+	EXPECT_EQ((std::vector<std::pair<std::uint16_t, bool>>{ { 1000, true }, { 1000, false } }), lockEvents);
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, RemovingTheFocusKeepsTheLock)
+{
+	send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF });
+
+	const auto frames = send({ 0xA2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(0xA2, frames[0][0]);
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AMacroLocksTheMaskWithoutAResponse)
+{
+	const auto frames = send({ 0xBE, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(0xBE, frames[0][0]);
+	EXPECT_TRUE(server->get_is_mask_locked(workingSet, 1000));
+}
+
+TEST_F(VirtualTerminalServerMaskLockTest, AVersion3VTDoesNotAnswer)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+
+	EXPECT_TRUE(send({ 0xBD, 0x01, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xFF }).empty());
+	EXPECT_FALSE(server->get_is_mask_locked(workingSet, 1000));
+}
+
 TEST_F(VirtualTerminalServerBusTest, VersionCommandsCheckTheLabelAndUseTheLastStoredVersionForABlankLabel)
 {
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
@@ -3639,6 +5255,211 @@ TEST_F(VirtualTerminalServerBusTest, VersionCommandsCheckTheLabelAndUseTheLastSt
 	EXPECT_EQ(0x02, invalidDelete); // Version label is not correct or unknown
 	EXPECT_EQ(0x00, blankDelete);
 	EXPECT_EQ(storedLabel, blankDeleteLabel);
+}
+
+class GraphicModeTestVTServer : public DerivedTestVTServer
+{
+public:
+	using DerivedTestVTServer::DerivedTestVTServer;
+
+	GraphicMode get_graphic_mode() const override
+	{
+		return graphicMode;
+	}
+
+	GraphicMode graphicMode = GraphicMode::TwoHundredFiftySixColour;
+};
+
+// Working Set 0 (active mask 1000), Data Mask 1000, Macro 5 that selects Colour Map 10, Working Set Special Controls 20,
+// and the Colour Maps 10 (256 entries, swaps colours 0 and 1), 11 (16 entries, maps 15 to 20), 12 (16 entries, swaps 0 and 1) and 13 (2 entries, swaps 0 and 1)
+class VirtualTerminalServerSelectColourMapTest : public VirtualTerminalServerBusTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		server.reset();
+		graphicModeServer = new GraphicModeTestVTServer(internalECU);
+		server.reset(graphicModeServer);
+		server->initialize();
+		serverToDrain = server.get();
+		server->version = VirtualTerminalBase::VTVersion::Version4;
+
+		std::vector<std::uint8_t> pool = { 0x11 };
+		pool.insert(pool.end(), { 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 }); // Working Set 0
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }); // Data Mask 1000
+		pool.insert(pool.end(), { 0x05, 0x00, 0x1C, 0x08, 0x00, 0xBA, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Macro 5
+		pool.insert(pool.end(), { 0x14, 0x00, 0x2F, 0x05, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 }); // Working Set Special Controls 20
+		add_colour_map(pool, 10, 256, { 1, 0 });
+		add_colour_map(pool, 11, 16, { 0, 1 }, 20);
+		add_colour_map(pool, 12, 16, { 1, 0 });
+		add_colour_map(pool, 13, 2, { 1, 0 });
+		ASSERT_TRUE(upload_pool(pool));
+		workingSet = server->get_active_working_set();
+		ASSERT_NE(nullptr, workingSet);
+		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+		testPlugin.clear_queue();
+	}
+
+	// Maps each index to itself, except the first ones and, if lastIndexValue is not 15, index 15
+	static void add_colour_map(std::vector<std::uint8_t> &pool, std::uint8_t objectID, std::uint16_t numberOfIndexes, std::initializer_list<std::uint8_t> firstIndexes, std::uint8_t lastIndexValue = 15)
+	{
+		pool.insert(pool.end(), { objectID, 0x00, 0x27, static_cast<std::uint8_t>(numberOfIndexes & 0xFF), static_cast<std::uint8_t>(numberOfIndexes >> 8) });
+		for (std::uint16_t i = 0; i < numberOfIndexes; i++)
+		{
+			std::uint8_t value = static_cast<std::uint8_t>(i);
+			if (i < firstIndexes.size())
+			{
+				value = *(firstIndexes.begin() + i);
+			}
+			else if (15 == i)
+			{
+				value = lastIndexValue;
+			}
+			pool.push_back(value);
+		}
+	}
+
+	// Sends the command and returns the 8 data bytes of everything but VT Status messages the VT sent to the clients
+	std::vector<std::vector<std::uint8_t>> send(std::initializer_list<std::uint8_t> command)
+	{
+		std::vector<std::vector<std::uint8_t>> frames;
+		CANMessageFrame frame = {};
+
+		receive_from_client(internalECU, client, command);
+		CANNetworkManager::CANNetwork.update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0xFE != frame.data[0]))
+			{
+				frames.push_back(payload_of(frame));
+			}
+		}
+		return frames;
+	}
+
+	std::vector<std::vector<std::uint8_t>> select(std::uint16_t objectID)
+	{
+		return send({ 0xBA, static_cast<std::uint8_t>(objectID & 0xFF), static_cast<std::uint8_t>(objectID >> 8), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	static std::vector<std::vector<std::uint8_t>> response(std::uint16_t objectID, std::uint8_t errorCodes)
+	{
+		return { { 0xBA, static_cast<std::uint8_t>(objectID & 0xFF), static_cast<std::uint8_t>(objectID >> 8), errorCodes, 0xFF, 0xFF, 0xFF, 0xFF } };
+	}
+
+	std::uint16_t special_controls_colour_map()
+	{
+		return std::static_pointer_cast<WorkingSetSpecialControlsObject>(workingSet->get_object_by_id(20))->get_colour_map_object_id();
+	}
+
+	GraphicModeTestVTServer *graphicModeServer = nullptr;
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
+	std::uint32_t repaints = 0;
+};
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, SelectsAColourMapAndRepaints)
+{
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+
+	EXPECT_EQ(response(10, 0x00), select(10));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(1));
+	EXPECT_EQ(2, workingSet->get_mapped_colour_index(2));
+	EXPECT_EQ(255, workingSet->get_mapped_colour_index(255));
+	EXPECT_EQ(1.0f, workingSet->get_colour(0).r); // White
+	EXPECT_EQ(0.0f, workingSet->get_colour(1).r); // Black
+	EXPECT_EQ(1U, repaints);
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map()); // Only from VT version 6 on
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, NullRestoresTheDefaultColourMapping)
+{
+	select(10);
+
+	EXPECT_EQ(response(NULL_OBJECT_ID, 0x00), select(NULL_OBJECT_ID));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0.0f, workingSet->get_colour(0).r);
+	EXPECT_EQ(2U, repaints);
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AnUnknownObjectOrAnObjectThatIsNoColourMapIsAnInvalidObjectID)
+{
+	select(10);
+
+	EXPECT_EQ(response(77, 0x01), select(77));
+	EXPECT_EQ(response(1000, 0x01), select(1000));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1U, repaints);
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AColourMapWithFewerEntriesThanTheVTHasColoursIsInvalid)
+{
+	EXPECT_EQ(response(12, 0x02), select(12));
+	EXPECT_EQ(response(13, 0x02), select(13));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0U, repaints);
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, A16ColourVTChecksTheFirst16EntriesOnly)
+{
+	graphicModeServer->graphicMode = VirtualTerminalBase::GraphicMode::SixteenColour;
+
+	EXPECT_EQ(response(11, 0x02), select(11)); // Maps colour 15 to 20, which this VT does not have
+	EXPECT_EQ(response(13, 0x02), select(13));
+	EXPECT_EQ(response(12, 0x00), select(12));
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(response(10, 0x00), select(10));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AMonochromeVTAcceptsATwoEntryColourMap)
+{
+	graphicModeServer->graphicMode = VirtualTerminalBase::GraphicMode::Monochrome;
+
+	EXPECT_EQ(response(13, 0x00), select(13));
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(1));
+	EXPECT_EQ(2, workingSet->get_mapped_colour_index(2));
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AMacroSelectsAColourMapWithoutAResponse)
+{
+	const auto frames = send({ 0xBE, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ(0xBE, frames[0][0]);
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AVersion6VTUpdatesTheWorkingSetSpecialControls)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+
+	EXPECT_EQ(response(10, 0x00), select(10));
+	EXPECT_EQ(10, special_controls_colour_map());
+	EXPECT_EQ(response(NULL_OBJECT_ID, 0x00), select(NULL_OBJECT_ID));
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, AVersion3VTDoesNotAnswer)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+
+	EXPECT_TRUE(select(10).empty());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+}
+
+TEST_F(VirtualTerminalServerSelectColourMapTest, DeletingTheObjectPoolRestoresTheDefaultColourMapping)
+{
+	select(10);
+
+	send({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
 }
 
 TEST_F(VirtualTerminalServerMessagingTest, MacroWithMoreThan255CommandsRunsAllOfThem)
@@ -3899,9 +5720,64 @@ TEST_F(VirtualTerminalServerOpenInputTest, PoolUpdateCannotGiveTheWorkingSetIdTo
 	// Number Variable 31, then a Number Variable with the Working Set's ID
 	send_pool_update({ 0x1F, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00 });
 
-	EXPECT_FALSE(pool_update_succeeded());
-	ASSERT_NE(nullptr, workingSet->get_working_set_object());
-	EXPECT_EQ(VirtualTerminalObjectType::WorkingSet, workingSet->get_working_set_object()->get_object_type());
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x01, response.data[1]); // There are errors in the object pool
+	// The faulting object is the Number Variable that would replace the Working Set
+	EXPECT_EQ(0, response.data[4] | (response.data[5] << 8));
+	// The failed update deleted the whole pool, so no object has the Working Set's ID
+	EXPECT_EQ(nullptr, workingSet->get_working_set_object());
+	EXPECT_EQ(nullptr, workingSet->get_object_by_id(0));
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, PoolUpdateCannotChangeTheTypeOfAnUnreferencedObject)
+{
+	// Number Variables 31 and 32, which no other object refers to
+	send_pool_update({ 0x1F, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x07, 0x00, 0x00, 0x00, 0x20, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x08, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(pool_update_succeeded());
+	ASSERT_NE(nullptr, workingSet->get_object_by_id(32));
+
+	// Number Variable 32 again, then a String Variable "AB" with ID 31. The pool would still be valid, so only the replaced type is wrong
+	send_pool_update({ 0x20, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x09, 0x00, 0x00, 0x00, 0x1F, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::StringVariable), 0x02, 0x00, 0x41, 0x42 });
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x01, response.data[1]); // There are errors in the object pool
+	EXPECT_EQ(31, response.data[4] | (response.data[5] << 8)); // The String Variable is the faulting object
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, AFailedUpdateDeletesThePoolAndTheWorkingSetCanTransferItAgain)
+{
+	std::vector<std::string> order;
+	server->onObjectPoolDeleted = [&](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> deleted) {
+		order.push_back(describe_hook_call("deleted", deleted));
+	};
+	server->onSuspendWorkingSet = [&](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> suspended) {
+		order.push_back(describe_hook_call("suspended", suspended));
+	};
+
+	// Container 6 with child 7, then object 7 of an unknown type
+	send_pool_update({ 0x06, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::Container), 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x01, response.data[1]); // Error in object pool
+	EXPECT_EQ(6, response.data[2] | (response.data[3] << 8)); // Parent of the faulting object
+	EXPECT_EQ(7, response.data[4] | (response.data[5] << 8)); // Faulting object
+	EXPECT_EQ(0x0C, response.data[6]); // Any other error, and the pool was deleted
+
+	// The pool from before the update is gone too, and the working set is no longer active (ISO 11783-6:2018 C.2.6)
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	EXPECT_FALSE(workingSet->get_any_object_pools());
+	EXPECT_EQ(nullptr, workingSet->get_object_by_id(20));
+	EXPECT_EQ((std::vector<std::string>{ describe_hook_call("deleted", workingSet), describe_hook_call("suspended", workingSet) }), order);
+
+	// The working set transfers its pool again from the start (C.2.2 c) 4))
+	receive_tp_from_client(internalECU, client, SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x00, response.data[1]);
+	EXPECT_NE(nullptr, workingSet->get_working_set_object());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, DisablingTheOpenInputIsRefused)
@@ -4006,7 +5882,7 @@ TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheActiveMaskAbortsTheOpenInp
 
 	const auto frames = send({ 0xAD, 0x00, 0x00, 0xEA, 0x03, 0xFF, 0xFF, 0xFF }); // Change the active mask to Data Mask 1002, which shows Input Number 20 too
 
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x04, 0xAD }), functions_of(frames));
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x04, 0x03, 0xAD }), functions_of(frames));
 	EXPECT_EQ(20, frames[0].data[1]);
 	EXPECT_EQ(0x00, frames[0].data[3]);
 	EXPECT_EQ(20, frames[1].data[1]);
@@ -4051,6 +5927,41 @@ TEST_F(VirtualTerminalServerOpenInputTest, HidingAContainerThatDoesNotHoldTheFoc
 	EXPECT_EQ(11, workingSet->get_object_focus());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, CommandsThatRepeatTheCurrentStateDoNotRepaint)
+{
+	std::uint32_t repaints = 0;
+	server->get_on_repaint_event_dispatcher().add_listener([&repaints](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+
+	// Working sets often send their state cyclically, so most of these commands change nothing
+	const auto showShownFrames = send({ 0xA0, 0x0A, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }); // Show Container 10, which is shown
+	EXPECT_EQ(0U, repaints);
+	const auto hideFrames = send({ 0xA0, 0x0A, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Hide Container 10
+	EXPECT_EQ(1U, repaints);
+	const auto hideHiddenFrames = send({ 0xA0, 0x0A, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Hide Container 10 again
+	EXPECT_EQ(1U, repaints);
+	const auto sameValueFrames = send({ 0xA8, 0x14, 0x00, 0xFF, 0x05, 0x00, 0x00, 0x00 }); // Set Input Number 20 to 5, its value
+	EXPECT_EQ(1U, repaints);
+	const auto newValueFrames = send({ 0xA8, 0x14, 0x00, 0xFF, 0x07, 0x00, 0x00, 0x00 }); // Set Input Number 20 to 7
+	EXPECT_EQ(2U, repaints);
+	const auto repeatedValueFrames = send({ 0xA8, 0x14, 0x00, 0xFF, 0x07, 0x00, 0x00, 0x00 }); // Set Input Number 20 to 7 again
+	EXPECT_EQ(2U, repaints);
+
+	// Every command is still answered without an error
+	for (const auto &frames : { showShownFrames, hideFrames, hideHiddenFrames })
+	{
+		ASSERT_FALSE(frames.empty());
+		EXPECT_EQ(0xA0, frames[0].data[0]);
+		EXPECT_EQ(0x00, frames[0].data[4]);
+	}
+	for (const auto &frames : { sameValueFrames, newValueFrames, repeatedValueFrames })
+	{
+		ASSERT_EQ((std::vector<std::uint8_t>{ 0xA8 }), functions_of(frames));
+		EXPECT_EQ(0x00, frames[0].data[3]);
+	}
+	EXPECT_TRUE(std::static_pointer_cast<Container>(workingSet->get_object_by_id(10))->get_hidden());
+	EXPECT_EQ(7U, input_number_value());
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, ChangingTheSoftKeyMaskDeselectsTheFocusedKey)
 {
 	workingSet->set_object_focus(501);
@@ -4087,7 +5998,7 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingTheOpenInputInAPoolUpdateAbo
 	ASSERT_TRUE(pool_update_succeeded());
 	const auto frames = read_vt_frames();
 
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x04 }), functions_of(frames));
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x04, 0x03 }), functions_of(frames));
 	EXPECT_EQ(20, frames[0].data[1]);
 	EXPECT_EQ(0x00, frames[0].data[3]);
 	EXPECT_EQ(20, frames[1].data[1]);
@@ -4175,7 +6086,7 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingTheListItemThatHoldsTheOpenI
 
 	const auto frames = send({ 0xB1, 0x28, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Set item 0 of Output List 40 to empty
 
-	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1, 0x03, 0x04 }), functions_of(frames));
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1, 0x04, 0x03 }), functions_of(frames));
 	EXPECT_EQ(20, frames[2].data[1]);
 	EXPECT_EQ(1, server->abortInputCount);
 	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
@@ -4191,6 +6102,33 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingAListItemThatDoesNotHoldTheO
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
 	EXPECT_EQ(0, server->abortInputCount);
 	EXPECT_EQ(11, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ChangingAListItemOfTheOpenInputListIsAccepted)
+{
+	// Container 12 on Data Mask 1000 now holds Input List 50 (variable 30, value 0) with the items Container 10 and empty
+	send_pool_update({ 0x0C, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0x0A, 0x0A, 0x00, 0x0A, 0x00, 0x1E, 0x00, 0x00, 0x02, 0x01, 0x00, 0x0A, 0x00, 0xFF, 0xFF });
+	ASSERT_TRUE(pool_update_succeeded());
+	testPlugin.clear_queue();
+	open_input(50);
+
+	auto frames = send({ 0xB1, 0x32, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Set item 0 of Input List 50 to empty
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x32, frames[0].data[1]);
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(0xFF, frames[0].data[4]);
+	EXPECT_EQ(0xFF, frames[0].data[5]);
+	EXPECT_EQ(0x00, frames[0].data[6]); // No error, also in VT version 4
+	auto inputList = std::static_pointer_cast<InputList>(workingSet->get_object_by_id(50));
+	EXPECT_EQ(NULL_OBJECT_ID, inputList->get_child_id(0));
+	EXPECT_EQ(50, workingSet->get_object_open_for_input());
+
+	frames = send({ 0xB1, 0x32, 0x00, 0x01, 0x0A, 0x00, 0xFF, 0xFF }); // Set the empty item 1 of Input List 50 to Container 10
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[6]);
+	EXPECT_EQ(10, inputList->get_child_id(1));
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, CommandsAreOnlyProcessedInUpdate)
@@ -4278,6 +6216,85 @@ TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWithTheOpenOptionIsRefus
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
 	EXPECT_EQ(0x20, frames[0].data[4]); // Invalid option value
 	EXPECT_EQ(11, workingSet->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectIsClosedByTheESCCommand)
+{
+	bool openRequested = false;
+	server->get_on_focus_object_event_dispatcher().add_listener([&openRequested](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool openForInput) {
+		openRequested = openForInput;
+	});
+
+	const auto openFrames = send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+	const std::uint16_t openAfterSelect = workingSet->get_object_open_for_input();
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(openFrames));
+	EXPECT_EQ(0x02, openFrames[0].data[3]); // Opened for edit
+	EXPECT_EQ(0x00, openFrames[0].data[4]);
+	EXPECT_TRUE(openRequested);
+	EXPECT_EQ(20, openAfterSelect);
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x92 }), functions_of(escFrames));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames[1]));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ESCCommandClosesAnInputTheApplicationDidNotAbort)
+{
+	server->abortInputFindsNothing = true;
+	send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const std::uint16_t openAfterESC = workingSet->get_object_open_for_input();
+	const auto selectFrames = send({ 0xA2, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Boolean 11
+
+	ASSERT_FALSE(escFrames.empty());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames.back()));
+	EXPECT_EQ(NULL_OBJECT_ID, openAfterESC);
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(selectFrames));
+	EXPECT_EQ(0x00, selectFrames[0].data[4]); // Not refused because another field is open
+	EXPECT_EQ(11, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectCannotBeDisabled)
+{
+	send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+
+	const auto frames = send({ 0xA1, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Disable it
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA1 }), functions_of(frames));
+	EXPECT_EQ(0x08, frames[0].data[4]); // Input object is being modified
+	EXPECT_TRUE(std::static_pointer_cast<InputNumber>(workingSet->get_object_by_id(20))->get_option2(InputNumber::Options2::Enabled));
+	EXPECT_EQ(20, workingSet->get_object_focus());
+	EXPECT_EQ(20, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputTheApplicationDoesNotOpenIsReportedSelected)
+{
+	server->get_on_focus_object_event_dispatcher().add_listener([](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t, bool) {
+		ws->set_object_open_for_input(NULL_OBJECT_ID);
+	});
+
+	const auto frames = send({ 0xA2, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Boolean 11 for data input
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x01, frames[0].data[3]); // Selected
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(11, workingSet->get_object_focus());
+	ASSERT_FALSE(escFrames.empty());
+	EXPECT_EQ(0x92, escFrames.back().data[0]);
+	EXPECT_EQ(0x01, escFrames.back().data[3]); // No input field is open
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectInputObjectWithTheFocusOptionOpensNoInput)
+{
+	const auto frames = send({ 0xA2, 0x14, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Select Input Number 20
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x01, frames[0].data[3]); // Selected
+	EXPECT_EQ(20, workingSet->get_object_focus());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueLongerThanTheObjectIsRefused)
@@ -4622,4 +6639,37 @@ TEST(VirtualTerminalServerManagedWorkingSetTest, ALaterTransferCannotReplaceAnOb
 	EXPECT_EQ(0, workingSet.get_object_pool_faulting_parent_object_id());
 	EXPECT_EQ(objectsBefore, workingSet.get_object_tree());
 	EXPECT_EQ(VirtualTerminalObjectType::Container, workingSet.get_object_by_id(2000)->get_object_type());
+}
+
+namespace
+{
+	/// @brief A test server that records when its own destructor runs
+	class DestructionRecordingVTServer : public DerivedTestVTServer
+	{
+	public:
+		DestructionRecordingVTServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse, bool &destroyedFlag) :
+		  DerivedTestVTServer(controlFunctionToUse),
+		  destroyed(destroyedFlag)
+		{
+		}
+
+		~DestructionRecordingVTServer() override
+		{
+			destroyed = true;
+		}
+
+	private:
+		bool &destroyed;
+		std::uint64_t extraMember = 0; ///< Makes this class larger than its base, as a VT application's server class usually is
+	};
+}
+
+TEST(VirtualTerminalServerTest, DeletingAServerThroughABasePointerRunsTheDerivedDestructor)
+{
+	static_assert(std::has_virtual_destructor<VirtualTerminalServer>::value, "Applications derive their VT from VirtualTerminalServer");
+
+	bool destroyed = false;
+	std::unique_ptr<VirtualTerminalServer> server(new DestructionRecordingVTServer(test_helpers::create_mock_internal_control_function(0x80), destroyed));
+	server.reset();
+	EXPECT_TRUE(destroyed);
 }

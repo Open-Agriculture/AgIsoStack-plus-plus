@@ -71,6 +71,9 @@ namespace test_helpers
 		auto addressClaimedFuture = std::async(std::launch::async, [&internalECU, &time_source]() {
 			while (!internalECU->get_address_valid())
 				time_source.update_for_ms(100);
+			// Let the silence after the address claim pass, so that the test's messages go out at once
+			while (internalECU->is_in_post_claim_quiet_period())
+				time_source.update_for_ms(10);
 		});
 
 		// If this fails, probably the update thread is not started

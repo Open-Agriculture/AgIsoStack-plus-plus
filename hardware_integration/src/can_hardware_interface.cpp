@@ -37,6 +37,7 @@ namespace isobus
 	Mutex CANHardwareInterface::hardwareChannelsMutex;
 	Mutex CANHardwareInterface::updateMutex;
 	std::atomic_bool CANHardwareInterface::started = { false };
+	std::atomic_bool CANHardwareInterface::transmitBeforeStartLogged = { false };
 
 	CANHardwareInterface CANHardwareInterface::SINGLETON;
 
@@ -306,6 +307,7 @@ namespace isobus
 			}
 		}
 
+		transmitBeforeStartLogged = false;
 		started = true;
 		return retVal;
 	}
@@ -343,7 +345,12 @@ namespace isobus
 	{
 		if (!started)
 		{
-			LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started.");
+			// Applications usually keep sending periodic messages while the interface is stopped, for example after
+			// their adapter was unplugged, so this is logged once until the next start.
+			if (!transmitBeforeStartLogged.exchange(true))
+			{
+				LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started. Further messages are dropped without logging until it is started.");
+			}
 			return false;
 		}
 
