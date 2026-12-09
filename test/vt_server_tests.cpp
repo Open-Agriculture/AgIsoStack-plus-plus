@@ -53,9 +53,17 @@ public:
 	{
 	}
 
-	bool get_is_enough_memory(std::uint32_t) const override
+	bool get_is_enough_memory(std::uint32_t requestedMemory) const override
 	{
-		return true;
+		return requestedMemory <= availableMemory;
+	}
+
+	bool reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) override
+	{
+		reservingWorkingSets.push_back(workingSet);
+		objectsWhenReserving.push_back(workingSet->get_object_tree().size());
+		parsesFinishedWhenReserving.push_back(parsedWorkingSets.size());
+		return reserveSucceeds;
 	}
 
 	VTVersion get_version() const override
@@ -337,6 +345,11 @@ public:
 	std::vector<std::uint8_t> versionToLoad;
 	VTVersion version = VTVersion::Version3;
 	bool saveSucceeds = true;
+	std::uint32_t availableMemory = 0xFFFFFFFF;
+	bool reserveSucceeds = true;
+	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> reservingWorkingSets;
+	std::vector<std::size_t> objectsWhenReserving; ///< The size of the object tree that reserve_object_pool_memory() saw
+	std::vector<std::size_t> parsesFinishedWhenReserving; ///< The object_pool_parse_finished() calls before reserve_object_pool_memory()
 	bool deleteSucceeds = true;
 	std::uint8_t deletedAllVersionsLabelLength = 0;
 	std::vector<std::array<std::uint8_t, 32>> extendedVersions;
@@ -963,6 +976,122 @@ TEST_F(VirtualTerminalServerBusTest, DroppedObjectPoolTransferFailsEndOfObjectPo
 	EXPECT_EQ(1U, server->deletedObjectPools.size());
 	EXPECT_TRUE(server->parsedWorkingSets.empty());
 	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetMemoryResponseReportsNotEnoughMemoryAboveTheApplicationLimit)
+{
+	server->availableMemory = 0x1000;
+	CANMessageFrame response = {};
+
+	ASSERT_TRUE(send_and_poll({ 0xC0, 0xFF, 0x00, 0x10, 0x00, 0x00, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[2]); // There can be enough memory
+	testPlugin.clear_queue();
+	ASSERT_TRUE(send_and_poll({ 0xC0, 0xFF, 0x01, 0x10, 0x00, 0x00, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x01, response.data[2]); // There is not enough memory available
+}
+
+TEST_F(VirtualTerminalServerBusTest, ReserveObjectPoolMemoryIsCalledWithTheParsedObjectsBeforeTheResponse)
+{
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+
+	ASSERT_EQ(1U, server->reservingWorkingSets.size());
+	EXPECT_EQ(server->managedWorkingSetList.front(), server->reservingWorkingSets.front());
+	EXPECT_EQ(2U, server->objectsWhenReserving.front()); // The Working Set and its Object Pointer
+	EXPECT_EQ(0U, server->parsesFinishedWhenReserving.front());
+	EXPECT_TRUE(server->suspensions.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolReportsOutOfMemoryAndDeletesThePoolWhenMemoryCanNotBeReserved)
+{
+	server->reserveSucceeds = false;
+	EXPECT_FALSE(upload_pool(SELECTABLE_OBJECT_POOL));
+	server->run_update();
+
+	// The End of Object Pool response that upload_pool() found
+	ASSERT_EQ(1U, server->reservingWorkingSets.size());
+	ASSERT_EQ(1U, server->parseResults.size());
+	EXPECT_FALSE(server->parseResults.front());
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+}
+
+TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsOutOfMemoryWhenMemoryCanNotBeReserved)
+{
+	server->reserveSucceeds = false;
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_tp_from_client(internalECU, client, SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x02, response.data[1]); // VT ran out of memory during transfer
+	EXPECT_EQ(NULL_OBJECT_ID, response.data[2] | (response.data[3] << 8));
+	EXPECT_EQ(NULL_OBJECT_ID, response.data[4] | (response.data[5] << 8));
+	EXPECT_EQ(0x08, response.data[6]); // Object pool was deleted from volatile memory
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateThatCanNotReserveMemoryDeletesTheWholePool)
+{
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	ASSERT_NE(nullptr, server->get_active_working_set());
+	server->reserveSucceeds = false;
+
+	// A Number Variable added at runtime
+	receive_from_client(internalECU, client, { 0x11, 0x00, 0xF0, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	server->run_update();
+
+	EXPECT_EQ(0x02, response.data[1]);
+	EXPECT_EQ(0x08, response.data[6]);
+	ASSERT_EQ(2U, server->objectsWhenReserving.size());
+	EXPECT_EQ(3U, server->objectsWhenReserving.back()); // The update and the pool from before
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(0xF000));
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+}
+
+TEST_F(VirtualTerminalServerBusTest, UploadWorksAgainAfterMemoryCouldNotBeReserved)
+{
+	server->reserveSucceeds = false;
+	EXPECT_FALSE(upload_pool(SELECTABLE_OBJECT_POOL));
+	server->reserveSucceeds = true;
+
+	EXPECT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(1U, server->suspensions.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, LoadVersionResponseReportsInsufficientMemoryAndDeletesThePoolWhenMemoryCanNotBeReserved)
+{
+	load_vt3_pool_into_server();
+	server->reserveSucceeds = false;
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	testPlugin.clear_queue();
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, response));
+	EXPECT_EQ(0x04, response.data[5]); // Insufficient memory available
+	server->run_update();
+
+	EXPECT_EQ(1U, server->reservingWorkingSets.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_FALSE(server->managedWorkingSetList.front()->get_was_object_pool_loaded_from_non_volatile_memory());
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+
+	// No End of Object Pool response is sent for it
+	EXPECT_FALSE(poll_for_response(*server, testPlugin, 0x12, response, 5));
 }
 
 TEST_F(VirtualTerminalServerBusTest, UploadWorksAgainAfterADroppedTransferFailed)
