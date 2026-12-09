@@ -1,6 +1,7 @@
 #include <array>
 #include <atomic>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -971,7 +972,7 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC2, true);
 		protocolUnderTest.set_diagnostic_trouble_code_active(testDTC3, true);
 		testFrame.dataLength = 3;
-		testFrame.identifier = 0x18EAAAAB;
+		testFrame.identifier = 0x18EAFFAB; // A global request, so the multi-frame DM1 is a BAM
 		testFrame.data[0] = 0xCA;
 		testFrame.data[1] = 0xFE;
 		testFrame.data[2] = 0x00;
@@ -1047,7 +1048,7 @@ TEST_F(DiagnosticProtocolTest, MessageEncoding)
 		}
 
 		testFrame.dataLength = 3;
-		testFrame.identifier = 0x18EAAAAB;
+		testFrame.identifier = 0x18EAFFAB; // A global request, so the multi-frame DM2 is a BAM
 		testFrame.data[0] = 0xCB;
 		testFrame.data[1] = 0xFE;
 		testFrame.data[2] = 0x00;
@@ -1723,6 +1724,183 @@ TEST_F(DiagnosticProtocolTest, MultiFrameRepliesGoToTheGlobalAddressOnlyForAGlob
 	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
 }
 
+TEST_F(DiagnosticProtocolTest, BackToBackDirectedRequestsEachGetTheirOwnReply)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto TestInternalECU = test_helpers::claim_internal_control_function(0xF0, 0, time_source);
+	auto FirstRequester = test_helpers::force_claim_partnered_control_function(0xF1, 0);
+	auto SecondRequester = test_helpers::force_claim_partnered_control_function(0xF2, 0);
+	DiagnosticProtocol protocolUnderTest(TestInternalECU);
+	protocolUnderTest.initialize();
+	protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::PartNumber, "Part 12345");
+	protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "Serial 67890");
+
+	CANMessageFrame frame = {};
+	while (testPlugin.read_frame(frame))
+	{
+	}
+
+	// Both requests arrive before the protocol gets to answer the first one
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFDC5, FirstRequester, TestInternalECU));
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFDC5, SecondRequester, TestInternalECU));
+	CANNetworkManager::CANNetwork.update();
+	protocolUnderTest.update();
+	time_source.update_for_ms(5);
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(5);
+
+	constexpr std::uint8_t RTS = 0x10;
+	bool firstGotRTS = false;
+	bool secondGotRTS = false;
+	while (testPlugin.read_frame(frame))
+	{
+		const std::uint32_t transferredPGN = static_cast<std::uint32_t>(frame.data[5]) |
+		  (static_cast<std::uint32_t>(frame.data[6]) << 8) |
+		  (static_cast<std::uint32_t>(frame.data[7]) << 16);
+		if ((0xEC == ((frame.identifier >> 16) & 0xFF)) && (RTS == frame.data[0]) && (0xFDC5 == transferredPGN))
+		{
+			firstGotRTS = firstGotRTS || (0xF1 == ((frame.identifier >> 8) & 0xFF));
+			secondGotRTS = secondGotRTS || (0xF2 == ((frame.identifier >> 8) & 0xFF));
+		}
+	}
+
+	protocolUnderTest.terminate();
+	CANHardwareInterface::stop();
+
+	EXPECT_TRUE(firstGotRTS);
+	EXPECT_TRUE(secondGotRTS);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(SecondRequester);
+	CANNetworkManager::CANNetwork.deactivate_control_function(FirstRequester);
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
+}
+
+TEST_F(DiagnosticProtocolTest, GlobalAndDirectedRequestsForTheSameMessageAreBothAnswered)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto TestInternalECU = test_helpers::claim_internal_control_function(0xD0, 0, time_source);
+	auto GlobalRequester = test_helpers::force_claim_partnered_control_function(0xD1, 0);
+	auto DirectedRequester = test_helpers::force_claim_partnered_control_function(0xD2, 0);
+	DiagnosticProtocol protocolUnderTest(TestInternalECU);
+	protocolUnderTest.initialize();
+	protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::PartNumber, "Part 12345");
+	protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "Serial 67890");
+
+	CANMessageFrame frame = {};
+	while (testPlugin.read_frame(frame))
+	{
+	}
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFDC5, GlobalRequester, nullptr));
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFDC5, DirectedRequester, TestInternalECU));
+	CANNetworkManager::CANNetwork.update();
+	protocolUnderTest.update();
+	time_source.update_for_ms(5);
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(5);
+
+	constexpr std::uint8_t BAM = 0x20;
+	constexpr std::uint8_t RTS = 0x10;
+	bool foundBAM = false;
+	bool directedGotRTS = false;
+	while (testPlugin.read_frame(frame))
+	{
+		const std::uint32_t transferredPGN = static_cast<std::uint32_t>(frame.data[5]) |
+		  (static_cast<std::uint32_t>(frame.data[6]) << 8) |
+		  (static_cast<std::uint32_t>(frame.data[7]) << 16);
+		if ((0xEC == ((frame.identifier >> 16) & 0xFF)) && (0xFDC5 == transferredPGN))
+		{
+			foundBAM = foundBAM || ((BAM == frame.data[0]) && (0xFF == ((frame.identifier >> 8) & 0xFF)));
+			directedGotRTS = directedGotRTS || ((RTS == frame.data[0]) && (0xD2 == ((frame.identifier >> 8) & 0xFF)));
+		}
+	}
+
+	protocolUnderTest.terminate();
+	CANHardwareInterface::stop();
+
+	EXPECT_TRUE(foundBAM);
+	EXPECT_TRUE(directedGotRTS);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(DirectedRequester);
+	CANNetworkManager::CANNetwork.deactivate_control_function(GlobalRequester);
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
+}
+
+TEST_F(DiagnosticProtocolTest, RetriedDirectedReplyStaysDirected)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto TestInternalECU = test_helpers::claim_internal_control_function(0xD3, 0, time_source);
+	auto Requester = test_helpers::force_claim_partnered_control_function(0xD4, 0);
+	DiagnosticProtocol protocolUnderTest(TestInternalECU);
+	protocolUnderTest.initialize();
+	protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::PartNumber, "Part 12345");
+	protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "Serial 67890");
+
+	CANMessageFrame frame = {};
+	while (testPlugin.read_frame(frame))
+	{
+	}
+
+	// The unanswered RTS keeps its session open, so the reply to the second request has to wait for it to time out
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFDC5, Requester, TestInternalECU));
+	CANNetworkManager::CANNetwork.update();
+	protocolUnderTest.update();
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xFDC5, Requester, TestInternalECU));
+	CANNetworkManager::CANNetwork.update();
+
+	constexpr std::uint8_t BAM = 0x20;
+	constexpr std::uint8_t RTS = 0x10;
+	std::uint32_t numberOfRTS = 0;
+	bool foundBAM = false;
+	for (std::uint32_t i = 0; i < 30; i++)
+	{
+		protocolUnderTest.update();
+		time_source.update_for_ms(100);
+
+		while (testPlugin.read_frame(frame))
+		{
+			const std::uint32_t transferredPGN = static_cast<std::uint32_t>(frame.data[5]) |
+			  (static_cast<std::uint32_t>(frame.data[6]) << 8) |
+			  (static_cast<std::uint32_t>(frame.data[7]) << 16);
+			if ((0xEC == ((frame.identifier >> 16) & 0xFF)) && (0xFDC5 == transferredPGN))
+			{
+				foundBAM = foundBAM || (BAM == frame.data[0]);
+				if ((RTS == frame.data[0]) && (0xD4 == ((frame.identifier >> 8) & 0xFF)))
+				{
+					numberOfRTS++;
+				}
+			}
+		}
+	}
+
+	protocolUnderTest.terminate();
+	CANHardwareInterface::stop();
+
+	EXPECT_EQ(2, numberOfRTS);
+	EXPECT_FALSE(foundBAM);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(Requester);
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
+}
+
 /// @brief Requests a PGN from the protocol and returns the frame it sends with that PGN
 static bool request_and_read_single_frame(DiagnosticProtocol &protocol,
                                           VirtualCANPlugin &plugin,
@@ -1912,7 +2090,7 @@ public:
 		testPlugin.open();
 
 		CANHardwareInterface::set_number_of_can_channels(1);
-		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::assign_can_channel_frame_handler(0, transmittingPlugin);
 		CANHardwareInterface::start(false);
 
 		internalECU = test_helpers::claim_internal_control_function(0xC0, 0, time_source);
@@ -1946,18 +2124,47 @@ public:
 		return found;
 	}
 
-	void request_dm2()
+	std::vector<CANMessageFrame> read_all_frames()
+	{
+		std::vector<CANMessageFrame> frames;
+		CANMessageFrame frame = {};
+		while (testPlugin.read_frame(frame))
+		{
+			frames.push_back(frame);
+		}
+		return frames;
+	}
+
+	static bool contains_tp_connection_frame(const std::vector<CANMessageFrame> &frames, std::uint8_t controlByte, std::uint32_t transferredPGN, std::uint8_t destinationAddress)
+	{
+		bool found = false;
+		for (const auto &frame : frames)
+		{
+			const std::uint32_t framePGN = static_cast<std::uint32_t>(frame.data[5]) |
+			  (static_cast<std::uint32_t>(frame.data[6]) << 8) |
+			  (static_cast<std::uint32_t>(frame.data[7]) << 16);
+			found = found || ((0xEC == ((frame.identifier >> 16) & 0xFF)) && (controlByte == frame.data[0]) && (transferredPGN == framePGN) && (destinationAddress == ((frame.identifier >> 8) & 0xFF)));
+		}
+		return found;
+	}
+
+	void request_pgn(std::uint32_t parameterGroupNumber)
 	{
 		drain_frames();
 
 		CANMessageFrame request = {};
 		request.dataLength = 3;
 		request.identifier = test_helpers::create_ext_can_id(6, 0xEA00, internalECU, partneredECU);
-		request.data[0] = 0xCB;
-		request.data[1] = 0xFE;
-		request.data[2] = 0x00;
+		request.data[0] = static_cast<std::uint8_t>(parameterGroupNumber & 0xFF);
+		request.data[1] = static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF);
+		request.data[2] = static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF);
 		CANNetworkManager::CANNetwork.process_receive_can_message_frame(request);
 		advance_ms(5);
+	}
+
+	void request_dm2()
+	{
+		request_pgn(0xFECB);
 	}
 
 	void feed_dm22_clear_requests(std::uint32_t count)
@@ -1998,6 +2205,7 @@ public:
 	}
 
 	VirtualCANPlugin testPlugin;
+	std::shared_ptr<VirtualCANPlugin> transmittingPlugin = std::make_shared<VirtualCANPlugin>();
 	std::shared_ptr<InternalControlFunction> internalECU;
 	std::shared_ptr<PartneredControlFunction> partneredECU;
 	std::unique_ptr<DiagnosticProtocol> protocol;
@@ -2022,6 +2230,60 @@ TEST_F(DiagnosticProtocolTroubleCodeTest, PreviouslyActiveListOfSixtyFourCodesIs
 	constexpr std::uint16_t EXPECTED_LENGTH = 2 + (4 * NUMBER_OF_DTCS);
 	EXPECT_EQ(EXPECTED_LENGTH & 0xFF, receivedFrame.data[1]);
 	EXPECT_EQ(EXPECTED_LENGTH >> 8, receivedFrame.data[2]);
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, MultiFrameDM2GoesToTheRequesterOfADirectedRequest)
+{
+	const DiagnosticProtocol::DiagnosticTroubleCode secondDtc(5678, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	for (const auto &code : { dtc, secondDtc })
+	{
+		protocol->set_diagnostic_trouble_code_active(code, true);
+		protocol->set_diagnostic_trouble_code_active(code, false);
+	}
+
+	request_dm2();
+
+	const auto frames = read_all_frames();
+	constexpr std::uint8_t BAM = 0x20;
+	constexpr std::uint8_t RTS = 0x10;
+	EXPECT_TRUE(contains_tp_connection_frame(frames, RTS, 0xFECB, partneredECU->get_address()));
+	EXPECT_FALSE(contains_tp_connection_frame(frames, BAM, 0xFECB, 0xFF));
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, FailedSingleFrameDM2RetryGoesToTheRequesterAfterGrowing)
+{
+	constexpr std::uint32_t DM2_PGN = 0xFECB;
+	const DiagnosticProtocol::DiagnosticTroubleCode secondDtc(5678, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	ASSERT_TRUE(protocol->set_diagnostic_trouble_code_active(dtc, true));
+	ASSERT_TRUE(protocol->set_diagnostic_trouble_code_active(dtc, false));
+
+	transmittingPlugin->close();
+	request_dm2();
+	EXPECT_FALSE(read_frame_with_pgn(DM2_PGN));
+
+	ASSERT_TRUE(protocol->set_diagnostic_trouble_code_active(secondDtc, true));
+	ASSERT_TRUE(protocol->set_diagnostic_trouble_code_active(secondDtc, false));
+	transmittingPlugin->open();
+	advance_ms(5);
+
+	const auto frames = read_all_frames();
+	constexpr std::uint8_t BAM = 0x20;
+	constexpr std::uint8_t RTS = 0x10;
+	EXPECT_TRUE(contains_tp_connection_frame(frames, RTS, DM2_PGN, partneredECU->get_address()));
+	EXPECT_FALSE(contains_tp_connection_frame(frames, BAM, DM2_PGN, 0xFF));
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, MultiFrameDM1GoesToTheRequesterOfADirectedRequest)
+{
+	const DiagnosticProtocol::DiagnosticTroubleCode secondDtc(5678, DiagnosticProtocol::FailureModeIdentifier::ConditionExists, DiagnosticProtocol::LampStatus::None);
+	protocol->set_diagnostic_trouble_code_active(dtc, true);
+	protocol->set_diagnostic_trouble_code_active(secondDtc, true);
+	advance_ms(1001);
+
+	request_pgn(0xFECA);
+
+	constexpr std::uint8_t RTS = 0x10;
+	EXPECT_TRUE(contains_tp_connection_frame(read_all_frames(), RTS, 0xFECA, partneredECU->get_address()));
 }
 
 TEST_F(DiagnosticProtocolTroubleCodeTest, OccurrenceCountStopsAt126)

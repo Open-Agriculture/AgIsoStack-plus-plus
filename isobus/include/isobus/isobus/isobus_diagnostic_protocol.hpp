@@ -46,6 +46,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace isobus
 {
@@ -383,6 +384,14 @@ namespace isobus
 		bool get_broadcast_state() const;
 
 	private:
+		/// @brief Outcome of processing a batch of pending PGN requests
+		enum class PendingRequestResult
+		{
+			NoRequests, ///< No reply was needed
+			Sent, ///< All replies were accepted for transmission
+			Retry ///< At least one reply still needs to be sent
+		};
+
 		/// @brief Lists the different lamps in J1939-73
 		enum class Lamps
 		{
@@ -474,12 +483,12 @@ namespace isobus
 		void on_address_violation(std::shared_ptr<InternalControlFunction> affectedControlFunction);
 
 		/// @brief Sends a DM1 encoded CAN message
-		/// @returns true if the message was sent, otherwise false
+		/// @returns true if no retry is needed, otherwise false
 		bool send_diagnostic_message_1();
 
 		/// @brief Sends a DM2 encoded CAN message
-		/// @returns true if the message was sent, otherwise false
-		bool send_diagnostic_message_2() const;
+		/// @returns true if no retry is needed, otherwise false
+		bool send_diagnostic_message_2();
 
 		/// @brief Sends a message that identifies which diagnostic protocols are supported
 		/// @returns true if the message was sent, otherwise false
@@ -494,16 +503,28 @@ namespace isobus
 		/// @returns `true` if the message was sent, otherwise `false`
 		bool send_dm13_announce_suspension(std::uint16_t suspendTime_seconds) const;
 
+		/// @brief Remembers who asked for a PGN so the reply can go to them
+		/// @param[in] parameterGroupNumber The requested PGN
+		/// @param[in] destination Who to reply to, or nullptr for the global address
+		void queue_pending_request(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination);
+
+		/// @brief Sends a reply for a PGN to everyone that is waiting for it
+		/// @details A multi-frame reply goes to each requester. Requesters whose send fails stay queued for the retry.
+		/// @param[in] parameterGroupNumber The PGN to send
+		/// @param[in] buffer The message data
+		/// @returns The result of processing the pending requests
+		PendingRequestResult send_to_pending_requesters(std::uint32_t parameterGroupNumber, const std::vector<std::uint8_t> &buffer);
+
 		/// @brief Sends the ECU ID message
-		/// @returns true if the message was sent
+		/// @returns true if no retry is needed, otherwise false
 		bool send_ecu_identification();
 
 		/// @brief Sends the product identification message (PGN 0xFC8D)
-		/// @returns true if the message was sent, otherwise false
+		/// @returns true if no retry is needed, otherwise false
 		bool send_product_identification();
 
 		/// @brief Sends the software ID message
-		/// @returns true if the message was sent, otherwise false
+		/// @returns true if no retry is needed, otherwise false
 		bool send_software_identification();
 
 		/// @brief Processes any DM22 responses from the queue
@@ -564,7 +585,8 @@ namespace isobus
 		static void process_flags(std::uint32_t flag, void *parentPointer);
 
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The internal control function that this protocol will send from
-		std::map<std::uint32_t, std::shared_ptr<isobus::ControlFunction>> pendingRequests; ///< Keeps track of pending PGN requests
+		std::map<std::uint32_t, std::vector<std::shared_ptr<isobus::ControlFunction>>> pendingRequests; ///< Keeps track of who is waiting for a reply to each pending PGN request
+		Mutex pendingRequestsMutex; ///< Requests arrive on the network thread and are answered from update()
 		EventCallbackHandle addressViolationEventHandle; ///< Stores the handle from registering for address violation events
 		NetworkType networkType; ///< The diagnostic network type that this protocol will use
 		std::vector<DiagnosticTroubleCode> activeDTCList; ///< Keeps track of all the active DTCs
