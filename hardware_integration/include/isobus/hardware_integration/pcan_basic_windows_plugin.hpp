@@ -69,12 +69,13 @@ namespace isobus
 		bool write_frame(const isobus::CANMessageFrame &canFrame) override;
 
 		/// @brief Lists the PCAN channels attached to the system
-		/// @details `name` is the PCAN channel handle in decimal, like "81" for `PCAN_USBBUS1`. It can change when
-		/// devices are plugged in or removed, so do not keep it: to open a saved device, look its `serial` up in a
-		/// fresh listing and pass that entry's `name` to the constructor. `serial` is the device type and the device
-		/// ID, like "PCAN-USB/255". The device ID can be set with PCAN-View, so give each adapter its own ID to tell
-		/// identical adapters apart. The channels of a device share them, so for every channel but the first the
-		/// channel on the device is appended, like "PCAN-USB Pro FD/1:1" for the second one. `description` is the
+		/// @details `name` is the PCAN channel handle in decimal, like "81" for `PCAN_USBBUS1`, to pass to the
+		/// constructor. To open the same adapter again, keep `name`: PCAN adapters are chosen by channel, so with
+		/// several adapters each program uses its own channel. `serial` is the device type and the device ID, like
+		/// "PCAN-USB/255", to help the user tell the channels apart. Identical adapters share a device ID until it is
+		/// changed with PCAN-View, so `serial` doesn't identify an adapter. The channels of a device share it, so
+		/// for every channel but the first the channel on the device is appended, like "PCAN-USB Pro FD/1:1" for the
+		/// second one. `description` is the
 		/// device name and the channel, like "PCAN-USB (ID 255), channel 1", followed by " (in use)" when a program,
 		/// this one included, has the channel open. PCAN-View shares the channel, so it doesn't count.
 		/// The PCAN driver is asked each time, so this can be called again after plugging in a device.
