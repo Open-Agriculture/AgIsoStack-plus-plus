@@ -2625,3 +2625,211 @@ TEST_F(TransportProtocolTest, HoldAfterLastPacketStillAcceptsEndOfMessageAcknowl
 	EXPECT_EQ(aborts[0][1], 0xFC); // Sent by the originator
 	EXPECT_FALSE(manager.has_session(originator, receiver));
 }
+
+TEST_F(TransportProtocolTest, RequestToSendForAnotherPgnIsRejected)
+{
+	auto originator = test_helpers::create_mock_control_function(0x01);
+	auto receiver = test_helpers::create_mock_internal_control_function(0x0B);
+
+	std::vector<std::array<std::uint8_t, 5>> aborts; // reason, role byte, PGN bytes
+	auto sendFrameCallback = [&](std::uint32_t parameterGroupNumber,
+	                             CANDataSpan data,
+	                             std::shared_ptr<InternalControlFunction>,
+	                             std::shared_ptr<ControlFunction>,
+	                             CANIdentifier::CANPriority) {
+		if ((0xEC00 == parameterGroupNumber) && (0xFF == data[0]))
+		{
+			aborts.push_back({ data[1], data[2], data[5], data[6], data[7] });
+		}
+		return true;
+	};
+
+	CANNetworkConfiguration configuration;
+	TransportProtocolManager manager(sendFrameCallback, nullptr, &configuration);
+
+	manager.process_message(test_helpers::create_message(7, 0xEC00, receiver, originator, { 16, 23, 0, 4, 0xFF, 0xEB, 0xFE, 0x00 }));
+	manager.process_message(test_helpers::create_message(7, 0xEC00, receiver, originator, { 16, 23, 0, 4, 0xFF, 0xEC, 0xFE, 0x00 }));
+
+	EXPECT_EQ(aborts, (std::vector<std::array<std::uint8_t, 5>>{ { 1, 0xFD, 0xEC, 0xFE, 0x00 } }));
+	ASSERT_EQ(manager.get_sessions().size(), 1u);
+	EXPECT_EQ(manager.get_sessions().front()->get_parameter_group_number(), 0xFEEBu);
+}
+
+TEST_F(TransportProtocolTest, ClearToSendForMorePacketsThanLeftSendsOnlyThose)
+{
+	constexpr std::array<std::uint8_t, 23> dataToSend = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
+
+	auto originator = test_helpers::create_mock_internal_control_function(0x01);
+	auto receiver = test_helpers::create_mock_control_function(0x02);
+
+	std::vector<std::uint8_t> sentPackets;
+	std::size_t abortCount = 0;
+	auto sendFrameCallback = [&](std::uint32_t parameterGroupNumber,
+	                             CANDataSpan data,
+	                             std::shared_ptr<InternalControlFunction>,
+	                             std::shared_ptr<ControlFunction>,
+	                             CANIdentifier::CANPriority) {
+		if (0xEB00 == parameterGroupNumber)
+		{
+			sentPackets.push_back(data[0]);
+		}
+		else if (0xFF == data[0])
+		{
+			abortCount++;
+		}
+		return true;
+	};
+
+	CANNetworkConfiguration configuration;
+	TransportProtocolManager manager(sendFrameCallback, nullptr, &configuration);
+
+	auto data = std::unique_ptr<CANMessageData>(new CANMessageDataView(dataToSend.data(), dataToSend.size()));
+	ASSERT_TRUE(manager.protocol_transmit_message(0xFEEB, data, originator, receiver, nullptr, nullptr));
+	manager.update(); // Request to send
+
+	manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 17, 255, 1, 0xFF, 0xFF, 0xEB, 0xFE, 0x00 }));
+	for (int i = 0; i < 5; i++)
+	{
+		manager.update();
+	}
+	EXPECT_EQ(sentPackets, std::vector<std::uint8_t>({ 1, 2, 3, 4 }));
+
+	manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 19, 23, 0, 4, 0xFF, 0xEB, 0xFE, 0x00 }));
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	EXPECT_EQ(abortCount, 0u);
+}
+
+class TransportProtocolTransmitTest : public AgIsoStackTestFixture
+{
+public:
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		for (std::size_t i = 0; i < message.size(); i++)
+		{
+			message[i] = static_cast<std::uint8_t>(i & 0xFF);
+		}
+		auto data = std::unique_ptr<CANMessageData>(new CANMessageDataView(message.data(), message.size()));
+		ASSERT_TRUE(manager.protocol_transmit_message(0xFEEB, data, originator, receiver, nullptr, nullptr));
+		manager.update(); // Request to send
+	}
+
+	bool record_frame(std::uint32_t parameterGroupNumber, CANDataSpan data)
+	{
+		if (0xEB00 == parameterGroupNumber)
+		{
+			sentPackets.push_back(data[0]);
+		}
+		else if (0xFF == data[0])
+		{
+			abortReasons.push_back(data[1]);
+		}
+		return true;
+	}
+
+	void receive_clear_to_send(std::uint8_t packets, std::uint8_t nextPacket)
+	{
+		manager.process_message(test_helpers::create_message(7, 0xEC00, originator, receiver, { 17, packets, nextPacket, 0xFF, 0xFF, 0xEB, 0xFE, 0x00 }));
+	}
+
+	void clear_to_send(std::uint8_t packets, std::uint8_t nextPacket)
+	{
+		receive_clear_to_send(packets, nextPacket);
+		manager.update();
+		manager.update();
+	}
+
+	void receive_end_of_message_acknowledge(std::uint32_t parameterGroupNumber)
+	{
+		manager.process_message(test_helpers::create_message(7,
+		                                                     0xEC00,
+		                                                     originator,
+		                                                     receiver,
+		                                                     { 19,
+		                                                       0xE8,
+		                                                       0x03,
+		                                                       143,
+		                                                       0xFF,
+		                                                       static_cast<std::uint8_t>(parameterGroupNumber & 0xFF),
+		                                                       static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF),
+		                                                       static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF) }));
+	}
+
+	std::vector<std::uint8_t> sentPackets;
+	std::vector<std::uint8_t> abortReasons;
+	std::array<std::uint8_t, 1000> message{}; // 143 packets
+	std::shared_ptr<InternalControlFunction> originator = test_helpers::create_mock_internal_control_function(0x01);
+	std::shared_ptr<ControlFunction> receiver = test_helpers::create_mock_control_function(0x02);
+	CANNetworkConfiguration configuration;
+	TransportProtocolManager manager{
+		[this](std::uint32_t parameterGroupNumber,
+		       CANDataSpan data,
+		       std::shared_ptr<InternalControlFunction>,
+		       std::shared_ptr<ControlFunction>,
+		       CANIdentifier::CANPriority) { return record_frame(parameterGroupNumber, data); },
+		nullptr,
+		&configuration
+	};
+};
+
+TEST_F(TransportProtocolTransmitTest, PartialRepairAfterLastPacketStillAcceptsEndOfMessageAcknowledge)
+{
+	clear_to_send(143, 1);
+	clear_to_send(1, 5);
+	ASSERT_EQ(sentPackets.size(), 144u);
+
+	receive_end_of_message_acknowledge(0xFEEB);
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+
+	time_source.simulate_delay_ms(1251);
+	manager.update();
+	EXPECT_TRUE(abortReasons.empty());
+}
+
+TEST_F(TransportProtocolTransmitTest, SecondRepairForALaterPacketIsNotAborted)
+{
+	clear_to_send(143, 1);
+	clear_to_send(1, 5);
+	clear_to_send(1, 100);
+
+	ASSERT_EQ(sentPackets.size(), 145u);
+	EXPECT_EQ(sentPackets[143], 5);
+	EXPECT_EQ(sentPackets[144], 100);
+	EXPECT_TRUE(abortReasons.empty());
+}
+
+TEST_F(TransportProtocolTransmitTest, EndOfMessageAcknowledgeForAnotherPgnIsIgnored)
+{
+	clear_to_send(143, 1);
+
+	receive_end_of_message_acknowledge(0xFEEC);
+	EXPECT_TRUE(manager.has_session(originator, receiver));
+
+	receive_end_of_message_acknowledge(0xFEEB);
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	EXPECT_TRUE(abortReasons.empty());
+}
+
+TEST_F(TransportProtocolTransmitTest, HoldAfterLastPacketTimesOutAfterT4)
+{
+	clear_to_send(143, 1);
+	clear_to_send(0, 0xFF);
+
+	time_source.simulate_delay_ms(1050);
+	manager.update();
+	EXPECT_TRUE(abortReasons.empty());
+
+	time_source.simulate_delay_ms(1);
+	manager.update();
+	EXPECT_EQ(abortReasons, std::vector<std::uint8_t>({ 3 })); // Timeout
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+}
+
+TEST_F(TransportProtocolTransmitTest, ClearToSendWhileSendingIsAbortedWithReason4)
+{
+	receive_clear_to_send(10, 1);
+	receive_clear_to_send(1, 200);
+
+	EXPECT_EQ(abortReasons, std::vector<std::uint8_t>({ 4 })); // Clear to send received while transfer in progress
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+}
