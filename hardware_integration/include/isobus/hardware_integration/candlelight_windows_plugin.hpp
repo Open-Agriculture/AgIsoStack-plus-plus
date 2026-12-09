@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace isobus
 {
@@ -66,6 +67,29 @@ namespace isobus
 		/// @brief A short, human readable reason the last open() failed, or an empty string
 		/// @returns The last initialization error, or an empty string after successful initialization.
 		std::string get_last_error() const override;
+
+		/// @brief Lists the CAN channels of the candleLight adapters attached to the system
+		/// @details There is one entry per channel. `name` is the device index, like "0", and for every channel
+		/// but the first the channel on the device, like "0:1": pass it to parse_device_name() to get the
+		/// constructor's arguments. The device index is the order in which Windows lists the adapters, so it can
+		/// change when adapters are plugged in or removed: to open a saved adapter, look its `serial` up in a
+		/// fresh listing and use that entry's `name`. `serial` is the USB serial number of the adapter, like
+		/// "0042003A", and for every channel but the first the channel is appended, like "0042003A:1". It is
+		/// empty if the adapter has no USB serial number. `description` is the USB product name, followed by the
+		/// channel when the adapter has several, and by " (in use)" when a program, this one included, has the
+		/// adapter open.
+		/// To find out how many channels an adapter has, it is opened for a moment, so an adapter that is in use
+		/// is listed with one channel. Windows is asked each time, so this can be called again after plugging in
+		/// an adapter.
+		/// @returns The channels in device index order, or an empty list if no adapter is found
+		static std::vector<CANDeviceInfo> get_available_devices();
+
+		/// @brief Reads the device index and the channel from the `name` of an entry of get_available_devices()
+		/// @param[in] name The `name`, like "0" or "0:1"
+		/// @param[out] deviceIndex The device index to pass to the constructor
+		/// @param[out] channel The channel to pass to the constructor
+		/// @returns `true` if `name` could be read, otherwise `false`
+		static bool parse_device_name(const std::string &name, std::uint8_t &deviceIndex, std::uint8_t &channel);
 
 	private:
 		struct Impl; ///< Holds the WinUSB/SetupAPI handles so <windows.h> stays out of this header
