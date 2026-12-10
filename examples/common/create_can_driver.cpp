@@ -19,6 +19,8 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 		driverToOpen = "systec";
 #elif defined(ISOBUS_TOUCAN_AVAILABLE)
 		driverToOpen = "toucan";
+#elif defined(ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE)
+		driverToOpen = "kvaser";
 #endif
 	}
 
@@ -47,6 +49,13 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 	{
 #if defined(ISOBUS_TOUCAN_AVAILABLE)
 		canDriver = std::make_shared<isobus::TouCANPlugin>();
+#endif
+	}
+	else if ("kvaser" == driverToOpen)
+	{
+#if defined(ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE)
+		const int channel = interfaceName.empty() ? 0 : std::stoi(interfaceName);
+		canDriver = std::make_shared<isobus::KvaserCANlibWindowsPlugin>(channel);
 #endif
 	}
 #elif defined(__APPLE__)
@@ -125,6 +134,10 @@ void CANDriverFactory::printAvailableDriverList()
 
 #ifdef ISOBUS_TOUCAN_AVAILABLE
 	std::cout << " * toucan    - driver for Rusoku TouCAN device via the VSCP CANAL api" << std::endl;
+#endif
+
+#ifdef ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE
+	std::cout << " * kvaser    - driver for Kvaser CAN devices via Kvaser's CANlib" << std::endl;
 #endif
 #elif defined(__APPLE__)
 #ifdef ISOBUS_MACCANPCAN_AVAILABLE

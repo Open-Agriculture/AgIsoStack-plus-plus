@@ -50,6 +50,26 @@ namespace isobus
 		state = value;
 	}
 
+	void InternalControlFunction::complete_new_address_claim()
+	{
+		addressClaimTimestamp_ms = SystemTiming::get_timestamp_ms();
+		hasClaimedNewAddress = true;
+		set_current_state(State::AddressClaimingComplete);
+	}
+
+	bool InternalControlFunction::is_in_post_claim_quiet_period() const
+	{
+		constexpr std::uint8_t FIRST_SELF_CONFIGURABLE_ADDRESS = 128;
+		constexpr std::uint8_t LAST_SELF_CONFIGURABLE_ADDRESS = 247;
+		const std::uint8_t currentAddress = get_address();
+
+		return hasClaimedNewAddress &&
+		  holds_address() &&
+		  (currentAddress >= FIRST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (currentAddress <= LAST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (!SystemTiming::time_expired_ms(addressClaimTimestamp_ms, POST_CLAIM_QUIET_PERIOD_MS));
+	}
+
 	bool InternalControlFunction::holds_address() const
 	{
 		const State state = get_current_state();
@@ -95,9 +115,9 @@ namespace isobus
 		{
 			case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest):
 			{
-				std::uint32_t requestedPGN = message.get_uint24_at(0);
-
-				if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == requestedPGN) &&
+				// The requested PGN is in the first 3 bytes (ISO 11783-3), so a shorter request is ignored
+				if ((message.get_data_length() >= 3) &&
+				    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == message.get_uint24_at(0)) &&
 				    ((CANIdentifier::GLOBAL_ADDRESS == message.get_identifier().get_destination_address()) ||
 				     ((get_address_valid()) &&
 				      (get_address() == message.get_identifier().get_destination_address()))) &&
@@ -211,7 +231,7 @@ namespace isobus
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{
@@ -248,7 +268,7 @@ namespace isobus
 							          i,
 							          get_can_port());
 						}
-						set_current_state(State::AddressClaimingComplete);
+						complete_new_address_claim();
 					}
 					else if (freeAddressFound)
 					{
@@ -287,7 +307,7 @@ namespace isobus
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{

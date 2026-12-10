@@ -63,6 +63,15 @@ namespace isobus
 			AnyOtherError = 250 ///< Any reason not defined in the standard
 		};
 
+		/// @brief The "Role of Sender" of a TP.Conn_Abort, byte 3 bits 1 to 2 (ISO 11783-3:2026 5.9.4.5)
+		enum class ConnectionAbortSenderRole : std::uint8_t
+		{
+			Originator = 0, ///< The abort is sent by the CF that sent the TP.CM_RTS
+			Receiver = 1, ///< The abort is sent by the CF that sent the TP.CM_CTS
+			Reserved = 2, ///< Reserved, handled like NotSpecified
+			NotSpecified = 3 ///< The role is not specified, as sent by devices built to earlier editions that send this byte as FF
+		};
+
 		/// @brief A storage object to keep track of session information internally
 		class TransportProtocolSession : public TransportProtocolSessionBase
 		{
@@ -135,9 +144,16 @@ namespace isobus
 			/// @return The last packet number that was processed
 			std::uint8_t get_last_packet_number() const;
 
+			/// @brief Get the highest packet number that was sent, which a retransmission does not lower
+			/// @return The highest packet number that was sent
+			std::uint8_t get_highest_packet_number() const;
+
 			/// @brief Set the last sequence number that will be processed
 			/// @param[in] value The last sequence number that will be processed
 			void set_last_sequency_number(std::uint8_t value);
+
+			/// @brief Raises the highest packet number sent to the last packet number, if that is higher
+			void update_highest_packet_number();
 
 			/// @brief Set the last acknowledged packet number by the receiver
 			/// @param[in] value The last acknowledged packet number by the receiver
@@ -151,10 +167,20 @@ namespace isobus
 			/// @return The total number of packets that will be sent or received in this session
 			std::uint8_t get_total_number_of_packets() const;
 
+			/// @brief Sets whether the receiver holds the connection open (CTS with 0 packets)
+			/// @param[in] value true while the connection is on hold
+			void set_connection_on_hold(bool value);
+
+			/// @brief Tells whether the receiver holds the connection open (CTS with 0 packets)
+			/// @return true while the connection is on hold
+			bool get_connection_on_hold() const;
+
 		private:
+			std::atomic<bool> connectionOnHold = { false }; ///< The receiver sent a CTS with 0 packets and keeps the connection open
 			std::atomic<StateMachineState> state{ StateMachineState::None }; ///< The state machine state for this session, read by update() while the thread that started a transmit sets it
 
-			std::uint8_t lastSequenceNumber = 0; ///< The last processed sequence number for this set of packets
+			std::atomic<std::uint8_t> lastSequenceNumber = { 0 }; ///< The last processed sequence number for this set of packets, read by other threads to report progress
+			std::uint8_t highestPacketNumber = 0; ///< The highest packet number sent so far. Retransmissions never lower it. Access assumes a single thread drives the data transfer states.
 			std::uint8_t lastAcknowledgedPacketNumber = 0; ///< The last acknowledged packet number by the receiver
 			std::uint8_t clearToSendPacketCount = 0; ///< The number of packets to be sent in response to one CTS
 			std::uint8_t clearToSendPacketCountMax = 0xFF; ///< The max packets that can be sent per CTS as indicated by the RTS message
@@ -227,11 +253,13 @@ namespace isobus
 		/// @param[in] receiver The receiver of the abort
 		/// @param[in] parameterGroupNumber The PGN of the TP "session" we're aborting
 		/// @param[in] reason The reason we're aborting the session
+		/// @param[in] role Our role in the session, Originator if we sent the RTS or Receiver if we sent the CTS
 		/// @returns true if the abort was send OK, false if not sent
 		bool send_abort(std::shared_ptr<InternalControlFunction> sender,
 		                std::shared_ptr<ControlFunction> receiver,
 		                std::uint32_t parameterGroupNumber,
-		                ConnectionAbortReason reason) const;
+		                ConnectionAbortReason reason,
+		                ConnectionAbortSenderRole role) const;
 
 		/// @brief Gracefully closes a session to prepare for a new session
 		/// @param[in] session The session to close
@@ -297,7 +325,12 @@ namespace isobus
 		/// @param[in] destination The shared pointer to the destination control function.
 		/// @param[in] parameterGroupNumber The PGN (Parameter Group Number) of the message.
 		/// @param[in] reason The reason for the connection abort.
-		void process_abort(const std::shared_ptr<ControlFunction> source, const std::shared_ptr<ControlFunction> destination, std::uint32_t parameterGroupNumber, TransportProtocolManager::ConnectionAbortReason reason);
+		/// @param[in] role The "Role of Sender" of the abort, which tells if it closes the session the source sends or the one it receives
+		void process_abort(const std::shared_ptr<ControlFunction> source,
+		                   const std::shared_ptr<ControlFunction> destination,
+		                   std::uint32_t parameterGroupNumber,
+		                   TransportProtocolManager::ConnectionAbortReason reason,
+		                   ConnectionAbortSenderRole role);
 
 		/// @brief Processes a connection management message.
 		/// @param[in] message The CAN message to be processed.
