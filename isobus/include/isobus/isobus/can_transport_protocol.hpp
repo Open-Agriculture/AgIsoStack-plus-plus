@@ -144,9 +144,16 @@ namespace isobus
 			/// @return The last packet number that was processed
 			std::uint8_t get_last_packet_number() const;
 
+			/// @brief Get the highest packet number that was sent, which a retransmission does not lower
+			/// @return The highest packet number that was sent
+			std::uint8_t get_highest_packet_number() const;
+
 			/// @brief Set the last sequence number that will be processed
 			/// @param[in] value The last sequence number that will be processed
 			void set_last_sequency_number(std::uint8_t value);
+
+			/// @brief Raises the highest packet number sent to the last packet number, if that is higher
+			void update_highest_packet_number();
 
 			/// @brief Set the last acknowledged packet number by the receiver
 			/// @param[in] value The last acknowledged packet number by the receiver
@@ -169,10 +176,11 @@ namespace isobus
 			bool get_connection_on_hold() const;
 
 		private:
-			bool connectionOnHold = false; ///< The receiver sent a CTS with 0 packets and keeps the connection open
+			std::atomic<bool> connectionOnHold = { false }; ///< The receiver sent a CTS with 0 packets and keeps the connection open
 			std::atomic<StateMachineState> state{ StateMachineState::None }; ///< The state machine state for this session, read by update() while the thread that started a transmit sets it
 
 			std::atomic<std::uint8_t> lastSequenceNumber = { 0 }; ///< The last processed sequence number for this set of packets, read by other threads to report progress
+			std::uint8_t highestPacketNumber = 0; ///< The highest packet number sent so far. Retransmissions never lower it. Access assumes a single thread drives the data transfer states.
 			std::uint8_t lastAcknowledgedPacketNumber = 0; ///< The last acknowledged packet number by the receiver
 			std::uint8_t clearToSendPacketCount = 0; ///< The number of packets to be sent in response to one CTS
 			std::uint8_t clearToSendPacketCountMax = 0xFF; ///< The max packets that can be sent per CTS as indicated by the RTS message

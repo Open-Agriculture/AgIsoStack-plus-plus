@@ -15,6 +15,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
@@ -52,9 +53,17 @@ public:
 	{
 	}
 
-	bool get_is_enough_memory(std::uint32_t) const override
+	bool get_is_enough_memory(std::uint32_t requestedMemory) const override
 	{
-		return true;
+		return requestedMemory <= availableMemory;
+	}
+
+	bool reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) override
+	{
+		reservingWorkingSets.push_back(workingSet);
+		objectsWhenReserving.push_back(workingSet->get_object_tree().size());
+		parsesFinishedWhenReserving.push_back(parsedWorkingSets.size());
+		return reserveSucceeds;
 	}
 
 	VTVersion get_version() const override
@@ -203,6 +212,10 @@ public:
 	std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws) override
 	{
 		abortInputCount++;
+		if (abortInputFindsNothing)
+		{
+			return NULL_OBJECT_ID; // Like a VT that opened no editor for the input
+		}
 		std::uint16_t id = ws->get_object_open_for_input();
 
 		if (NULL_OBJECT_ID == id)
@@ -271,6 +284,21 @@ public:
 		updateNeededCalls++;
 	}
 
+	std::uint8_t check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+	                                        const std::vector<std::uint8_t> &data,
+	                                        std::uint16_t &faultyFunctionObjectID) override
+	{
+		preferredAssignmentWorkingSets.push_back(workingSet);
+		preferredAssignmentCommands.push_back(data);
+		preferredAssignmentFaultyIDsWhenCalled.push_back(faultyFunctionObjectID);
+		if (!preferredAssignmentIsChecked)
+		{
+			return VirtualTerminalServer::check_preferred_assignment(workingSet, data, faultyFunctionObjectID);
+		}
+		faultyFunctionObjectID = preferredAssignmentFaultyFunctionObjectID;
+		return preferredAssignmentErrorBitfield;
+	}
+
 	void run_update()
 	{
 		update();
@@ -304,6 +332,7 @@ public:
 	using VirtualTerminalServer::busyCodesBitfield;
 	using VirtualTerminalServer::DEFAULT_MAX_RX_QUEUE_SIZE_BYTES;
 	using VirtualTerminalServer::managedWorkingSetList;
+	using PreferredAssignmentErrorBit = VirtualTerminalServer::PreferredAssignmentErrorBit; // An alias, as MSVC rejects a using-declaration of a protected nested enum
 	using VirtualTerminalServer::process_rx_messages;
 	using VirtualTerminalServer::send_capture_screen_response;
 	using VirtualTerminalServer::send_control_audio_signal_termination;
@@ -316,6 +345,11 @@ public:
 	std::vector<std::uint8_t> versionToLoad;
 	VTVersion version = VTVersion::Version3;
 	bool saveSucceeds = true;
+	std::uint32_t availableMemory = 0xFFFFFFFF;
+	bool reserveSucceeds = true;
+	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> reservingWorkingSets;
+	std::vector<std::size_t> objectsWhenReserving; ///< The size of the object tree that reserve_object_pool_memory() saw
+	std::vector<std::size_t> parsesFinishedWhenReserving; ///< The object_pool_parse_finished() calls before reserve_object_pool_memory()
 	bool deleteSucceeds = true;
 	std::uint8_t deletedAllVersionsLabelLength = 0;
 	std::vector<std::array<std::uint8_t, 32>> extendedVersions;
@@ -336,6 +370,7 @@ public:
 	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> activeWorkingSetsWhenDeleted;
 	std::vector<Suspension> suspensions;
 	std::uint_fast8_t abortInputCount = 0;
+	bool abortInputFindsNothing = false;
 	std::uint_fast8_t identifyCount = 0;
 	std::uint16_t inputOpenOnlyInApp = NULL_OBJECT_ID; ///< An input the app has open without calling set_object_open_for_input(), like a VT built against an older stack
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolParseFinished;
@@ -349,6 +384,12 @@ public:
 	std::vector<std::uint8_t> audioVolumes;
 	std::vector<std::shared_ptr<ControlFunction>> audioVolumeSources;
 	std::atomic<std::uint32_t> updateNeededCalls = { 0 };
+	bool preferredAssignmentIsChecked = false; ///< False to leave check_preferred_assignment() to the base class
+	std::uint8_t preferredAssignmentErrorBitfield = 0;
+	std::uint16_t preferredAssignmentFaultyFunctionObjectID = NULL_OBJECT_ID;
+	std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> preferredAssignmentWorkingSets;
+	std::vector<std::vector<std::uint8_t>> preferredAssignmentCommands;
+	std::vector<std::uint16_t> preferredAssignmentFaultyIDsWhenCalled;
 };
 
 class VirtualTerminalServerMessagingTest : public AgIsoStackTestFixture
@@ -935,6 +976,122 @@ TEST_F(VirtualTerminalServerBusTest, DroppedObjectPoolTransferFailsEndOfObjectPo
 	EXPECT_EQ(1U, server->deletedObjectPools.size());
 	EXPECT_TRUE(server->parsedWorkingSets.empty());
 	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+}
+
+TEST_F(VirtualTerminalServerBusTest, GetMemoryResponseReportsNotEnoughMemoryAboveTheApplicationLimit)
+{
+	server->availableMemory = 0x1000;
+	CANMessageFrame response = {};
+
+	ASSERT_TRUE(send_and_poll({ 0xC0, 0xFF, 0x00, 0x10, 0x00, 0x00, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[2]); // There can be enough memory
+	testPlugin.clear_queue();
+	ASSERT_TRUE(send_and_poll({ 0xC0, 0xFF, 0x01, 0x10, 0x00, 0x00, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x01, response.data[2]); // There is not enough memory available
+}
+
+TEST_F(VirtualTerminalServerBusTest, ReserveObjectPoolMemoryIsCalledWithTheParsedObjectsBeforeTheResponse)
+{
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+
+	ASSERT_EQ(1U, server->reservingWorkingSets.size());
+	EXPECT_EQ(server->managedWorkingSetList.front(), server->reservingWorkingSets.front());
+	EXPECT_EQ(2U, server->objectsWhenReserving.front()); // The Working Set and its Object Pointer
+	EXPECT_EQ(0U, server->parsesFinishedWhenReserving.front());
+	EXPECT_TRUE(server->suspensions.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolReportsOutOfMemoryAndDeletesThePoolWhenMemoryCanNotBeReserved)
+{
+	server->reserveSucceeds = false;
+	EXPECT_FALSE(upload_pool(SELECTABLE_OBJECT_POOL));
+	server->run_update();
+
+	// The End of Object Pool response that upload_pool() found
+	ASSERT_EQ(1U, server->reservingWorkingSets.size());
+	ASSERT_EQ(1U, server->parseResults.size());
+	EXPECT_FALSE(server->parseResults.front());
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+}
+
+TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsOutOfMemoryWhenMemoryCanNotBeReserved)
+{
+	server->reserveSucceeds = false;
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_tp_from_client(internalECU, client, SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	EXPECT_EQ(0x02, response.data[1]); // VT ran out of memory during transfer
+	EXPECT_EQ(NULL_OBJECT_ID, response.data[2] | (response.data[3] << 8));
+	EXPECT_EQ(NULL_OBJECT_ID, response.data[4] | (response.data[5] << 8));
+	EXPECT_EQ(0x08, response.data[6]); // Object pool was deleted from volatile memory
+}
+
+TEST_F(VirtualTerminalServerBusTest, RuntimeUpdateThatCanNotReserveMemoryDeletesTheWholePool)
+{
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	ASSERT_NE(nullptr, server->get_active_working_set());
+	server->reserveSucceeds = false;
+
+	// A Number Variable added at runtime
+	receive_from_client(internalECU, client, { 0x11, 0x00, 0xF0, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	server->run_update();
+
+	EXPECT_EQ(0x02, response.data[1]);
+	EXPECT_EQ(0x08, response.data[6]);
+	ASSERT_EQ(2U, server->objectsWhenReserving.size());
+	EXPECT_EQ(3U, server->objectsWhenReserving.back()); // The update and the pool from before
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(0xF000));
+	EXPECT_EQ(nullptr, server->get_active_working_set());
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+}
+
+TEST_F(VirtualTerminalServerBusTest, UploadWorksAgainAfterMemoryCouldNotBeReserved)
+{
+	server->reserveSucceeds = false;
+	EXPECT_FALSE(upload_pool(SELECTABLE_OBJECT_POOL));
+	server->reserveSucceeds = true;
+
+	EXPECT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_EQ(1U, server->suspensions.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, LoadVersionResponseReportsInsufficientMemoryAndDeletesThePoolWhenMemoryCanNotBeReserved)
+{
+	load_vt3_pool_into_server();
+	server->reserveSucceeds = false;
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	testPlugin.clear_queue();
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, response));
+	EXPECT_EQ(0x04, response.data[5]); // Insufficient memory available
+	server->run_update();
+
+	EXPECT_EQ(1U, server->reservingWorkingSets.size());
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+	EXPECT_FALSE(server->managedWorkingSetList.front()->get_was_object_pool_loaded_from_non_volatile_memory());
+	ASSERT_EQ(1U, server->deletedObjectPools.size());
+	expect_single_suspension(0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, 0x08);
+
+	// No End of Object Pool response is sent for it
+	EXPECT_FALSE(poll_for_response(*server, testPlugin, 0x12, response, 5));
 }
 
 TEST_F(VirtualTerminalServerBusTest, UploadWorksAgainAfterADroppedTransferFailed)
@@ -4084,6 +4241,62 @@ TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentCommandIsAnswered)
 
 	ASSERT_TRUE(answered);
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
+	EXPECT_EQ(1U, server->preferredAssignmentCommands.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, PreferredAssignmentIsAnsweredOnceWithTheApplicationsResult)
+{
+	// One input unit with two assignments: function 0x0010 to input 0x0020 and function 0x0011 to input 0x0021
+	const std::vector<std::uint8_t> command = { 0x22, 0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x17, 0x00, 0x02, 0x10, 0x00, 0x20, 0x00, 0x11, 0x00, 0x21, 0x00, 0xFF, 0xFF, 0xFF };
+	std::vector<std::vector<std::uint8_t>> responses;
+	std::uint32_t otherFramesToClient = 0;
+	CANMessageFrame frame = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentErrorBitfield = static_cast<std::uint8_t>((1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::InputObjectIDNotValid)) |
+	                                                                     (1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::AnyOtherError)));
+	server->preferredAssignmentFaultyFunctionObjectID = 0x0011;
+	testPlugin.clear_queue();
+	receive_tp_from_client(internalECU, client, command);
+	for (std::uint_fast8_t attempt = 0; attempt < 10; attempt++)
+	{
+		server->run_update();
+		time_source.update_for_ms(5);
+		while (testPlugin.read_frame(frame, 10))
+		{
+			if ((0xE6 == get_pdu_format(frame)) && (0x22 == frame.data[0]))
+			{
+				responses.push_back(payload_of(frame));
+			}
+			else if (((0xE6 == get_pdu_format(frame)) || (0xE8 == get_pdu_format(frame))) && (0x81 == static_cast<std::uint8_t>(frame.identifier >> 8)))
+			{
+				otherFramesToClient++;
+			}
+		}
+	}
+
+	ASSERT_EQ(1U, server->preferredAssignmentCommands.size());
+	EXPECT_EQ(command, server->preferredAssignmentCommands.front());
+	EXPECT_EQ(server->managedWorkingSetList.front(), server->preferredAssignmentWorkingSets.front());
+	EXPECT_EQ(NULL_OBJECT_ID, server->preferredAssignmentFaultyIDsWhenCalled.front());
+	ASSERT_EQ(1U, responses.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x14, 0x11, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), responses.front());
+	EXPECT_EQ(0U, otherFramesToClient);
+}
+
+TEST_F(VirtualTerminalServerBusTest, AcceptedPreferredAssignmentReportsTheNullObjectID)
+{
+	CANMessageFrame response = {};
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentFaultyFunctionObjectID = 0x0010;
+	testPlugin.clear_queue();
+	const bool answered = send_and_poll({ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response);
+
+	ASSERT_TRUE(answered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x22, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(response));
 }
 
 /// @brief A server with an implement and an auxiliary input unit
@@ -4099,7 +4312,6 @@ protected:
 	{
 		serverToDrain = nullptr;
 		server.reset();
-		CANHardwareInterface::stop();
 		VirtualTerminalServerMessagingTest::TearDown();
 	}
 
@@ -4341,6 +4553,40 @@ TEST_F(VirtualTerminalServerAuxiliaryControlTest, DeletingTheObjectPoolClearsThe
 	const auto implementWorkingSet = get_working_set(implement);
 	EXPECT_FALSE(implementWorkingSet->get_was_preferred_assignment_received());
 	EXPECT_TRUE(implementWorkingSet->get_preferred_auxiliary_assignments().empty());
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, PreferredAssignmentAcceptedByTheApplicationIsStored)
+{
+	CANMessageFrame response = {};
+	ASSERT_TRUE(start(0x56, 0xD7, 0xD8));
+	// The default check would reject an input unit that is not on the network, the application's check accepts it
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentErrorBitfield = 0;
+	ASSERT_TRUE(send_preferred_assignment(preferred_assignment_command(0xA00081000000ABCDULL, MODEL_IDENTIFICATION_CODE, { { FUNCTION_OBJECT_ID, INPUT_OBJECT_ID } }), response));
+
+	EXPECT_EQ(0x00, response.data[1]);
+	const auto implementWorkingSet = get_working_set(implement);
+	ASSERT_NE(nullptr, implementWorkingSet);
+	EXPECT_TRUE(implementWorkingSet->get_was_preferred_assignment_received());
+	const auto assignments = implementWorkingSet->get_preferred_auxiliary_assignments();
+	ASSERT_EQ(1U, assignments.size());
+	EXPECT_EQ(0xA00081000000ABCDULL, assignments.front().inputUnitName);
+	EXPECT_EQ(FUNCTION_OBJECT_ID, assignments.front().functionObjectID);
+	EXPECT_EQ(INPUT_OBJECT_ID, assignments.front().inputObjectID);
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, PreferredAssignmentRejectedByTheApplicationIsNotStored)
+{
+	CANMessageFrame response = {};
+	ASSERT_TRUE(start(0x57, 0xD9, 0xDA));
+	// The default check would accept this command, the application's check rejects it
+	server->preferredAssignmentIsChecked = true;
+	server->preferredAssignmentErrorBitfield = static_cast<std::uint8_t>(1 << static_cast<std::uint8_t>(DerivedTestVTServer::PreferredAssignmentErrorBit::InputObjectIDNotValid));
+	server->preferredAssignmentFaultyFunctionObjectID = FUNCTION_OBJECT_ID;
+	ASSERT_TRUE(send_preferred_assignment(preferred_assignment_of_the_input(), response));
+
+	EXPECT_EQ(0x04, response.data[1]);
+	EXPECT_FALSE(get_working_set(implement)->get_was_preferred_assignment_received());
 }
 
 #ifndef DISABLE_CAN_STACK_LOGGER
@@ -6277,6 +6523,33 @@ TEST_F(VirtualTerminalServerOpenInputTest, ReplacingAListItemThatDoesNotHoldTheO
 	EXPECT_EQ(11, workingSet->get_object_open_for_input());
 }
 
+TEST_F(VirtualTerminalServerOpenInputTest, ChangingAListItemOfTheOpenInputListIsAccepted)
+{
+	// Container 12 on Data Mask 1000 now holds Input List 50 (variable 30, value 0) with the items Container 10 and empty
+	send_pool_update({ 0x0C, 0x00, 0x03, 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0x0A, 0x0A, 0x00, 0x0A, 0x00, 0x1E, 0x00, 0x00, 0x02, 0x01, 0x00, 0x0A, 0x00, 0xFF, 0xFF });
+	ASSERT_TRUE(pool_update_succeeded());
+	testPlugin.clear_queue();
+	open_input(50);
+
+	auto frames = send({ 0xB1, 0x32, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Set item 0 of Input List 50 to empty
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x32, frames[0].data[1]);
+	EXPECT_EQ(0x00, frames[0].data[3]);
+	EXPECT_EQ(0xFF, frames[0].data[4]);
+	EXPECT_EQ(0xFF, frames[0].data[5]);
+	EXPECT_EQ(0x00, frames[0].data[6]); // No error, also in VT version 4
+	auto inputList = std::static_pointer_cast<InputList>(workingSet->get_object_by_id(50));
+	EXPECT_EQ(NULL_OBJECT_ID, inputList->get_child_id(0));
+	EXPECT_EQ(50, workingSet->get_object_open_for_input());
+
+	frames = send({ 0xB1, 0x32, 0x00, 0x01, 0x0A, 0x00, 0xFF, 0xFF }); // Set the empty item 1 of Input List 50 to Container 10
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xB1 }), functions_of(frames));
+	EXPECT_EQ(0x00, frames[0].data[6]);
+	EXPECT_EQ(10, inputList->get_child_id(1));
+}
+
 TEST_F(VirtualTerminalServerOpenInputTest, CommandsAreOnlyProcessedInUpdate)
 {
 	std::uint32_t repaints = 0;
@@ -6362,6 +6635,85 @@ TEST_F(VirtualTerminalServerOpenInputTest, SelectingNullWithTheOpenOptionIsRefus
 	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
 	EXPECT_EQ(0x20, frames[0].data[4]); // Invalid option value
 	EXPECT_EQ(11, workingSet->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectIsClosedByTheESCCommand)
+{
+	bool openRequested = false;
+	server->get_on_focus_object_event_dispatcher().add_listener([&openRequested](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool openForInput) {
+		openRequested = openForInput;
+	});
+
+	const auto openFrames = send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+	const std::uint16_t openAfterSelect = workingSet->get_object_open_for_input();
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(openFrames));
+	EXPECT_EQ(0x02, openFrames[0].data[3]); // Opened for edit
+	EXPECT_EQ(0x00, openFrames[0].data[4]);
+	EXPECT_TRUE(openRequested);
+	EXPECT_EQ(20, openAfterSelect);
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0x03, 0x92 }), functions_of(escFrames));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames[1]));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, ESCCommandClosesAnInputTheApplicationDidNotAbort)
+{
+	server->abortInputFindsNothing = true;
+	send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	const std::uint16_t openAfterESC = workingSet->get_object_open_for_input();
+	const auto selectFrames = send({ 0xA2, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Boolean 11
+
+	ASSERT_FALSE(escFrames.empty());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x92, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }), payload_of(escFrames.back()));
+	EXPECT_EQ(NULL_OBJECT_ID, openAfterESC);
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(selectFrames));
+	EXPECT_EQ(0x00, selectFrames[0].data[4]); // Not refused because another field is open
+	EXPECT_EQ(11, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputOpenedBySelectInputObjectCannotBeDisabled)
+{
+	send({ 0xA2, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Number 20 for data input
+
+	const auto frames = send({ 0xA1, 0x14, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Disable it
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA1 }), functions_of(frames));
+	EXPECT_EQ(0x08, frames[0].data[4]); // Input object is being modified
+	EXPECT_TRUE(std::static_pointer_cast<InputNumber>(workingSet->get_object_by_id(20))->get_option2(InputNumber::Options2::Enabled));
+	EXPECT_EQ(20, workingSet->get_object_focus());
+	EXPECT_EQ(20, workingSet->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, InputTheApplicationDoesNotOpenIsReportedSelected)
+{
+	server->get_on_focus_object_event_dispatcher().add_listener([](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> ws, std::uint16_t, bool) {
+		ws->set_object_open_for_input(NULL_OBJECT_ID);
+	});
+
+	const auto frames = send({ 0xA2, 0x0B, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }); // Open Input Boolean 11 for data input
+	const auto escFrames = send({ 0x92, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x01, frames[0].data[3]); // Selected
+	EXPECT_EQ(0x00, frames[0].data[4]);
+	EXPECT_EQ(11, workingSet->get_object_focus());
+	ASSERT_FALSE(escFrames.empty());
+	EXPECT_EQ(0x92, escFrames.back().data[0]);
+	EXPECT_EQ(0x01, escFrames.back().data[3]); // No input field is open
+}
+
+TEST_F(VirtualTerminalServerOpenInputTest, SelectInputObjectWithTheFocusOptionOpensNoInput)
+{
+	const auto frames = send({ 0xA2, 0x14, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Select Input Number 20
+
+	ASSERT_EQ((std::vector<std::uint8_t>{ 0xA2 }), functions_of(frames));
+	EXPECT_EQ(0x01, frames[0].data[3]); // Selected
+	EXPECT_EQ(20, workingSet->get_object_focus());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_open_for_input());
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, ChangeStringValueLongerThanTheObjectIsRefused)
@@ -6706,4 +7058,37 @@ TEST(VirtualTerminalServerManagedWorkingSetTest, ALaterTransferCannotReplaceAnOb
 	EXPECT_EQ(0, workingSet.get_object_pool_faulting_parent_object_id());
 	EXPECT_EQ(objectsBefore, workingSet.get_object_tree());
 	EXPECT_EQ(VirtualTerminalObjectType::Container, workingSet.get_object_by_id(2000)->get_object_type());
+}
+
+namespace
+{
+	/// @brief A test server that records when its own destructor runs
+	class DestructionRecordingVTServer : public DerivedTestVTServer
+	{
+	public:
+		DestructionRecordingVTServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse, bool &destroyedFlag) :
+		  DerivedTestVTServer(controlFunctionToUse),
+		  destroyed(destroyedFlag)
+		{
+		}
+
+		~DestructionRecordingVTServer() override
+		{
+			destroyed = true;
+		}
+
+	private:
+		bool &destroyed;
+		std::uint64_t extraMember = 0; ///< Makes this class larger than its base, as a VT application's server class usually is
+	};
+}
+
+TEST(VirtualTerminalServerTest, DeletingAServerThroughABasePointerRunsTheDerivedDestructor)
+{
+	static_assert(std::has_virtual_destructor<VirtualTerminalServer>::value, "Applications derive their VT from VirtualTerminalServer");
+
+	bool destroyed = false;
+	std::unique_ptr<VirtualTerminalServer> server(new DestructionRecordingVTServer(test_helpers::create_mock_internal_control_function(0x80), destroyed));
+	server.reset();
+	EXPECT_TRUE(destroyed);
 }
