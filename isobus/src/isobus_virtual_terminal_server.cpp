@@ -301,6 +301,8 @@ namespace isobus
 			send_esc_message(openForInput, 0, workingSet->get_control_function());
 		}
 		const std::uint16_t aborted = abort_input(workingSet);
+		// The same for an input the application didn't close, so the mark doesn't outlive the focus
+		workingSet->set_object_open_for_input(NULL_OBJECT_ID);
 		workingSet->set_object_focus(NULL_OBJECT_ID);
 
 		if (NULL_OBJECT_ID != aborted)
@@ -312,9 +314,15 @@ namespace isobus
 			}
 			process_esc_macros(workingSet, aborted);
 		}
-		else if (NULL_OBJECT_ID != focus)
+		else
 		{
-			send_select_input_object_message(focus, false, false, workingSet->get_control_function());
+			// The ESC sent above for an input the application didn't close runs its macros as well
+			process_esc_macros(workingSet, openForInput);
+
+			if (NULL_OBJECT_ID != focus)
+			{
+				send_select_input_object_message(focus, false, false, workingSet->get_control_function());
+			}
 		}
 	}
 
@@ -596,6 +604,11 @@ namespace isobus
 	{
 	}
 
+	bool VirtualTerminalServer::reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)
+	{
+		return true;
+	}
+
 	void VirtualTerminalServer::object_pool_deleted(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)
 	{
 	}
@@ -611,6 +624,21 @@ namespace isobus
 
 	void VirtualTerminalServer::set_audio_volume(std::uint8_t, std::shared_ptr<ControlFunction>)
 	{
+	}
+
+	std::uint8_t VirtualTerminalServer::check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+	                                                               const std::vector<std::uint8_t> &data,
+	                                                               std::uint16_t &faultyFunctionObjectID)
+	{
+		std::vector<PreferredAssignmentInputUnit> inputUnits;
+		const bool isComplete = parse_preferred_assignment_command(data, inputUnits);
+		std::uint8_t errorBitfield = validate_preferred_assignment(inputUnits, *workingSet, faultyFunctionObjectID);
+
+		if (!isComplete)
+		{
+			errorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::AnyOtherError));
+		}
+		return errorBitfield;
 	}
 
 	void VirtualTerminalServer::on_update_needed()
@@ -869,77 +897,74 @@ namespace isobus
 		return nullptr;
 	}
 
-	void VirtualTerminalServer::process_preferred_assignment_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
-	{
-		std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> assignments;
-		std::uint16_t faultyFunctionObjectID = NULL_OBJECT_ID;
-		const std::uint8_t errorBitfield = validate_preferred_assignment_command(message.get_data(), *workingSet, assignments, faultyFunctionObjectID);
-
-		if (0 == errorBitfield)
-		{
-			workingSet->set_preferred_auxiliary_assignments(assignments, {});
-			LOG_INFO("[VT Server]: Client %u preferred assignment command: accepted %u assignments.", workingSet->get_control_function()->get_address(), static_cast<std::uint32_t>(assignments.size()));
-			apply_preferred_auxiliary_assignments(workingSet);
-		}
-		else
-		{
-			// A command with any error is ignored as a whole (ISO 11783-6 J.5)
-			LOG_WARNING("[VT Server]: Client %u preferred assignment command: rejected with error bits 0x%02X, the first faulty function is %u.", workingSet->get_control_function()->get_address(), errorBitfield, faultyFunctionObjectID);
-		}
-		send_preferred_assignment_response(errorBitfield, faultyFunctionObjectID, message.get_source_control_function());
-	}
-
-	std::uint8_t VirtualTerminalServer::validate_preferred_assignment_command(const std::vector<std::uint8_t> &data,
-	                                                                          VirtualTerminalServerManagedWorkingSet &workingSet,
-	                                                                          std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> &assignments,
-	                                                                          std::uint16_t &faultyFunctionObjectID) const
+	bool VirtualTerminalServer::parse_preferred_assignment_command(const std::vector<std::uint8_t> &data, std::vector<PreferredAssignmentInputUnit> &inputUnits)
 	{
 		constexpr std::size_t INPUT_UNIT_LENGTH = 11; // NAME, Model Identification Code and number of functions
 		constexpr std::size_t ASSIGNMENT_LENGTH = 4; // Auxiliary Function and Auxiliary Input object IDs
-		const std::uint8_t numberOfInputUnits = data.at(1);
-		std::vector<std::uint16_t> functionObjectIDs;
-		std::uint8_t errorBitfield = 0;
 		std::size_t offset = 2;
-		bool isTruncated = false;
 
-		faultyFunctionObjectID = NULL_OBJECT_ID;
-		for (std::uint8_t unit = 0; (unit < numberOfInputUnits) && (!isTruncated); unit++)
+		if (data.size() < offset)
 		{
-			isTruncated = (data.size() < (offset + INPUT_UNIT_LENGTH));
-			if (isTruncated)
+			return false;
+		}
+
+		const std::uint8_t numberOfInputUnits = data[1];
+		for (std::uint8_t unit = 0; unit < numberOfInputUnits; unit++)
+		{
+			if (data.size() < (offset + INPUT_UNIT_LENGTH))
 			{
-				break;
+				return false;
 			}
 
-			const std::uint64_t inputUnitName = get_little_endian_uint64(data, offset);
-			const std::uint16_t modelIdentificationCode = get_little_endian_uint16(data, offset + 8);
+			PreferredAssignmentInputUnit inputUnit;
+			inputUnit.name = get_little_endian_uint64(data, offset);
+			inputUnit.modelIdentificationCode = get_little_endian_uint16(data, offset + 8);
 			const std::uint8_t numberOfAssignments = data[offset + 10];
-			const auto inputUnit = get_managed_working_set(inputUnitName);
-			const bool isInputUnitValid = (nullptr != inputUnit) && (modelIdentificationCode == inputUnit->get_auxiliary_input_model_identification_code());
+			offset += INPUT_UNIT_LENGTH;
+			inputUnits.push_back(inputUnit);
+
+			for (std::uint8_t i = 0; i < numberOfAssignments; i++)
+			{
+				if (data.size() < (offset + ASSIGNMENT_LENGTH))
+				{
+					return false;
+				}
+
+				VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment assignment;
+				assignment.inputUnitName = inputUnit.name;
+				assignment.inputUnitModelIdentificationCode = inputUnit.modelIdentificationCode;
+				assignment.functionObjectID = get_little_endian_uint16(data, offset);
+				assignment.inputObjectID = get_little_endian_uint16(data, offset + 2);
+				offset += ASSIGNMENT_LENGTH;
+				inputUnits.back().assignments.push_back(assignment);
+			}
+		}
+		return true;
+	}
+
+	std::uint8_t VirtualTerminalServer::validate_preferred_assignment(const std::vector<PreferredAssignmentInputUnit> &inputUnits,
+	                                                                  VirtualTerminalServerManagedWorkingSet &workingSet,
+	                                                                  std::uint16_t &faultyFunctionObjectID) const
+	{
+		std::vector<std::uint16_t> functionObjectIDs;
+		std::uint8_t errorBitfield = 0;
+
+		faultyFunctionObjectID = NULL_OBJECT_ID;
+		for (const auto &unit : inputUnits)
+		{
+			const auto inputUnit = get_managed_working_set(unit.name);
+			const bool isInputUnitValid = (nullptr != inputUnit) && (unit.modelIdentificationCode == inputUnit->get_auxiliary_input_model_identification_code());
 			// A unit that is not Ready gets its inputs reported, not itself (ISO 11783-6 J.7.7)
 			const bool isInputUnitReady = isInputUnitValid && inputUnit->get_is_auxiliary_input_ready();
-			offset += INPUT_UNIT_LENGTH;
 
 			if (!isInputUnitValid)
 			{
 				errorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::AuxiliaryInputUnitNotValid));
 			}
 
-			for (std::uint8_t i = 0; (i < numberOfAssignments) && (!isTruncated); i++)
+			for (const auto &assignment : unit.assignments)
 			{
-				isTruncated = (data.size() < (offset + ASSIGNMENT_LENGTH));
-				if (isTruncated)
-				{
-					break;
-				}
-
-				VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment assignment;
 				std::uint8_t assignmentErrorBitfield = 0;
-				assignment.inputUnitName = inputUnitName;
-				assignment.inputUnitModelIdentificationCode = modelIdentificationCode;
-				assignment.functionObjectID = get_little_endian_uint16(data, offset);
-				assignment.inputObjectID = get_little_endian_uint16(data, offset + 2);
-				offset += ASSIGNMENT_LENGTH;
 
 				if (!isInputUnitValid)
 				{
@@ -966,13 +991,7 @@ namespace isobus
 				}
 				errorBitfield |= assignmentErrorBitfield;
 				functionObjectIDs.push_back(assignment.functionObjectID);
-				assignments.push_back(assignment);
 			}
-		}
-
-		if (isTruncated)
-		{
-			errorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::AnyOtherError));
 		}
 		return errorBitfield;
 	}
@@ -1729,6 +1748,25 @@ namespace isobus
 		}
 	}
 
+	void VirtualTerminalServer::store_preferred_assignment(const std::vector<std::uint8_t> &data, VirtualTerminalServerManagedWorkingSet &workingSet) const
+	{
+		std::vector<PreferredAssignmentInputUnit> inputUnits;
+		std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> assignments;
+
+		if (!parse_preferred_assignment_command(data, inputUnits))
+		{
+			// Only an application's check_preferred_assignment() can accept such a command, the default one reports it
+			LOG_WARNING("[VT Server]: Client %u preferred assignment command: accepted although it ends too early, storing the assignments it holds.", workingSet.get_control_function()->get_address());
+		}
+
+		for (const auto &unit : inputUnits)
+		{
+			assignments.insert(assignments.end(), unit.assignments.begin(), unit.assignments.end());
+		}
+		workingSet.set_preferred_auxiliary_assignments(assignments, {});
+		LOG_INFO("[VT Server]: Client %u preferred assignment command: accepted %u assignments.", workingSet.get_control_function()->get_address(), static_cast<std::uint32_t>(assignments.size()));
+	}
+
 	void VirtualTerminalServer::process_working_set_maintenance_message(const CANMessage &message)
 	{
 		const auto &data = message.get_data();
@@ -2115,6 +2153,25 @@ namespace isobus
 			// The parsing thread uses the working set, so it has to be joined before the working set can be released
 			shutDown.first->join_parsing_thread();
 			handle_unexpected_working_set_shutdown(shutDown.first, shutDown.second);
+		}
+	}
+
+	void VirtualTerminalServer::delete_object_pool_out_of_memory(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		const std::uint8_t poolDeletedBit = get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory));
+
+		// The VT deletes the whole pool after an error, also the pool from before an update, and the working set can transfer a smaller one (ISO 11783-6:2018 C.2.2, C.2.5, C.2.6)
+		LOG_ERROR("[VT Server]: Client %u object pool is deleted, because the VT has not enough memory for it", workingSet->get_control_function()->get_address());
+		remove_object_pool(workingSet);
+		if (workingSet->get_was_object_pool_loaded_from_non_volatile_memory())
+		{
+			send_restored_object_pool_response(*workingSet, get_bit(static_cast<std::uint8_t>(LoadVersionErrorBit::InsufficientMemory)));
+			// The operator is told the same as for a transferred pool, which gets byte 2 bit 1 "VT ran out of memory during transfer"
+			pendingObjectPoolDeletions.back().failure = { 0x02, NULL_OBJECT_ID, NULL_OBJECT_ID, poolDeletedBit };
+		}
+		else
+		{
+			send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, poolDeletedBit, workingSet->get_control_function(), true, &pendingObjectPoolDeletions.back().failure);
 		}
 	}
 
@@ -4044,12 +4101,12 @@ namespace isobus
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
 				auto newObject = managedWorkingSet->get_object_by_id(newObjectID);
 
-				if ((nullptr != targetObject) && is_value_in_use_by_open_input(managedWorkingSet, objectID, false))
-				{
-					LOG_WARNING("[VT Server]: Client %u change list item command: object %u is open for input", managedWorkingSet->get_control_function()->get_address(), objectID);
-					send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(ChangeListItemErrorBit::ValueInUse)), listIndex, message.get_source_control_function());
-				}
-				else if (nullptr != targetObject)
+				// The change is accepted while the list is open for input, as a version 6 VT
+				// does (ISO 11783-6:2018 4.6.10.2; F.43 bit 3 is reserved from version 6).
+				// Version 4 and 5 may refuse it with "value in use", but need not. The
+				// repaint lets the application show the change at once or when the editing
+				// ends (4.6.10.2 footnote 1).
+				if (nullptr != targetObject)
 				{
 					if ((NULL_OBJECT_ID == newObjectID) || (nullptr != newObject))
 					{
@@ -4499,6 +4556,11 @@ namespace isobus
 				{
 					const bool openForInput = (0 == option);
 					managedWorkingSet->set_object_focus(objectID);
+					if (openForInput)
+					{
+						// The response reports the object opened for edit, so an ESC command or a disable of it refer to this input (ISO 11783-6:2018 4.6.17 Table 5)
+						managedWorkingSet->set_object_open_for_input(objectID);
+					}
 					LOG_DEBUG("[VT Server]: Client %u select input object %u, open for input: %u", managedWorkingSet->get_control_function()->get_address(), objectID, openForInput);
 					onFocusObjectEventDispatcher.call(managedWorkingSet, objectID, openForInput);
 
@@ -4508,7 +4570,9 @@ namespace isobus
 					}
 					else
 					{
-						send_select_input_object_response(objectID, 0, openForInput ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
+						// The application can leave an object it has no data input for only selected, such as an Input Boolean (F.6)
+						const bool openedForEdit = openForInput && (objectID == managedWorkingSet->get_object_open_for_input());
+						send_select_input_object_response(objectID, 0, openedForEdit ? SelectInputObjectResponse::ObjectIsOpenedForEdit : SelectInputObjectResponse::ObjectIsSelected, message.get_source_control_function());
 						// Navigating to or activating an input object ends a mask lock like operator input does (ISO 11783-6:2018 F.46, F.47 byte 3 bit 6)
 						release_mask_lock(managedWorkingSet);
 						process_macro(targetObject, EventID::OnInputFieldSelection, targetObject->get_object_type(), managedWorkingSet);
@@ -4551,6 +4615,19 @@ namespace isobus
 			case Function::ESCCommand:
 			{
 				auto objectID = abort_input(managedWorkingSet);
+				const std::uint16_t stillOpen = managedWorkingSet->get_object_open_for_input();
+
+				if (NULL_OBJECT_ID != stillOpen)
+				{
+					// An application without an editor for the input the server marked open cannot abort it. The server closes
+					// the mark itself, or every later Select Input Object would be refused because another field is open (ISO 11783-6 F.9)
+					managedWorkingSet->set_object_open_for_input(NULL_OBJECT_ID);
+
+					if (NULL_OBJECT_ID == objectID)
+					{
+						objectID = stillOpen;
+					}
+				}
 				send_esc_response(objectID, NULL_OBJECT_ID == objectID ? get_bit(static_cast<std::uint8_t>(ESCErrorBit::NoInputFieldOpen)) : 0, message.get_source_control_function());
 				process_esc_macros(managedWorkingSet, objectID);
 			}
@@ -4565,7 +4642,27 @@ namespace isobus
 
 			case Function::PreferredAssignmentCommand:
 			{
-				process_preferred_assignment_command(message, managedWorkingSet);
+				// The application validates the command, the server sends the only response (ISO 11783-6 J.5, J.7.8)
+				std::uint16_t faultyFunctionObjectID = NULL_OBJECT_ID;
+				const std::uint8_t errorBitfield = check_preferred_assignment(managedWorkingSet, data, faultyFunctionObjectID);
+
+				if (0 == errorBitfield)
+				{
+					faultyFunctionObjectID = NULL_OBJECT_ID;
+					store_preferred_assignment(data, *managedWorkingSet);
+				}
+				else
+				{
+					// A command with any error is ignored as a whole (ISO 11783-6 J.5)
+					LOG_WARNING("[VT Server]: Client %u preferred assignment command: rejected with error bits 0x%02X, the first faulty function is %u.", managedWorkingSet->get_control_function()->get_address(), errorBitfield, faultyFunctionObjectID);
+				}
+				send_preferred_assignment_response(errorBitfield, faultyFunctionObjectID, message.get_source_control_function());
+
+				if (0 == errorBitfield)
+				{
+					// The assignment process starts after the response (ISO 11783-6 J.5 steps 6 to 10)
+					apply_preferred_auxiliary_assignments(managedWorkingSet);
+				}
 			}
 			break;
 
@@ -7292,6 +7389,11 @@ namespace isobus
 						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting and deleting the pool.");
 						deleted = true;
 					}
+				}
+				else if (!reserve_object_pool_memory(ws))
+				{
+					// Checked before the response, as a pool that doesn't fit is answered with the error (ISO 11783-6:2018 C.2.5, D.2)
+					delete_object_pool_out_of_memory(ws);
 				}
 				else
 				{
