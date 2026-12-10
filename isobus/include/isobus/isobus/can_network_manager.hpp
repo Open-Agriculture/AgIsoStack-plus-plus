@@ -24,6 +24,7 @@
 #include "isobus/isobus/can_network_configuration.hpp"
 #include "isobus/isobus/can_partnered_control_function.hpp"
 #include "isobus/isobus/can_transport_protocol.hpp"
+#include "isobus/isobus/can_transport_protocol_sniffer.hpp"
 #include "isobus/isobus/isobus_heartbeat.hpp"
 #include "isobus/isobus/nmea2000_fast_packet_protocol.hpp"
 #include "isobus/utility/event_dispatcher.hpp"
@@ -118,6 +119,30 @@ namespace isobus
 		/// message is transmitted by our application
 		/// @returns An event dispatcher which can be used to get notified about transmitted messages
 		EventDispatcher<CANMessage> &get_transmitted_message_event_dispatcher();
+
+		/// @brief Registers a callback for sniffing the associated PGN, regardless of who the message was addressed to
+		/// @details Unlike add_any_control_function_parameter_group_number_callback, this callback is not filtered
+		/// by destination, so it also reports traffic exchanged between two external control functions.
+		/// @note A transport protocol message between two other control functions is reported on its last data
+		/// packet, before the receiver acknowledges it, so the receiver may still abort it.
+		/// @note Such a message is only reassembled when we have seen the address claims of both control functions.
+		/// Each channel follows up to get_max_number_transport_protocol_sessions() of them at once, on top of our own
+		/// sessions, and each one buffers up to 1785 bytes.
+		/// @param[in] parameterGroupNumber The PGN you want to register for
+		/// @param[in] callback The callback that will be called when parameterGroupNumber is observed on the bus
+		/// @param[in] parent A generic context variable that helps identify what object the callback is destined for. Can be nullptr if you don't want to use it.
+		void add_sniffed_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent);
+
+		/// @brief This is how you remove a callback added with add_sniffed_message_callback
+		/// @param[in] parameterGroupNumber The PGN of the callback to remove
+		/// @param[in] callback The callback that will be removed
+		/// @param[in] parent A generic context variable that helps identify what object the callback was destined for
+		void remove_sniffed_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent);
+
+		/// @brief Returns if any sniffing callback has been registered for the specified PGN
+		/// @param[in] parameterGroupNumber The PGN to check for
+		/// @returns true if at least one sniffing callback wants the specified PGN
+		bool is_sniffed_parameter_group_number_of_interest(std::uint32_t parameterGroupNumber);
 
 		/// @brief Returns an internal control function if the passed-in control function is an internal type
 		/// @param[in] controlFunction The control function to get the internal control function from
@@ -317,6 +342,12 @@ namespace isobus
 		/// @param[in] rxFrame Raw frames coming in from the bus
 		void update_control_functions(const CANMessageFrame &rxFrame);
 
+		/// @brief Takes a known control function offline when it sends a Cannot Claim (an address claim from the null address)
+		/// @details ISO 11783-5:2019 4.5.3: a CF that has communicated with another CF shall detect that the other CF
+		/// was disabled by monitoring its cannot-claim-source-address message.
+		/// @param[in] rxFrame The address claim frame from the null address
+		void process_cannot_claim(const CANMessageFrame &rxFrame);
+
 		/// @brief Checks if new partners have been created and matches them to existing control functions
 		void update_new_partners();
 
@@ -340,6 +371,10 @@ namespace isobus
 		/// @brief Processes a can message for callbacks added with add_any_control_function_parameter_group_number_callback
 		/// @param[in] currentMessage The message to process
 		void process_any_control_function_pgn_callbacks(const CANMessage &currentMessage);
+
+		/// @brief Processes a can message for callbacks added with add_sniffed_message_callback
+		/// @param[in] currentMessage The message to process
+		void process_sniffed_message_callbacks(const CANMessage &currentMessage);
 
 		/// @brief Validates that a CAN message has not caused an address violation.
 		/// If a violation is found, the network manager will notify the affected address claim state machine
@@ -405,6 +440,7 @@ namespace isobus
 		CANNetworkConfiguration configuration; ///< The configuration for this network manager
 		std::array<std::unique_ptr<TransportProtocolManager>, CAN_PORT_MAXIMUM> transportProtocols; ///< One instance of the transport protocol manager for each channel
 		std::array<std::unique_ptr<ExtendedTransportProtocolManager>, CAN_PORT_MAXIMUM> extendedTransportProtocols; ///< One instance of the extended transport protocol manager for each channel
+		std::array<std::unique_ptr<TransportProtocolSniffer>, CAN_PORT_MAXIMUM> transportProtocolSniffers; ///< Reassembles transport protocol messages between other control functions, one per channel
 		std::array<std::unique_ptr<FastPacketProtocol>, CAN_PORT_MAXIMUM> fastPacketProtocol; ///< One instance of the fast packet protocol for each channel
 		std::array<std::unique_ptr<HeartbeatInterface>, CAN_PORT_MAXIMUM> heartBeatInterfaces; ///< Manages ISOBUS heartbeat requests, one per channel
 
@@ -440,11 +476,13 @@ namespace isobus
 		std::list<ControlFunctionStateCallback> controlFunctionStateCallbacks; ///< List of all control function state callbacks
 		std::vector<ParameterGroupNumberCallbackData> globalParameterGroupNumberCallbacks; ///< A list of all global PGN callbacks
 		std::vector<ParameterGroupNumberCallbackData> anyControlFunctionParameterGroupNumberCallbacks; ///< A list of all global PGN callbacks
+		std::vector<ParameterGroupNumberCallbackData> sniffedMessageCallbacks; ///< A list of all sniffing PGN callbacks, which are not filtered by destination
 		EventDispatcher<CANMessage> messageTransmittedEventDispatcher; ///< An event dispatcher for notifying consumers about transmitted messages by our application
 		EventDispatcher<std::shared_ptr<InternalControlFunction>> addressViolationEventDispatcher; ///< An event dispatcher for notifying consumers about address violations
 		Mutex protocolPGNCallbacksMutex; ///< A mutex for PGN callback thread safety
 		mutable Mutex globalPGNCallbacksMutex; ///< Mutex to protect the global PGN callbacks
 		Mutex anyControlFunctionCallbacksMutex; ///< Mutex to protect the "any CF" callbacks
+		Mutex sniffedMessageCallbacksMutex; ///< Mutex to protect the sniffing callbacks
 		Mutex busloadUpdateMutex; ///< A mutex that protects the busload metrics since we calculate it on our own thread
 		Mutex controlFunctionStatusCallbacksMutex; ///< A Mutex that protects access to the control function status callback list
 		std::uint32_t busloadUpdateTimestamp_ms = 0; ///< Tracks a time window for determining approximate busload
