@@ -85,6 +85,15 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 		canDriver = std::make_shared<isobus::VirtualCANPlugin>(interfaceName);
 #endif
 	}
+	else if (driver == "cansub")
+	{
+#if defined(ISOBUS_CANSUB_AVAILABLE)
+		// The device's host name or IPv4 address, optionally followed by @<channel>
+		const std::size_t separator = interfaceName.rfind('@');
+		const int channel = (std::string::npos == separator) ? 1 : std::stoi(interfaceName.substr(separator + 1));
+		canDriver = std::make_shared<isobus::CANsubPlugin>(interfaceName.substr(0, separator), static_cast<std::uint8_t>(channel));
+#endif
+	}
 
 	if (nullptr == canDriver)
 	{
@@ -150,5 +159,8 @@ void CANDriverFactory::printAvailableDriverList()
 #endif
 #if defined(ISOBUS_VIRTUALCAN_AVAILABLE)
 	std::cout << " * virtual   - virtual CAN driver for testing purposes" << std::endl;
+#endif
+#if defined(ISOBUS_CANSUB_AVAILABLE)
+	std::cout << " * cansub    - driver for CSS Electronics CANsub devices, --interface <host>[@<channel>]" << std::endl;
 #endif
 }

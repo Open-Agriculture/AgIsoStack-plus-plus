@@ -50,6 +50,7 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=SYS_TEC` for a SYS TEC sysWORXX USB CAN adapter (Windows)
 - :code:`-DCAN_DRIVER=NTCAN` for the NTCAN driver (Windows)
 - :code:`-DCAN_DRIVER=WindowsKvaserCANlib` for Kvaser devices using Kvaser's CANlib, which is installed with the Kvaser driver (Windows)
+- :code:`-DCAN_DRIVER=CANsub` for the CSS Electronics CANsub (USB or Ethernet)
 
 Or specify multiple using a semicolon separated list: :code:`-DCAN_DRIVER="<driver1>;<driver2>"`
 
@@ -90,6 +91,24 @@ The read is cancelled and reaped when the plugin is closed, before its buffer
 and event are released. The CAN channel is reset before initialization so a
 previous process leaving it started does not prevent bit-timing configuration.
 
+CSS Electronics CANsub
+----------------------
+
+Select :code:`-DCAN_DRIVER=CANsub` and construct
+:code:`isobus::CANsubPlugin("1a2b3c4d-eth.local", 1, 250000)` for CAN channel 1
+of the CANsub with device ID 1a2b3c4d at 250 kbit/s. The host can also be the
+device's :code:`-usb.local` name or its IPv4 address. With an IPv4 address,
+pass the device ID as the fourth argument so the device certificate is checked
+against it. In the examples, use :code:`--driver cansub --interface <host>@<channel>`.
+
+CMake downloads the `CANsub C/C++ SDK <https://github.com/CSS-Electronics/c-cpp-sdk-cansub>`_
+for this driver, which needs CMake 3.28 or newer. The SDK is MIT licensed and
+bundles Mbed TLS (Apache-2.0) and other third-party code, see its
+:code:`THIRD_PARTY_NOTICES.md`. When the plugin
+opens a channel, it sets the bit rate and leaves the channel's receive filters
+and periodic transmit entries as they are on the device (by default, all IDs
+are received). Only classic CAN frames are passed to the stack.
+
 Listing the Attached CAN Adapters
 ---------------------------------
 
@@ -115,6 +134,10 @@ Plugins that can't list adapters don't provide the function. Currently it is pro
   of the USB device; for every channel but the first of a multi-channel adapter, the channel number the
   driver reports (:code:`dev_port`, or :code:`dev_id` for older drivers) is appended, like
   :code:`"0042003A:1"`. Otherwise :code:`description` is the kernel driver name, if any.
+- :code:`CANsubPlugin`: finds CSS Electronics CANsub devices on the local networks with mDNS and lists
+  each of their CAN channels. :code:`name` is :code:`<host>@<channel>`, like :code:`"1a2b3c4d-eth.local@1"`,
+  and :code:`serial` is the device ID, with the channel appended for every channel but the first, like
+  :code:`"1a2b3c4d:2"`. Takes about one second.
 
 .. code-block:: c++
 

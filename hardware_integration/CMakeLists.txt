@@ -135,6 +135,10 @@ if("SILKit" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "sil_kit_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "sil_kit_plugin.hpp")
 endif()
+if("CANsub" IN_LIST CAN_DRIVER)
+  list(APPEND HARDWARE_INTEGRATION_SRC "cansub_plugin.cpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "cansub_plugin.hpp")
+endif()
 
 # Prepend the source directory path to all the source files
 prepend(HARDWARE_INTEGRATION_SRC ${HARDWARE_INTEGRATION_SRC_DIR}
@@ -389,6 +393,24 @@ endif()
 if("SILKit" IN_LIST CAN_DRIVER)
   find_package(SilKit REQUIRED)
   target_link_libraries(HardwareIntegration PUBLIC SilKit::SilKit)
+endif()
+
+if("CANsub" IN_LIST CAN_DRIVER)
+  if(CMAKE_VERSION VERSION_LESS 3.28)
+    message(FATAL_ERROR "The CANsub driver requires CMake 3.28 or newer.")
+  endif()
+  # The CANsub C/C++ SDK and its socket glue (sockets, I/O thread, open/close helpers)
+  # https://github.com/CSS-Electronics/c-cpp-sdk-cansub
+  include(FetchContent)
+  set(CANSUB_BUILD_SOCKET_GLUE ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    cansub
+    GIT_REPOSITORY https://github.com/CSS-Electronics/c-cpp-sdk-cansub.git
+    GIT_TAG 2026-12-10
+    EXCLUDE_FROM_ALL)
+  FetchContent_MakeAvailable(cansub)
+  target_link_libraries(HardwareIntegration
+                        PRIVATE $<BUILD_INTERFACE:cansub::cansub_socket_glue>)
 endif()
 
 # Mark the compiled CAN drivers available to other modules. In the form:
