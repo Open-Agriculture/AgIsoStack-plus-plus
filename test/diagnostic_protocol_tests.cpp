@@ -62,11 +62,17 @@ TEST_F(DiagnosticProtocolTest, IdentificationFieldValidation)
 	EXPECT_TRUE(protocolUnderTest.set_software_id_field(0, "App v1.0#Module v1.0"));
 	EXPECT_FALSE(protocolUnderTest.set_software_id_field(0, "App*v1.0"));
 	EXPECT_FALSE(protocolUnderTest.set_software_id_field(1, "*"));
-	// ISO 11783-12:2019 A.3: at most 250 fields
-	EXPECT_TRUE(protocolUnderTest.set_software_id_field(249, "Last field"));
-	EXPECT_FALSE(protocolUnderTest.set_software_id_field(250, "Too far"));
+	// ISO 11783-12:2019 A.3: at most 125 fields
+	EXPECT_TRUE(protocolUnderTest.set_software_id_field(124, "Last field"));
+	EXPECT_FALSE(protocolUnderTest.set_software_id_field(125, "Too far"));
 	EXPECT_FALSE(protocolUnderTest.set_software_id_field(0xFFFFFFFF, "Too far"));
-	EXPECT_TRUE(protocolUnderTest.set_software_id_field(249, ""));
+	EXPECT_TRUE(protocolUnderTest.set_software_id_field(124, ""));
+
+	// ISO 11783-12:2019 A.4: up to 200 characters, counting the "*" after each field
+	const std::string oneHundredNinetyNineCharacters(199, 'A');
+	EXPECT_TRUE(protocolUnderTest.set_software_id_field(0, oneHundredNinetyNineCharacters));
+	EXPECT_FALSE(protocolUnderTest.set_software_id_field(1, "B"));
+	EXPECT_FALSE(protocolUnderTest.set_software_id_field(0, oneHundredNinetyNineCharacters + "A"));
 
 	EXPECT_TRUE(protocolUnderTest.set_product_identification_code("Code"));
 	EXPECT_FALSE(protocolUnderTest.set_product_identification_code("Co*de"));
@@ -2044,6 +2050,56 @@ TEST_F(DiagnosticProtocolTest, SoftwareIdentificationWithNoFieldsIsStillAnswered
 	{
 		EXPECT_EQ(0xFF, testFrame.data[i]) << static_cast<int>(i);
 	}
+
+	protocolUnderTest.terminate();
+	CANHardwareInterface::stop();
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestPartneredECU);
+	CANNetworkManager::CANNetwork.deactivate_control_function(TestInternalECU);
+}
+
+TEST_F(DiagnosticProtocolTest, RequestFromBeforeTerminateIsNotAnsweredAfterReinitialize)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto TestInternalECU = test_helpers::claim_internal_control_function(0xD8, 0, time_source);
+	auto TestPartneredECU = test_helpers::force_claim_partnered_control_function(0xD9, 0);
+	DiagnosticProtocol protocolUnderTest(TestInternalECU);
+	protocolUnderTest.initialize();
+	protocolUnderTest.set_software_id_field(0, "1");
+
+	CANMessageFrame testFrame = {};
+	while (!testPlugin.get_queue_empty())
+	{
+		testPlugin.read_frame(testFrame);
+	}
+
+	CANMessageFrame request = {};
+	request.dataLength = 3;
+	request.identifier = test_helpers::create_ext_can_id(6, 0xEA00, TestInternalECU, TestPartneredECU);
+	request.data[0] = 0xDA;
+	request.data[1] = 0xFE;
+	request.data[2] = 0x00;
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(request);
+	CANNetworkManager::CANNetwork.update();
+
+	protocolUnderTest.terminate();
+	protocolUnderTest.initialize();
+	protocolUnderTest.update();
+	time_source.update_for_ms(5);
+
+	while (testPlugin.read_frame(testFrame))
+	{
+		EXPECT_NE(0xFEDAu, CANIdentifier(testFrame.identifier).get_parameter_group_number());
+	}
+
+	// A request after the re-initialize is still answered
+	EXPECT_TRUE(request_and_read_single_frame(protocolUnderTest, testPlugin, TestInternalECU, TestPartneredECU, 0xFEDA, testFrame, time_source));
 
 	protocolUnderTest.terminate();
 	CANHardwareInterface::stop();

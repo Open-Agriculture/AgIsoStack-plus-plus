@@ -368,9 +368,10 @@ namespace isobus
 		/// field `1` to be "Bootloader v2.00", and it will be transmitted on request as:
 		/// "App v1.00*Bootloader v2.00*" in accordance with ISO 11783-12
 		/// You can clear a field by setting it to "". Cleared fields at the end of the list are removed, so they aren't sent.
-		/// @param[in] index The field index to set, 0 to 249, as the message has at most 250 fields (ISO 11783-12:2019 A.3)
+		/// @param[in] index The field index to set, 0 to 124, as the message has at most 125 fields (ISO 11783-12:2019 A.3)
 		/// @param[in] value The software ID string to add. It must not contain the "*" delimiter or a control character.
-		/// @returns true if the value was set, false if the index is out of range or the value contains a "*" or a control character
+		/// @returns true if the value was set, false if the index is out of range, the value contains a "*" or a control character,
+		/// or the software ID would be longer than 200 characters counting the "*" after each field (ISO 11783-12:2019 A.4)
 		bool set_software_id_field(std::uint32_t index, const std::string &value);
 
 		/// @brief Informs the diagnostic protocol that you are going to suspend broadcasts

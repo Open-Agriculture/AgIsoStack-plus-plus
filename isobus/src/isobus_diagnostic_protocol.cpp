@@ -42,6 +42,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace isobus
 {
@@ -153,6 +154,13 @@ namespace isobus
 			CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage13), process_message, this);
 			CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage13), process_message, this);
 			CANNetworkManager::CANNetwork.get_address_violation_event_dispatcher().remove_listener(addressViolationEventHandle);
+
+			{
+				LOCK_GUARD(Mutex, dtcMutex);
+				dm22ResponseQueue.clear();
+			}
+			LOCK_GUARD(Mutex, pendingRequestsMutex);
+			pendingRequests.clear();
 		}
 	}
 
@@ -491,28 +499,37 @@ namespace isobus
 
 	bool DiagnosticProtocol::set_software_id_field(std::uint32_t index, const std::string &value)
 	{
-		// ISO 11783-12:2019 A.3: the number of fields has a data range of 0 to 250
-		constexpr std::uint32_t MAX_SOFTWARE_ID_FIELDS = 250;
+		// ISO 11783-12:2019 A.3 and A.4: at most 125 fields, and 200 characters counting the "*" after each field
+		constexpr std::uint32_t MAX_SOFTWARE_ID_FIELDS = 125;
+		constexpr std::size_t MAX_SOFTWARE_ID_LENGTH = 200;
 		bool retVal = false;
 
 		if ((index < MAX_SOFTWARE_ID_FIELDS) && is_valid_identification_field(value))
 		{
-			if (index < softwareIdentificationFields.size())
+			auto fields = softwareIdentificationFields;
+			if (index >= fields.size())
 			{
-				softwareIdentificationFields[index] = value;
+				fields.resize(index + 1);
 			}
-			else if (!value.empty())
-			{
-				softwareIdentificationFields.resize(index + 1);
-				softwareIdentificationFields[index] = value;
-			}
+			fields[index] = value;
 
 			// Remove empty fields from the end so they aren't sent, keeping the indices of the fields before them
-			while ((!softwareIdentificationFields.empty()) && softwareIdentificationFields.back().empty())
+			while ((!fields.empty()) && fields.back().empty())
 			{
-				softwareIdentificationFields.pop_back();
+				fields.pop_back();
 			}
-			retVal = true;
+
+			std::size_t length = fields.size();
+			for (const auto &field : fields)
+			{
+				length += field.size();
+			}
+
+			if (length <= MAX_SOFTWARE_ID_LENGTH)
+			{
+				softwareIdentificationFields = std::move(fields);
+				retVal = true;
+			}
 		}
 		return retVal;
 	}
