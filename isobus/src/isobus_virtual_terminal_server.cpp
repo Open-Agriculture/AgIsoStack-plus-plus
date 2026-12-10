@@ -455,6 +455,33 @@ namespace isobus
 		  (static_cast<std::uint32_t>(data[index + 3]) << 24);
 	}
 
+	/// @brief Reads a little-endian 64-bit value from a byte vector.
+	/// @param data The vector containing the encoded value.
+	/// @param index The index of the first byte. The vector must contain at least eight bytes beginning at this index.
+	/// @returns The decoded 64-bit value.
+	static std::uint64_t get_little_endian_uint64(const std::vector<std::uint8_t> &data, std::size_t index)
+	{
+		return static_cast<std::uint64_t>(get_little_endian_uint32(data, index)) |
+		  (static_cast<std::uint64_t>(get_little_endian_uint32(data, index + 4)) << 32);
+	}
+
+	/// @brief Checks if a working set's parsed object pool has an object of the given type.
+	/// @param workingSet The working set to look in.
+	/// @param objectID The object ID to look for.
+	/// @param type The type the object must have.
+	/// @returns true if it does, otherwise false.
+	static bool has_object_of_type(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t objectID, VirtualTerminalObjectType type)
+	{
+		// The object tree is only safe to read once the parsing thread is joined
+		if (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Joined != workingSet.get_object_pool_processing_state())
+		{
+			return false;
+		}
+
+		const auto object = workingSet.get_object_by_id(objectID);
+		return (nullptr != object) && (type == object->get_object_type());
+	}
+
 	VirtualTerminalServer::VirtualTerminalServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse) :
 	  languageCommandInterface(controlFunctionToUse, true),
 	  serverInternalControlFunction(controlFunctionToUse)
@@ -596,9 +623,19 @@ namespace isobus
 	{
 	}
 
-	std::uint8_t VirtualTerminalServer::check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, const std::vector<std::uint8_t> &, std::uint16_t &)
+	std::uint8_t VirtualTerminalServer::check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+	                                                               const std::vector<std::uint8_t> &data,
+	                                                               std::uint16_t &faultyFunctionObjectID)
 	{
-		return 0;
+		std::vector<PreferredAssignmentInputUnit> inputUnits;
+		const bool isComplete = parse_preferred_assignment_command(data, inputUnits);
+		std::uint8_t errorBitfield = validate_preferred_assignment(inputUnits, *workingSet, faultyFunctionObjectID);
+
+		if (!isComplete)
+		{
+			errorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::AnyOtherError));
+		}
+		return errorBitfield;
 	}
 
 	void VirtualTerminalServer::on_update_needed()
@@ -843,6 +880,136 @@ namespace isobus
 			}
 		}
 		return nullptr;
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> VirtualTerminalServer::get_managed_working_set(std::uint64_t name) const
+	{
+		for (const auto &ws : managedWorkingSetList)
+		{
+			if ((nullptr != ws->get_control_function()) && (name == ws->get_control_function()->get_NAME().get_full_name()))
+			{
+				return ws;
+			}
+		}
+		return nullptr;
+	}
+
+	bool VirtualTerminalServer::parse_preferred_assignment_command(const std::vector<std::uint8_t> &data, std::vector<PreferredAssignmentInputUnit> &inputUnits)
+	{
+		constexpr std::size_t INPUT_UNIT_LENGTH = 11; // NAME, Model Identification Code and number of functions
+		constexpr std::size_t ASSIGNMENT_LENGTH = 4; // Auxiliary Function and Auxiliary Input object IDs
+		std::size_t offset = 2;
+
+		if (data.size() < offset)
+		{
+			return false;
+		}
+
+		const std::uint8_t numberOfInputUnits = data[1];
+		for (std::uint8_t unit = 0; unit < numberOfInputUnits; unit++)
+		{
+			if (data.size() < (offset + INPUT_UNIT_LENGTH))
+			{
+				return false;
+			}
+
+			PreferredAssignmentInputUnit inputUnit;
+			inputUnit.name = get_little_endian_uint64(data, offset);
+			inputUnit.modelIdentificationCode = get_little_endian_uint16(data, offset + 8);
+			const std::uint8_t numberOfAssignments = data[offset + 10];
+			offset += INPUT_UNIT_LENGTH;
+			inputUnits.push_back(inputUnit);
+
+			for (std::uint8_t i = 0; i < numberOfAssignments; i++)
+			{
+				if (data.size() < (offset + ASSIGNMENT_LENGTH))
+				{
+					return false;
+				}
+
+				VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment assignment;
+				assignment.inputUnitName = inputUnit.name;
+				assignment.inputUnitModelIdentificationCode = inputUnit.modelIdentificationCode;
+				assignment.functionObjectID = get_little_endian_uint16(data, offset);
+				assignment.inputObjectID = get_little_endian_uint16(data, offset + 2);
+				offset += ASSIGNMENT_LENGTH;
+				inputUnits.back().assignments.push_back(assignment);
+			}
+		}
+		return true;
+	}
+
+	std::uint8_t VirtualTerminalServer::validate_preferred_assignment(const std::vector<PreferredAssignmentInputUnit> &inputUnits,
+	                                                                  VirtualTerminalServerManagedWorkingSet &workingSet,
+	                                                                  std::uint16_t &faultyFunctionObjectID) const
+	{
+		std::vector<std::uint16_t> functionObjectIDs;
+		std::uint8_t errorBitfield = 0;
+
+		faultyFunctionObjectID = NULL_OBJECT_ID;
+		for (const auto &unit : inputUnits)
+		{
+			const auto inputUnit = get_managed_working_set(unit.name);
+			const bool isInputUnitValid = (nullptr != inputUnit) && (unit.modelIdentificationCode == inputUnit->get_auxiliary_input_model_identification_code());
+			// A unit that is not Ready gets its inputs reported, not itself (ISO 11783-6 J.7.7)
+			const bool isInputUnitReady = isInputUnitValid && inputUnit->get_is_auxiliary_input_ready();
+
+			if (!isInputUnitValid)
+			{
+				errorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::AuxiliaryInputUnitNotValid));
+			}
+
+			for (const auto &assignment : unit.assignments)
+			{
+				std::uint8_t assignmentErrorBitfield = 0;
+
+				if (!isInputUnitValid)
+				{
+					assignmentErrorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::AuxiliaryInputUnitNotValid));
+				}
+				else if ((!isInputUnitReady) || (!has_object_of_type(*inputUnit, assignment.inputObjectID, VirtualTerminalObjectType::AuxiliaryInputType2)))
+				{
+					assignmentErrorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::InputObjectIDNotValid));
+				}
+
+				if (!has_object_of_type(workingSet, assignment.functionObjectID, VirtualTerminalObjectType::AuxiliaryFunctionType2))
+				{
+					assignmentErrorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::FunctionObjectIDNotValid));
+				}
+
+				if (functionObjectIDs.end() != std::find(functionObjectIDs.begin(), functionObjectIDs.end(), assignment.functionObjectID))
+				{
+					assignmentErrorBitfield |= get_bit(static_cast<std::uint8_t>(PreferredAssignmentErrorBit::DuplicateFunctionObjectID));
+				}
+
+				if ((0 != assignmentErrorBitfield) && (NULL_OBJECT_ID == faultyFunctionObjectID))
+				{
+					faultyFunctionObjectID = assignment.functionObjectID;
+				}
+				errorBitfield |= assignmentErrorBitfield;
+				functionObjectIDs.push_back(assignment.functionObjectID);
+			}
+		}
+		return errorBitfield;
+	}
+
+	void VirtualTerminalServer::store_preferred_assignment(const std::vector<std::uint8_t> &data, VirtualTerminalServerManagedWorkingSet &workingSet) const
+	{
+		std::vector<PreferredAssignmentInputUnit> inputUnits;
+		std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> assignments;
+
+		if (!parse_preferred_assignment_command(data, inputUnits))
+		{
+			// Only an application's check_preferred_assignment() can accept such a command, the default one reports it
+			LOG_WARNING("[VT Server]: Client %u preferred assignment command: accepted although it ends too early, storing the assignments it holds.", workingSet.get_control_function()->get_address());
+		}
+
+		for (const auto &unit : inputUnits)
+		{
+			assignments.insert(assignments.end(), unit.assignments.begin(), unit.assignments.end());
+		}
+		workingSet.set_preferred_auxiliary_assignments(assignments, {});
+		LOG_INFO("[VT Server]: Client %u preferred assignment command: accepted %u assignments.", workingSet.get_control_function()->get_address(), static_cast<std::uint32_t>(assignments.size()));
 	}
 
 	void VirtualTerminalServer::process_working_set_maintenance_message(const CANMessage &message)
@@ -3699,8 +3866,7 @@ namespace isobus
 
 			case Function::AuxiliaryInputTypeTwoMaintenanceMessage:
 			{
-				// Todo? auto modelIdentificationCode = static_cast<std::uint16_t>(static_cast<std::uint16_t>(data[1]) | (static_cast<std::uint16_t>(data[2]) << 8));
-				// Todo? bool isReady = (1 == data[3]);
+				managedWorkingSet->set_auxiliary_input_maintenance_status(get_little_endian_uint16(data, 1), 1 == data[3]);
 				managedWorkingSet->set_auxiliary_input_maintenance_timestamp_ms(rxMessageArrivalTimestamp_ms);
 			}
 			break;
@@ -3714,6 +3880,12 @@ namespace isobus
 				if (0 == errorBitfield)
 				{
 					faultyFunctionObjectID = NULL_OBJECT_ID;
+					store_preferred_assignment(data, *managedWorkingSet);
+				}
+				else
+				{
+					// A command with any error is ignored as a whole (ISO 11783-6 J.5)
+					LOG_WARNING("[VT Server]: Client %u preferred assignment command: rejected with error bits 0x%02X, the first faulty function is %u.", managedWorkingSet->get_control_function()->get_address(), errorBitfield, faultyFunctionObjectID);
 				}
 				send_preferred_assignment_response(errorBitfield, faultyFunctionObjectID, message.get_source_control_function());
 			}
