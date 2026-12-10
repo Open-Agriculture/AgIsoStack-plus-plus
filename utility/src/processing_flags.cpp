@@ -14,24 +14,16 @@ namespace isobus
 	ProcessingFlags::ProcessingFlags(std::uint32_t numberOfFlags, ProcessFlagsCallback processingCallback, void *parentPointer) :
 	  callback(processingCallback),
 	  maxFlag(numberOfFlags),
-	  flagBitfield(nullptr),
+	  flagBitfield((numberOfFlags / 8) + 1),
 	  parent(parentPointer)
 	{
-		const std::uint32_t numberBytes = (numberOfFlags / 8) + 1;
-		flagBitfield = new std::atomic<std::uint8_t>[numberBytes]();
-	}
-
-	ProcessingFlags ::~ProcessingFlags()
-	{
-		delete[] flagBitfield;
-		flagBitfield = nullptr;
 	}
 
 	void ProcessingFlags::set_flag(std::uint32_t flag)
 	{
 		if (flag <= maxFlag)
 		{
-			flagBitfield[(flag / 8)].fetch_or(static_cast<std::uint8_t>(1 << (flag % 8)));
+			flagBitfield[flag / 8].fetch_or(static_cast<std::uint8_t>(1 << (flag % 8)));
 		}
 	}
 

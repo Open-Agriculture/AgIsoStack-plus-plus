@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 namespace isobus
 {
@@ -20,7 +21,6 @@ namespace isobus
 		typedef void (*ProcessFlagsCallback)(std::uint32_t flag, void *parentPointer);
 
 		ProcessingFlags(std::uint32_t numberOfFlags, ProcessFlagsCallback processingCallback, void *parentPointer);
-		~ProcessingFlags();
 
 		void set_flag(std::uint32_t flag);
 		void process_all_flags();
@@ -28,7 +28,7 @@ namespace isobus
 	private:
 		ProcessFlagsCallback callback;
 		const std::uint32_t maxFlag;
-		std::atomic<std::uint8_t> *flagBitfield;
+		std::vector<std::atomic<std::uint8_t>> flagBitfield;
 		void *parent;
 	};
 } // namespace isobus

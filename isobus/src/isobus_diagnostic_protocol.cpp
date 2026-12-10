@@ -519,14 +519,14 @@ namespace isobus
 
 	bool DiagnosticProtocol::is_valid_identification_field(const std::string &value)
 	{
-		// Only the graphic ISO 8859-1 characters are allowed, and "*" delimits the fields
-		constexpr std::uint8_t FIELD_DELIMITER = '*';
-		constexpr std::uint8_t LAST_C0_CONTROL_CHARACTER = 0x1F;
-		constexpr std::uint8_t DELETE_CHARACTER = 0x7F;
-		constexpr std::uint8_t LAST_C1_CONTROL_CHARACTER = 0x9F;
-
 		return std::none_of(value.begin(), value.end(), [](char character) {
+			// Only the graphic ISO 8859-1 characters are allowed, and "*" delimits the fields
+			const auto FIELD_DELIMITER = '*';
+			const auto LAST_C0_CONTROL_CHARACTER = 0x1F;
+			const auto DELETE_CHARACTER = 0x7F;
+			const auto LAST_C1_CONTROL_CHARACTER = 0x9F;
 			const auto code = static_cast<std::uint8_t>(character);
+
 			return (FIELD_DELIMITER == code) || (code <= LAST_C0_CONTROL_CHARACTER) || ((code >= DELETE_CHARACTER) && (code <= LAST_C1_CONTROL_CHARACTER));
 		});
 	}
