@@ -42,6 +42,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace isobus
 {
@@ -153,6 +154,13 @@ namespace isobus
 			CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage13), process_message, this);
 			CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage13), process_message, this);
 			CANNetworkManager::CANNetwork.get_address_violation_event_dispatcher().remove_listener(addressViolationEventHandle);
+
+			{
+				LOCK_GUARD(Mutex, dtcMutex);
+				dm22ResponseQueue.clear();
+			}
+			LOCK_GUARD(Mutex, pendingRequestsMutex);
+			pendingRequests.clear();
 		}
 	}
 
@@ -175,37 +183,41 @@ namespace isobus
 			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(endedAddressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
 		}
 
-		if (0 != customDM13SuspensionTime)
-		{
-			if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
-			{
-				broadcastState = true;
-				customDM13SuspensionTime = 0;
-			}
-		}
-		else if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, DM13_TIMEOUT_MS))
-		{
-			broadcastState = true;
-		}
-
-		if (broadcastState)
 		{
 			LOCK_GUARD(Mutex, dtcMutex);
-			if (j1939Mode)
+			if (0 != customDM13SuspensionTime)
 			{
-				if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS))
+				if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
 				{
-					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					schedule_next_dm1();
+					broadcastState = true;
+					customDM13SuspensionTime = 0;
 				}
 			}
-			else
+			else if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, DM13_TIMEOUT_MS))
 			{
-				if (((!activeDTCList.empty()) || noFaultsDM1Pending) &&
-				    (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS)))
+				broadcastState = true;
+			}
+
+			if (broadcastState)
+			{
+				if (j1939Mode)
 				{
-					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					schedule_next_dm1();
+					if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS))
+					{
+						queue_pending_request(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), nullptr);
+						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
+						schedule_next_dm1();
+					}
+				}
+				else
+				{
+					if (((!activeDTCList.empty()) || noFaultsDM1Pending) &&
+					    (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS)))
+					{
+						queue_pending_request(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), nullptr);
+						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
+						schedule_next_dm1();
+					}
 				}
 			}
 		}
@@ -281,6 +293,7 @@ namespace isobus
 
 		if (broadcastState)
 		{
+			queue_pending_request(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), nullptr);
 			txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
 		}
 	}
@@ -300,7 +313,10 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if ((field < ECUIdentificationFields::NumberOfFields) && is_valid_identification_field(value))
+		// ISO 11783-12 A.13 reserves '#' in Hardware ID.
+		if ((field < ECUIdentificationFields::NumberOfFields) &&
+		    ((ECUIdentificationFields::HardwareID != field) || (std::string::npos == value.find('#'))) &&
+		    is_valid_identification_field(value))
 		{
 			ecuIdentificationFields[static_cast<std::size_t>(field)] = value + "*";
 			retVal = true;
@@ -343,6 +359,7 @@ namespace isobus
 					if ((SystemTiming::get_time_elapsed_ms(lastDM1SentTimestamp) > DM_MAX_FREQUENCY_MS) &&
 					    broadcastState)
 					{
+						queue_pending_request(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), nullptr);
 						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
 						lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
 					}
@@ -386,6 +403,7 @@ namespace isobus
 
 	bool DiagnosticProtocol::get_diagnostic_trouble_code_active(const DiagnosticTroubleCode &dtc)
 	{
+		LOCK_GUARD(Mutex, dtcMutex);
 		auto activeLocation = std::find(activeDTCList.begin(), activeDTCList.end(), dtc);
 		bool retVal = false;
 
@@ -481,51 +499,73 @@ namespace isobus
 
 	bool DiagnosticProtocol::set_software_id_field(std::uint32_t index, const std::string &value)
 	{
-		// ISO 11783-12:2019 A.3: the number of fields has a data range of 0 to 250
-		constexpr std::uint32_t MAX_SOFTWARE_ID_FIELDS = 250;
+		// ISO 11783-12:2019 A.3 and A.4: at most 125 fields, and 200 characters counting the "*" after each field
+		constexpr std::uint32_t MAX_SOFTWARE_ID_FIELDS = 125;
+		constexpr std::size_t MAX_SOFTWARE_ID_LENGTH = 200;
 		bool retVal = false;
 
 		if ((index < MAX_SOFTWARE_ID_FIELDS) && is_valid_identification_field(value))
 		{
-			if (index < softwareIdentificationFields.size())
+			auto fields = softwareIdentificationFields;
+			if (index >= fields.size())
 			{
-				softwareIdentificationFields[index] = value;
+				fields.resize(index + 1);
 			}
-			else if (!value.empty())
-			{
-				softwareIdentificationFields.resize(index + 1);
-				softwareIdentificationFields[index] = value;
-			}
+			fields[index] = value;
 
 			// Remove empty fields from the end so they aren't sent, keeping the indices of the fields before them
-			while ((!softwareIdentificationFields.empty()) && softwareIdentificationFields.back().empty())
+			while ((!fields.empty()) && fields.back().empty())
 			{
-				softwareIdentificationFields.pop_back();
+				fields.pop_back();
 			}
-			retVal = true;
+
+			std::size_t length = fields.size();
+			for (const auto &field : fields)
+			{
+				length += field.size();
+			}
+
+			if (length <= MAX_SOFTWARE_ID_LENGTH)
+			{
+				softwareIdentificationFields = std::move(fields);
+				retVal = true;
+			}
 		}
 		return retVal;
 	}
 
 	bool DiagnosticProtocol::is_valid_identification_field(const std::string &value)
 	{
-		return std::string::npos == value.find('*');
+		return std::none_of(value.begin(), value.end(), [](char character) {
+			// Only the graphic ISO 8859-1 characters are allowed, and "*" delimits the fields
+			const auto FIELD_DELIMITER = '*';
+			const auto LAST_C0_CONTROL_CHARACTER = 0x1F;
+			const auto DELETE_CHARACTER = 0x7F;
+			const auto LAST_C1_CONTROL_CHARACTER = 0x9F;
+			const auto code = static_cast<std::uint8_t>(character);
+
+			return (FIELD_DELIMITER == code) || (code <= LAST_C0_CONTROL_CHARACTER) || ((code >= DELETE_CHARACTER) && (code <= LAST_C1_CONTROL_CHARACTER));
+		});
 	}
 
 	bool DiagnosticProtocol::suspend_broadcasts(std::uint16_t suspendTime_seconds)
 	{
-		broadcastState = false;
-		lastDM13ReceivedTimestamp = SystemTiming::get_timestamp_ms();
-
-		if (customDM13SuspensionTime < MAX_DM13_CUSTOM_SUSPEND_TIME_MS)
 		{
-			customDM13SuspensionTime = suspendTime_seconds;
+			LOCK_GUARD(Mutex, dtcMutex);
+			broadcastState = false;
+			lastDM13ReceivedTimestamp = SystemTiming::get_timestamp_ms();
+
+			if (customDM13SuspensionTime < MAX_DM13_CUSTOM_SUSPEND_TIME_MS)
+			{
+				customDM13SuspensionTime = suspendTime_seconds;
+			}
 		}
 		return send_dm13_announce_suspension(suspendTime_seconds);
 	}
 
 	bool DiagnosticProtocol::get_broadcast_state() const
 	{
+		LOCK_GUARD(Mutex, dtcMutex);
 		return broadcastState;
 	}
 
@@ -804,7 +844,7 @@ namespace isobus
 
 			if (activeDTCList.size() <= ((MAX_PAYLOAD_SIZE_BYTES - 2) / DM_PAYLOAD_BYTES_PER_DTC))
 			{
-				std::uint16_t payloadSize = static_cast<std::uint16_t>(activeDTCList.size() * DM_PAYLOAD_BYTES_PER_DTC) + 2; // 2 Bytes (0 and 1) are reserved
+				const std::uint16_t payloadSize = static_cast<std::uint16_t>(activeDTCList.size() * DM_PAYLOAD_BYTES_PER_DTC) + 2; // 2 Bytes (0 and 1) are reserved
 				std::vector<std::uint8_t> buffer;
 				buffer.resize(payloadSize < CAN_DATA_LENGTH ? CAN_DATA_LENGTH : payloadSize);
 
@@ -851,10 +891,6 @@ namespace isobus
 					buffer[5] = 0x00;
 					buffer[6] = 0xFF;
 					buffer[7] = 0xFF;
-					retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1),
-					                                                        buffer.data(),
-					                                                        CAN_DATA_LENGTH,
-					                                                        myControlFunction);
 				}
 				else
 				{
@@ -870,16 +906,13 @@ namespace isobus
 					{
 						buffer[6] = 0xFF;
 						buffer[7] = 0xFF;
-						payloadSize = CAN_DATA_LENGTH;
 					}
-
-					retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1),
-					                                                        buffer.data(),
-					                                                        payloadSize,
-					                                                        myControlFunction);
 				}
 
-				if (retVal)
+				const auto result = send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1), buffer);
+				retVal = (PendingRequestResult::Retry != result);
+
+				if (PendingRequestResult::Sent == result)
 				{
 					noFaultsDM1Pending = false;
 				}
@@ -888,7 +921,7 @@ namespace isobus
 		return retVal;
 	}
 
-	bool DiagnosticProtocol::send_diagnostic_message_2() const
+	bool DiagnosticProtocol::send_diagnostic_message_2()
 	{
 		bool retVal = false;
 
@@ -898,7 +931,7 @@ namespace isobus
 
 			if (inactiveDTCList.size() <= ((MAX_PAYLOAD_SIZE_BYTES - 2) / DM_PAYLOAD_BYTES_PER_DTC))
 			{
-				std::uint16_t payloadSize = static_cast<std::uint16_t>(inactiveDTCList.size() * DM_PAYLOAD_BYTES_PER_DTC) + 2; // 2 Bytes (0 and 1) are reserved or used for lamp + flash
+				const std::uint16_t payloadSize = static_cast<std::uint16_t>(inactiveDTCList.size() * DM_PAYLOAD_BYTES_PER_DTC) + 2; // 2 Bytes (0 and 1) are reserved or used for lamp + flash
 				std::vector<std::uint8_t> buffer;
 				buffer.resize(payloadSize < CAN_DATA_LENGTH ? CAN_DATA_LENGTH : payloadSize);
 
@@ -945,10 +978,6 @@ namespace isobus
 					buffer[5] = 0x00;
 					buffer[6] = 0xFF;
 					buffer[7] = 0xFF;
-					retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2),
-					                                                        buffer.data(),
-					                                                        CAN_DATA_LENGTH,
-					                                                        myControlFunction);
 				}
 				else
 				{
@@ -964,14 +993,10 @@ namespace isobus
 					{
 						buffer[6] = 0xFF;
 						buffer[7] = 0xFF;
-						payloadSize = CAN_DATA_LENGTH;
 					}
-
-					retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2),
-					                                                        buffer.data(),
-					                                                        payloadSize,
-					                                                        myControlFunction);
 				}
+
+				retVal = (PendingRequestResult::Retry != send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), buffer));
 			}
 		}
 		return retVal;
@@ -1049,9 +1074,76 @@ namespace isobus
 		                                                      myControlFunction);
 	}
 
+	void DiagnosticProtocol::queue_pending_request(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination)
+	{
+		LOCK_GUARD(Mutex, pendingRequestsMutex);
+		auto &requesters = pendingRequests[parameterGroupNumber];
+
+		if (std::find(requesters.begin(), requesters.end(), destination) == requesters.end())
+		{
+			requesters.push_back(destination);
+		}
+	}
+
+	DiagnosticProtocol::PendingRequestResult DiagnosticProtocol::send_to_pending_requesters(std::uint32_t parameterGroupNumber, const std::vector<std::uint8_t> &buffer)
+	{
+		std::vector<std::shared_ptr<ControlFunction>> requesters;
+		{
+			LOCK_GUARD(Mutex, pendingRequestsMutex);
+			auto it = pendingRequests.find(parameterGroupNumber);
+
+			if (it != pendingRequests.end())
+			{
+				requesters = std::move(it->second);
+				pendingRequests.erase(it);
+			}
+		}
+
+		if (requesters.empty())
+		{
+			// An earlier update can drain a request before its transmit flag is set.
+			return PendingRequestResult::NoRequests;
+		}
+
+		const auto send = [this, parameterGroupNumber, &buffer](const std::shared_ptr<ControlFunction> &destination) {
+			return CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+			                                                      buffer.data(),
+			                                                      static_cast<std::uint32_t>(buffer.size()),
+			                                                      myControlFunction,
+			                                                      destination);
+		};
+
+		std::vector<std::shared_ptr<ControlFunction>> notSent;
+
+		if (buffer.size() <= CAN_DATA_LENGTH)
+		{
+			// One broadcast answers everyone. Keep the original destinations if a retry is needed.
+			if (!send(nullptr))
+			{
+				notSent = std::move(requesters);
+			}
+		}
+		else
+		{
+			for (const auto &requester : requesters)
+			{
+				if (!send(requester))
+				{
+					notSent.push_back(requester);
+				}
+			}
+		}
+
+		// Re-queue the failed ones, so the retry does not turn a directed reply into a broadcast
+		for (const auto &requester : notSent)
+		{
+			queue_pending_request(parameterGroupNumber, requester);
+		}
+		return notSent.empty() ? PendingRequestResult::Sent : PendingRequestResult::Retry;
+	}
+
 	bool DiagnosticProtocol::send_ecu_identification()
 	{
-		bool retVal = false;
 		std::string ecuIdString = "";
 		const std::size_t maxComponent = get_j1939_mode() ? static_cast<std::size_t>(ECUIdentificationFields::HardwareID) : static_cast<std::size_t>(ECUIdentificationFields::NumberOfFields);
 
@@ -1065,77 +1157,41 @@ namespace isobus
 		// with a DLC of eight, and its unused bytes "not available"
 		buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
 
-		auto it = pendingRequests.find(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation));
-		auto request = (((it != pendingRequests.end()) && (buffer.size() > CAN_DATA_LENGTH)) ? it->second : nullptr);
-
-		retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation),
-		                                                        buffer.data(),
-		                                                        static_cast<std::uint32_t>(buffer.size()),
-		                                                        myControlFunction,
-		                                                        request);
-		pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation));
-
-		return retVal;
+		return (PendingRequestResult::Retry != send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation), buffer));
 	}
 
 	bool DiagnosticProtocol::send_product_identification()
 	{
-		bool retVal = false;
 		std::string productIdString = productIdentificationCode + "*" + productIdentificationBrand + "*" + productIdentificationModel + "*";
 		std::vector<std::uint8_t> buffer(productIdString.begin(), productIdString.end());
 		// Pad to a DLC of eight, see send_ecu_identification()
 		buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
 
-		auto it = pendingRequests.find(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification));
-		auto request = (((it != pendingRequests.end()) && (buffer.size() > CAN_DATA_LENGTH)) ? it->second : nullptr);
-
-		retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification),
-		                                                        buffer.data(),
-		                                                        static_cast<std::uint32_t>(buffer.size()),
-		                                                        myControlFunction,
-		                                                        request);
-
-		pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification));
-
-		return retVal;
+		return (PendingRequestResult::Retry != send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification), buffer));
 	}
 
 	bool DiagnosticProtocol::send_software_identification()
 	{
-		bool retVal = false;
+		std::string softIDString = "";
 
-		if (!softwareIdentificationFields.empty())
-		{
-			std::string softIDString = "";
+		std::for_each(softwareIdentificationFields.begin(),
+		              softwareIdentificationFields.end(),
+		              [&softIDString](const std::string &field) {
+			              softIDString.append(field);
+			              softIDString.append("*");
+		              });
 
-			std::for_each(softwareIdentificationFields.begin(),
-			              softwareIdentificationFields.end(),
-			              [&softIDString](const std::string &field) {
-				              softIDString.append(field);
-				              softIDString.append("*");
-			              });
+		softIDString = char(softwareIdentificationFields.size()) + softIDString;
+		std::vector<std::uint8_t> buffer(softIDString.begin(), softIDString.end());
+		// Pad to a DLC of eight, see send_ecu_identification()
+		buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
 
-			softIDString = char(softwareIdentificationFields.size()) + softIDString;
-			std::vector<std::uint8_t> buffer(softIDString.begin(), softIDString.end());
-			// Pad to a DLC of eight, see send_ecu_identification()
-			buffer.resize(std::max<std::size_t>(buffer.size(), CAN_DATA_LENGTH), 0xFF);
-
-			auto it = pendingRequests.find(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification));
-			auto request = (((it != pendingRequests.end()) && (buffer.size() > CAN_DATA_LENGTH)) ? it->second : nullptr);
-
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification),
-			                                                        buffer.data(),
-			                                                        static_cast<std::uint32_t>(buffer.size()),
-			                                                        myControlFunction,
-			                                                        request);
-
-			pendingRequests.erase(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification));
-		}
-		return retVal;
+		return (PendingRequestResult::Retry != send_to_pending_requesters(static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification), buffer));
 	}
 
 	bool DiagnosticProtocol::process_all_dm22_responses()
 	{
+		LOCK_GUARD(Mutex, dtcMutex);
 		bool retVal = false;
 
 		if (!dm22ResponseQueue.empty())
@@ -1206,6 +1262,7 @@ namespace isobus
 			{
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage13):
 				{
+					LOCK_GUARD(Mutex, dtcMutex);
 					if (parse_j1939_network_states(message))
 					{
 						lastDM13ReceivedTimestamp = SystemTiming::get_timestamp_ms();
@@ -1217,6 +1274,7 @@ namespace isobus
 				{
 					if (CAN_DATA_LENGTH == message.get_data_length())
 					{
+						LOCK_GUARD(Mutex, dtcMutex);
 						const auto &messageData = message.get_data();
 
 						DM22Data tempDM22Data;
@@ -1477,6 +1535,7 @@ namespace isobus
 			{
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage1):
 				{
+					queue_pending_request(parameterGroupNumber, replyDestination);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
 					retVal = true;
 				}
@@ -1484,6 +1543,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2):
 				{
+					queue_pending_request(parameterGroupNumber, replyDestination);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM2));
 					retVal = true;
 				}
@@ -1509,7 +1569,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification):
 				{
-					pendingRequests[parameterGroupNumber] = replyDestination;
+					queue_pending_request(parameterGroupNumber, replyDestination);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ProductIdentification));
 					retVal = true;
 				}
@@ -1531,7 +1591,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification):
 				{
-					pendingRequests[parameterGroupNumber] = replyDestination;
+					queue_pending_request(parameterGroupNumber, replyDestination);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SoftwareIdentification));
 					retVal = true;
 				}
@@ -1539,7 +1599,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation):
 				{
-					pendingRequests[parameterGroupNumber] = replyDestination;
+					queue_pending_request(parameterGroupNumber, replyDestination);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ECUIdentification));
 					retVal = true;
 				}
