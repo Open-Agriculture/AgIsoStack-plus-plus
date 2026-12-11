@@ -3760,6 +3760,83 @@ TEST_F(VirtualTerminalTest, ObjectPoolParsingWaitsForThreeConsecutiveIdleStatusM
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 }
 
+TEST_F(VirtualTerminalTest, ObjectPoolUploadWaitsForATransferFromAnEarlierConnection)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+
+	// The first part needs ETP, the second fits in TP
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+	const std::vector<std::uint8_t> firstPart(2000, 0x00);
+	const std::vector<std::uint8_t> secondPart(30, 0x00);
+	clientUnderTest.set_object_pool(0, firstPart.data(), static_cast<std::uint32_t>(firstPart.size()));
+	clientUnderTest.set_object_pool(1, secondPart.data(), static_cast<std::uint32_t>(secondPart.size()));
+
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	auto sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	const auto oldTransfer = sessions.front();
+	EXPECT_EQ(2001u, oldTransfer->get_message_length());
+
+	// The connection is reset and comes back while the first part's ETP still waits for a CTS
+	clientUnderTest.test_wrapper_set_state(State::Disconnected);
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_EQ(oldTransfer, sessions.front()); // Neither part is started next to it
+
+	// The old ETP times out. Its failure isn't taken as the new upload's
+	time_source.update_for_ms(1300);
+	clientUnderTest.update();
+	EXPECT_EQ(State::UploadObjectPool, clientUnderTest.state);
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_NE(oldTransfer, sessions.front());
+	EXPECT_EQ(2001u, sessions.front()->get_message_length());
+}
+
+TEST_F(VirtualTerminalTest, ObjectPoolUploadWaitsForALaterPartFromAnEarlierConnection)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+
+	// The first part fits in TP, the second needs ETP
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+	const std::vector<std::uint8_t> firstPart(20, 0x00);
+	const std::vector<std::uint8_t> secondPart(2000, 0x00);
+	clientUnderTest.set_object_pool(0, firstPart.data(), static_cast<std::uint32_t>(firstPart.size()));
+	clientUnderTest.set_object_pool(1, secondPart.data(), static_cast<std::uint32_t>(secondPart.size()));
+
+	// The VT receives the first part, then the second part's ETP starts
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	EXPECT_EQ(21u, receive_ecu_to_vt_payload(can, time_source).size());
+	clientUnderTest.update();
+	auto sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	const auto oldTransfer = sessions.front();
+	EXPECT_EQ(2001u, oldTransfer->get_message_length());
+
+	// The connection is reset and comes back while the second part's ETP still waits for a CTS.
+	// The first part fits in TP, which doesn't know about the ETP session.
+	clientUnderTest.test_wrapper_set_state(State::Disconnected);
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_EQ(oldTransfer, sessions.front());
+
+	// The old ETP times out. Its failure isn't taken as the new upload's, which starts over with the first part
+	time_source.update_for_ms(1300);
+	clientUnderTest.update();
+	EXPECT_EQ(State::UploadObjectPool, clientUnderTest.state);
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_EQ(21u, sessions.front()->get_message_length());
+}
+
 TEST_F(VirtualTerminalTest, RejectedObjectPoolIsNotSentAgainUntilTheVTGoesAway)
 {
 	using State = VirtualTerminalClient::StateMachineState;

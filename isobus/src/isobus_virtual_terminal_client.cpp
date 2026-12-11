@@ -1803,6 +1803,9 @@ namespace isobus
 
 					if (firstTimeInState)
 					{
+						// A transfer from an earlier connection may still run
+						waitingForPreviousTransfer = true;
+
 						if (get_any_pool_needs_scaling())
 						{
 							// Scale object pools before upload.
@@ -1812,6 +1815,19 @@ namespace isobus
 								break;
 							}
 						}
+					}
+
+					// A reset doesn't end a transfer that is still running. Its data would come from the pool we upload
+					// next and its result would be taken as that pool's, so wait for it to end.
+					if (waitingForPreviousTransfer)
+					{
+						if (get_is_transfer_to_vt_in_progress())
+						{
+							break;
+						}
+						// A session reports its result before it ends, so the result is already here
+						waitingForPreviousTransfer = false;
+						currentObjectPoolState = CurrentObjectPoolUploadState::Uninitialized;
 					}
 
 					for (std::uint32_t i = 0; i < objectPools.size(); i++)
@@ -1842,6 +1858,12 @@ namespace isobus
 									if (transmitSuccessful)
 									{
 										currentObjectPoolState = CurrentObjectPoolUploadState::InProgress;
+									}
+									else
+									{
+										// Retry this pool once nothing is in the way, the next one's transfer would read this one's data
+										waitingForPreviousTransfer = true;
+										break;
 									}
 								}
 								else
@@ -4096,6 +4118,26 @@ namespace isobus
 							memcpy(chunkBuffer, &parentVTClient->objectPools[poolIndex].objectPoolDataPointer[bytesOffset - 1], numberOfBytesNeeded);
 						}
 					}
+				}
+			}
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalClient::get_is_transfer_to_vt_in_progress() const
+	{
+		bool retVal = false;
+
+		if ((nullptr != myControlFunction) && (nullptr != partnerControlFunction))
+		{
+			for (const auto &session : CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(myControlFunction->get_can_port()))
+			{
+				if ((nullptr != session) &&
+				    (session->get_source() == myControlFunction) &&
+				    (session->get_destination() == partnerControlFunction))
+				{
+					retVal = true;
+					break;
 				}
 			}
 		}
