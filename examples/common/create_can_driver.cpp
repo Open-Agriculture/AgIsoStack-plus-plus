@@ -88,10 +88,14 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 	else if (driver == "cansub")
 	{
 #if defined(ISOBUS_CANSUB_AVAILABLE)
-		// The device's host name or IPv4 address, optionally followed by @<channel>
+		// The device's host name or IPv4 address, optionally followed by @<channel> (1 to 4)
 		const std::size_t separator = interfaceName.rfind('@');
-		const int channel = (std::string::npos == separator) ? 1 : std::stoi(interfaceName.substr(separator + 1));
-		canDriver = std::make_shared<isobus::CANsubPlugin>(interfaceName.substr(0, separator), static_cast<std::uint8_t>(channel));
+		const std::string host = interfaceName.substr(0, separator);
+		const std::string channel = (std::string::npos == separator) ? "1" : interfaceName.substr(separator + 1);
+		if (!host.empty() && (1 == channel.size()) && (channel[0] >= '1') && (channel[0] <= '4'))
+		{
+			canDriver = std::make_shared<isobus::CANsubPlugin>(host, static_cast<std::uint8_t>(channel[0] - '0'));
+		}
 #endif
 	}
 

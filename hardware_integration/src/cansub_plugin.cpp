@@ -20,7 +20,7 @@
 #include <cstring>
 
 /// @cond INTERNAL_CANSUB
-namespace
+namespace isobus
 {
 	constexpr std::uint32_t OPEN_TIMEOUT_MS = 5000; ///< Version check, PHY and data stream
 	constexpr std::uint32_t CLOSE_TIMEOUT_MS = 2000; ///< Close, then abort queued frames, then drop
@@ -28,27 +28,24 @@ namespace
 	constexpr std::uint32_t SCAN_TIMEOUT_MS = 1000; ///< How long get_available_devices() collects answers
 	constexpr std::size_t SCAN_MAX_DEVICES = 32; ///< The most devices the SDK's scan reports
 
-	/// @brief True for a dotted IPv4 address, which is not in the device certificate
-	bool is_ipv4(const std::string &host)
-	{
-		return !host.empty() && (host.find_first_not_of("0123456789.") == std::string::npos);
-	}
-
-	/// @brief Closes and destroys the glue context when the last user releases it
-	struct GlueDeleter
-	{
-		void operator()(cansub_socket_glue_ctx *glue) const
-		{
-			cansub_socket_glue_close(glue, 0, CLOSE_TIMEOUT_MS);
-			cansub_socket_glue_destroy(glue);
-		}
-	};
-} // namespace
-
-namespace isobus
-{
 	struct CANsubPlugin::Impl
 	{
+		/// @brief Closes and destroys the glue context when the last user releases it
+		struct GlueDeleter
+		{
+			void operator()(cansub_socket_glue_ctx *glue) const
+			{
+				cansub_socket_glue_close(glue, 0, CLOSE_TIMEOUT_MS);
+				cansub_socket_glue_destroy(glue);
+			}
+		};
+
+		/// @brief True for a dotted IPv4 address, which is not in the device certificate
+		static bool is_ipv4(const std::string &host)
+		{
+			return !host.empty() && (host.find_first_not_of("0123456789.") == std::string::npos);
+		}
+
 		/// @brief Shared, so a close() from another thread never destroys it during a read or write
 		std::shared_ptr<cansub_socket_glue_ctx> glue;
 		std::string lastError;
@@ -136,7 +133,7 @@ namespace isobus
 		options.host = host.c_str();
 		options.device_id = deviceId.empty() ? nullptr : deviceId.c_str();
 		options.channel = channel;
-		options.accept_any_device = (deviceId.empty() && is_ipv4(host)) ? 1 : 0;
+		options.accept_any_device = (deviceId.empty() && Impl::is_ipv4(host)) ? 1 : 0;
 
 		char error[256] = "";
 		cansub_socket_glue_ctx *const created = cansub_socket_glue_create(&options, 1, error, sizeof(error));
@@ -145,7 +142,7 @@ namespace isobus
 			impl->set_error(error);
 			return;
 		}
-		std::shared_ptr<cansub_socket_glue_ctx> glue(created, GlueDeleter());
+		std::shared_ptr<cansub_socket_glue_ctx> glue(created, Impl::GlueDeleter());
 
 		cansub_socket_glue_phy phy;
 		std::memset(&phy, 0, sizeof(phy));
