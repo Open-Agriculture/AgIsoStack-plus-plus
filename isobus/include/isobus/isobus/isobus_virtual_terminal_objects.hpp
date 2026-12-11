@@ -10,12 +10,12 @@
 #define ISOBUS_VIRTUAL_TERMINAL_OBJECTS_HPP
 
 #include "isobus/isobus/can_constants.hpp"
+#include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -51,6 +51,7 @@ namespace isobus
 		Animation = 44, ///< The Animation object is used to display simple animations
 		PictureGraphic = 20, ///< Used to output a picture graphic (bitmap).
 		GraphicData = 46, ///< Used to define the data for a graphic image
+		WorkingSetSpecialControls = 47, ///< Used to define the initial Colour Map object and/or the initial Colour Palette object to use for the Working Set
 		ScaledGraphic = 48, ///< Used to display a scaled representation of a graphic object
 		NumberVariable = 21, ///< Used to store a 32-bit unsigned integer value.
 		StringVariable = 22, ///< Used to store a fixed length string value.
@@ -190,6 +191,7 @@ namespace isobus
 			InvalidObjectID = 0,
 			InvalidAttributeID = 1,
 			InvalidValue = 2,
+			ValueInUse = 3,
 			AnyOtherError = 4
 		};
 
@@ -303,7 +305,7 @@ namespace isobus
 		/// @param[in] xOffset The relative amount to offset the object(s) by in the X axis
 		/// @param[in] yOffset The relative amount to offset the object(s) by in the Y axis
 		/// @returns true if any child matched the specified object ID, otherwise false if no children were found with the specified ID.
-		bool offset_all_children_with_id(std::uint16_t childObjectID, std::int8_t xOffset, std::int8_t yOffset);
+		bool offset_all_children_with_id(std::uint16_t childObjectID, std::int16_t xOffset, std::int16_t yOffset);
 
 		/// @brief Removes an object reference from another object. All fields must exactly match for the object to be removed.
 		/// This is because objects can have multiple of the same child at different places, so we can't infer which one to
@@ -418,14 +420,13 @@ namespace isobus
 		/// @returns `true` if the object passed basic error checks
 		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
 
-		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @brief Rejects every attribute, because all Working Set attributes are read-only.
 		/// @param[in] attributeID The ID of the attribute to change
 		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
 		/// bytes/bits set to zero.
 		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
-		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
-		/// returns true, this value is undefined.
-		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		/// @param[out] returnedError Always set to AttributeError::InvalidAttributeID
+		/// @returns Always false
 		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
 
 		/// @brief Gets an attribute and returns the raw data in the last parameter
@@ -452,8 +453,16 @@ namespace isobus
 		/// @param[in] value The object ID of the active mask for this working set
 		void set_active_mask(std::uint16_t value);
 
+		/// @brief Returns the languages the working set supports, as listed in its object (ISO 11783-6 Table B.2)
+		/// @returns The two-letter language codes, like "en", in the order of the object pool
+		const std::vector<std::string> &get_language_codes() const;
+
+		/// @brief Sets the languages the working set supports
+		/// @param[in] codes The two-letter language codes, like "en"
+		void set_language_codes(std::vector<std::string> codes);
+
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 16; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 10; ///< The fewest bytes of IOP data that can represent this object
 
 		std::vector<std::string> languageCodes; ///< A list of 2 character language codes, like "en"
 		std::uint16_t activeMask = NULL_OBJECT_ID; ///< The currently active mask for this working set
@@ -529,7 +538,7 @@ namespace isobus
 		std::uint16_t get_soft_key_mask() const;
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 12; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 8; ///< The fewest bytes of IOP data that can represent this object
 		std::uint16_t softKeyMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the soft key mask associated with this data mask
 	};
 
@@ -564,8 +573,8 @@ namespace isobus
 		{
 			Highest = 0, ///< Most aggressive beeping
 			Medium = 1, ///< Medium beeping
-			Lowest = 3, ///< Low beeping
-			None = 4 ///< No beeping
+			Lowest = 2, ///< Low beeping
+			None = 3 ///< No beeping
 		};
 
 		/// @brief Constructor for a alarm mask object
@@ -713,7 +722,7 @@ namespace isobus
 		void set_hidden(bool value);
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 9; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 10; ///< The fewest bytes of IOP data that can represent this object
 
 		bool hidden = false; ///< The hidden attribute state for this container object. True means it will be hidden when rendered.
 	};
@@ -1714,7 +1723,7 @@ namespace isobus
 		void set_option(Options option, bool value);
 
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 16; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 17; ///< The fewest bytes of IOP data that can represent this object
 	};
 
 	/// @brief This object is used to format and output a numeric value based on a supplied integer value.
@@ -1737,8 +1746,9 @@ namespace isobus
 			NumberOfDecimals = 9,
 			Format = 10,
 			Justification = 11,
+			Value = 12, ///< Read-only, only accessible with the Get Attribute Value message
 
-			NumberOfAttributes = 12
+			NumberOfAttributes = 13
 		};
 
 		/// @brief Constructor for an output number object
@@ -2658,8 +2668,9 @@ namespace isobus
 			VariableReference = 11,
 			TargetValueVariableReference = 12,
 			TargetValue = 13,
+			Value = 14, ///< Read-only, only accessible with the Get Attribute Value message
 
-			NumberOfAttributes = 14
+			NumberOfAttributes = 15
 		};
 
 		/// @brief Options that can be applied to the input number
@@ -2911,6 +2922,10 @@ namespace isobus
 		/// @brief Sets one byte of raw data to the underlying bitmap
 		/// @param[in] dataByte One byte of bitmap data
 		void add_raw_data(std::uint8_t dataByte);
+
+		/// @brief Reserves space for decoded pixels, at most actual width times actual height
+		/// @param[in] pixels The most pixels the encoded data can decode to
+		void reserve_raw_data(std::uint64_t pixels);
 
 		/// @brief Returns the number of bytes in the raw data that comprises the underlying bitmap
 		/// @returns The number of bytes in the raw data that comprises the underlying bitmap
@@ -3210,6 +3225,18 @@ namespace isobus
 		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
 		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
 
+		/// @brief Checks a font type is neither reserved nor proprietary.
+		/// This VT supports no proprietary type (240-255), so they are refused, as the pool parser does
+		/// @param[in] type The font type to check
+		/// @returns true if the font type is neither reserved nor proprietary
+		static bool get_is_valid_type(std::uint8_t type);
+
+		/// @brief Checks a font size against the font style it is used with
+		/// @param[in] size The font size to check
+		/// @param[in] style The font style bitfield the size is used with
+		/// @returns true for a size index of 0 to 14, or a pixel height of 8 or more when style bit 7 (proportional) is set
+		static bool get_is_valid_size(std::uint8_t size, std::uint8_t style);
+
 		/// @brief Returns the font type associated to this font attributes object
 		/// @returns The font type associated to this font attributes object
 		FontType get_type() const;
@@ -3253,11 +3280,11 @@ namespace isobus
 		void set_colour(std::uint8_t value);
 
 		/// @brief Returns the width of the associated font size in pixels
-		/// @returns The width of the associated font size in pixels
+		/// @returns The width of the associated font size in pixels, or 0 for a proportional font, whose character width varies
 		std::uint8_t get_font_width_pixels() const;
 
 		/// @brief Returns the height of the associated font size in pixels
-		/// @returns The height of the associated font size in pixels
+		/// @returns The height of the associated font size in pixels, which for a proportional font is the size attribute itself
 		std::uint8_t get_font_height_pixels() const;
 
 	private:
@@ -3496,8 +3523,18 @@ namespace isobus
 		/// @param[in] newValidationType The validation type
 		void set_validation_type(ValidationType newValidationType);
 
+		/// @brief Checks a character against the validation string and the validation type.
+		/// @details The validation string is an 8-bit string, so the character is compared as an 8-bit
+		/// character code in the same encoding as the Input String value (ISO 11783-6 B.14.5).
+		/// If the validation type is "valid characters are listed", a character is valid when it is in
+		/// the validation string. If it is "invalid characters are listed", a character is valid when
+		/// it is not in the validation string.
+		/// @param[in] character The 8-bit character code to check
+		/// @returns `true` if the operator may enter the character into the Input String
+		bool is_character_valid(std::uint8_t character) const;
+
 	private:
-		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 7; ///< The fewest bytes of IOP data that can represent this object
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 6; ///< The fewest bytes of IOP data that can represent this object
 
 		std::string validationString; ///< String containing all valid or invalid character codes
 		ValidationType validationType = ValidationType::ValidCharactersAreListed; ///< Describes how to interpret the validation string
@@ -3568,6 +3605,8 @@ namespace isobus
 		std::uint8_t get_number_of_code_planes() const;
 
 		/// @brief Sets the number of code planes in this extended input attributes object
+		/// @details Code planes beyond the new number are removed. Added code planes have no character
+		/// ranges and code plane number 0, so prefer add_character_range() to build the list.
 		/// @param[in] value The new number of code planes
 		void set_number_of_code_planes(std::uint8_t value);
 
@@ -3579,15 +3618,51 @@ namespace isobus
 		/// @param[in] value The validation type
 		void set_validation_type(ValidationType value);
 
-		/// @todo Finish ExtendedInputAttributes implementation
+		/// @brief A range of characters in one code plane, from the first to the last character inclusive
+		struct CharacterRange
+		{
+			std::uint16_t firstCharacter; ///< First character of the range (lower 16 bits of the code point)
+			std::uint16_t lastCharacter; ///< Last character of the range (lower 16 bits of the code point)
+		};
+
+		/// @brief Adds a character range to a code plane, creating the code plane if it is not listed yet
+		/// @details If the first character is greater than the last character, the two are swapped.
+		/// @param[in] codePlane The code plane number (0 to 16), the upper bits of the code point
+		/// @param[in] firstCharacter The first character of the range in the code plane
+		/// @param[in] lastCharacter The last character of the range in the code plane
+		void add_character_range(std::uint8_t codePlane, std::uint16_t firstCharacter, std::uint16_t lastCharacter);
+
+		/// @brief Returns the code plane number of a code plane by its position in this object
+		/// @param[in] index The position of the code plane, less than get_number_of_code_planes()
+		/// @returns The code plane number, or 0 if the index is out of range
+		std::uint8_t get_code_plane_number(std::uint8_t index) const;
+
+		/// @brief Returns the character ranges listed for a code plane
+		/// @param[in] codePlane The code plane number (0 to 16)
+		/// @returns The character ranges of that code plane, empty if the code plane is not listed
+		std::vector<CharacterRange> get_character_ranges(std::uint8_t codePlane) const;
+
+		/// @brief Checks a character against the character ranges and the validation type.
+		/// @details If the validation type is "valid characters are listed", a character is valid when it
+		/// lies in one of the ranges of its code plane. If it is "invalid characters are listed", a character
+		/// is valid when it lies in none of them (ISO 11783-6 B.14.6).
+		/// @param[in] codePlane The code plane of the character (0 for characters 0x0000 to 0xFFFF)
+		/// @param[in] character The character within the code plane (lower 16 bits of the code point)
+		/// @returns `true` if the operator may enter the character into the Input String
+		bool is_character_valid(std::uint8_t codePlane, std::uint16_t character) const;
+
+		/// @brief Checks a Unicode code point against the character ranges and the validation type.
+		/// @details The code plane is the code point shifted right by 16 bits.
+		/// @param[in] codePoint The Unicode code point to check (0 to 0x10FFFF)
+		/// @returns `true` if the operator may enter the character into the Input String
+		bool is_code_point_valid(std::uint32_t codePoint) const;
 
 	private:
-		/// @brief Stores data for a code plane (for utf-16 strings)
-		class CodePlane
+		/// @brief Stores the character ranges of one code plane (for UTF-16 strings)
+		struct CodePlane
 		{
-		public:
-			std::vector<std::vector<wchar_t>> characterRanges; ///< A list of character ranges for this code plane
-			std::uint8_t numberOfCharacterRanges; ///< The number of expected character ranges for this code plane
+			std::vector<CharacterRange> characterRanges; ///< The character ranges listed for this code plane
+			std::uint8_t number = 0; ///< The code plane number (0 to 16)
 		};
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
 
@@ -3849,21 +3924,22 @@ namespace isobus
 		/// @returns true if the command was added to the macro, otherwise false (maybe the max number of commands has been hit)
 		bool add_command_packet(const std::vector<std::uint8_t> &command);
 
-		/// @brief Returns the number of stored command packets inside this macro (max 255)
+		/// @brief Returns the number of stored command packets inside this macro
+		/// @details A macro holds at most 65535 bytes of commands (ISO 11783-6:2018 Table B.56), so the count fits 16 bits.
 		/// @returns The number of stored command packets inside this macro
-		std::uint8_t get_number_of_commands() const;
+		std::uint16_t get_number_of_commands() const;
 
 		/// @brief Returns a command packet by index
 		/// @param[in] index The index of the packet to retrieve
 		/// @param[out] command The returned command packet if the return value is true, otherwise the returned
 		/// command packet content is undefined.
 		/// @returns true if a valid command packet was returned, otherwise false (index out of range)
-		bool get_command_packet(std::uint8_t index, std::vector<std::uint8_t> &command);
+		bool get_command_packet(std::uint16_t index, std::vector<std::uint8_t> &command);
 
 		/// @brief Deletes a command packet from the macro by index
 		/// @param[in] index The index of the packet to delete
 		/// @returns true if the specified command packet was removed, otherwise false (index out of range)
-		bool remove_command_packet(std::uint8_t index);
+		bool remove_command_packet(std::uint16_t index);
 
 		/// @brief Returns if the command packets in this macro are valid
 		/// @returns true if the command packets in this macro are valid, otherwise false
@@ -3951,6 +4027,355 @@ namespace isobus
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
 		std::vector<std::uint8_t> colourMapData; ///< The actual colour map data, which remaps each index from the default table based on the size of this vector.
+	};
+
+	/// @brief Defines a graphics context object. The Graphics Context object, optionally available in VT version 4 and 5, and
+	/// mandatory in VT version 6 and later, is a bitmap canvas that a Working Set can draw on at run time. The viewport defines
+	/// which part of the canvas is shown, and its size is the size of the object on the screen.
+	/// @note The viewport width and height are stored as the object's width and height, and the background colour
+	/// as the object's background colour.
+	class GraphicsContext : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			ViewportWidth = 1,
+			ViewportHeight = 2,
+			ViewportX = 3,
+			ViewportY = 4,
+			CanvasWidth = 5,
+			CanvasHeight = 6,
+			ViewportZoom = 7,
+			GraphicsCursorX = 8,
+			GraphicsCursorY = 9,
+			ForegroundColour = 10,
+			BackgroundColour = 11,
+			FontAttributesObject = 12,
+			LineAttributesObject = 13,
+			FillAttributesObject = 14,
+			Format = 15,
+			Options = 16,
+			TransparencyColour = 17,
+
+			NumberOfAttributes = 18
+		};
+
+		/// @brief Enumerates the colour formats of the canvas
+		enum class Format : std::uint8_t
+		{
+			Monochrome = 0, ///< Monochrome; 8 pixels per byte
+			FourBitColour = 1, ///< 4 bit colour; 2 colour pixels per byte
+			EightBitColour = 2 ///< 8 bit colour; 1 colour pixel per byte
+		};
+
+		/// @brief Enumerates the bits in the options bitfield
+		enum class Options : std::uint8_t
+		{
+			Transparent = 0, ///< If set, pixels with the transparency colour show the objects underneath
+			UseAttributeObjectColours = 1 ///< If set, drawing uses the colours of the line, font and fill attributes instead of the foreground and background colours
+		};
+
+		/// @brief Constructor for a graphics context object
+		GraphicsContext() = default;
+
+		/// @brief Virtual destructor for a graphics context object
+		~GraphicsContext() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns the X position of the viewport's upper left corner on the canvas
+		/// @returns The X position of the viewport on the canvas, in pixels
+		std::int16_t get_viewport_x() const;
+
+		/// @brief Sets the X position of the viewport's upper left corner on the canvas
+		/// @param[in] value The X position of the viewport on the canvas, in pixels
+		void set_viewport_x(std::int16_t value);
+
+		/// @brief Returns the Y position of the viewport's upper left corner on the canvas
+		/// @returns The Y position of the viewport on the canvas, in pixels
+		std::int16_t get_viewport_y() const;
+
+		/// @brief Sets the Y position of the viewport's upper left corner on the canvas
+		/// @param[in] value The Y position of the viewport on the canvas, in pixels
+		void set_viewport_y(std::int16_t value);
+
+		/// @brief Returns the width of the canvas
+		/// @returns The width of the canvas in pixels
+		std::uint16_t get_canvas_width() const;
+
+		/// @brief Sets the width of the canvas. Only intended for parsing, the attribute is read-only.
+		/// @param[in] value The width of the canvas in pixels
+		void set_canvas_width(std::uint16_t value);
+
+		/// @brief Returns the height of the canvas
+		/// @returns The height of the canvas in pixels
+		std::uint16_t get_canvas_height() const;
+
+		/// @brief Sets the height of the canvas. Only intended for parsing, the attribute is read-only.
+		/// @param[in] value The height of the canvas in pixels
+		void set_canvas_height(std::uint16_t value);
+
+		/// @brief Returns the viewport zoom (magnification)
+		/// @returns The viewport zoom
+		float get_viewport_zoom() const;
+
+		/// @brief Sets the viewport zoom (magnification). Does not check the range.
+		/// @param[in] value The viewport zoom
+		void set_viewport_zoom(float value);
+
+		/// @brief Returns the X position of the graphics cursor on the canvas
+		/// @returns The X position of the graphics cursor, in pixels
+		std::int16_t get_graphics_cursor_x() const;
+
+		/// @brief Sets the X position of the graphics cursor on the canvas
+		/// @param[in] value The X position of the graphics cursor, in pixels
+		void set_graphics_cursor_x(std::int16_t value);
+
+		/// @brief Returns the Y position of the graphics cursor on the canvas
+		/// @returns The Y position of the graphics cursor, in pixels
+		std::int16_t get_graphics_cursor_y() const;
+
+		/// @brief Sets the Y position of the graphics cursor on the canvas
+		/// @param[in] value The Y position of the graphics cursor, in pixels
+		void set_graphics_cursor_y(std::int16_t value);
+
+		/// @brief Returns the colour index used as the foreground colour when drawing
+		/// @returns The foreground colour index
+		std::uint8_t get_foreground_colour() const;
+
+		/// @brief Sets the colour index used as the foreground colour when drawing
+		/// @param[in] value The foreground colour index
+		void set_foreground_colour(std::uint8_t value);
+
+		/// @brief Returns the object ID of the font attributes used to draw text
+		/// @returns The object ID of the font attributes, or NULL_OBJECT_ID
+		std::uint16_t get_font_attributes() const;
+
+		/// @brief Sets the object ID of the font attributes used to draw text.
+		/// Does not perform any error checking on the type of the object specified.
+		/// @param[in] fontAttributesObject The object ID of the font attributes, or NULL_OBJECT_ID
+		void set_font_attributes(std::uint16_t fontAttributesObject);
+
+		/// @brief Returns the object ID of the line attributes used to draw lines and borders
+		/// @returns The object ID of the line attributes, or NULL_OBJECT_ID
+		std::uint16_t get_line_attributes() const;
+
+		/// @brief Sets the object ID of the line attributes used to draw lines and borders.
+		/// Does not perform any error checking on the type of the object specified.
+		/// @param[in] lineAttributesObject The object ID of the line attributes, or NULL_OBJECT_ID
+		void set_line_attributes(std::uint16_t lineAttributesObject);
+
+		/// @brief Returns the object ID of the fill attributes used to fill shapes
+		/// @returns The object ID of the fill attributes, or NULL_OBJECT_ID
+		std::uint16_t get_fill_attributes() const;
+
+		/// @brief Sets the object ID of the fill attributes used to fill shapes.
+		/// Does not perform any error checking on the type of the object specified.
+		/// @param[in] fillAttributesObject The object ID of the fill attributes, or NULL_OBJECT_ID
+		void set_fill_attributes(std::uint16_t fillAttributesObject);
+
+		/// @brief Returns the colour format of the canvas
+		/// @returns The colour format of the canvas
+		Format get_format() const;
+
+		/// @brief Sets the colour format of the canvas
+		/// @param[in] value The colour format of the canvas
+		void set_format(Format value);
+
+		/// @brief Returns the options bitfield
+		/// @returns The options bitfield (see Options)
+		std::uint8_t get_options() const;
+
+		/// @brief Sets the options bitfield
+		/// @param[in] value The options bitfield (see Options)
+		void set_options(std::uint8_t value);
+
+		/// @brief Returns the state of a single option in the options bitfield
+		/// @param[in] option The option to check
+		/// @returns The state of the option
+		bool get_option(Options option) const;
+
+		/// @brief Sets a single option in the options bitfield
+		/// @param[in] option The option to set
+		/// @param[in] value The value to set the option to
+		void set_option(Options option, bool value);
+
+		/// @brief Returns the colour index that is drawn transparent when the transparent option is set
+		/// @returns The transparency colour index
+		std::uint8_t get_transparency_colour() const;
+
+		/// @brief Sets the colour index that is drawn transparent when the transparent option is set
+		/// @param[in] value The transparency colour index
+		void set_transparency_colour(std::uint8_t value);
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 34; ///< The fewest bytes of IOP data that can represent this object
+
+		float viewportZoom = 1.0f; ///< The viewport magnification
+		std::uint16_t canvasWidth = 0; ///< The width of the canvas in pixels
+		std::uint16_t canvasHeight = 0; ///< The height of the canvas in pixels
+		std::uint16_t fontAttributes = NULL_OBJECT_ID; ///< Object ID of the font attributes used to draw text
+		std::uint16_t lineAttributes = NULL_OBJECT_ID; ///< Object ID of the line attributes used to draw lines
+		std::uint16_t fillAttributes = NULL_OBJECT_ID; ///< Object ID of the fill attributes used to fill shapes
+		std::int16_t viewportX = 0; ///< X position of the viewport on the canvas
+		std::int16_t viewportY = 0; ///< Y position of the viewport on the canvas
+		std::int16_t graphicsCursorX = 0; ///< X position of the graphics cursor on the canvas
+		std::int16_t graphicsCursorY = 0; ///< Y position of the graphics cursor on the canvas
+		Format format = Format::Monochrome; ///< The colour format of the canvas
+		std::uint8_t foregroundColour = 0; ///< The foreground colour index
+		std::uint8_t optionsBitfield = 0; ///< The options bitfield
+		std::uint8_t transparencyColour = 0; ///< The transparency colour index
+	};
+
+	/// @brief Defines an object label reference list object, which assigns a label string and/or a designator graphic to other objects (ISO 11783-6 B.21)
+	class ObjectLabelReferenceList : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// None of them can be changed by the Change Attribute command.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			NumberOfLabelledObjects = 1,
+
+			NumberOfAttributes = 2
+		};
+
+		/// @brief The label of one object
+		class ObjectLabel
+		{
+		public:
+			/// @brief Constructor for an object label
+			/// @param[in] labelledObject The object ID of the object that is labelled
+			/// @param[in] labelString The object ID of the String Variable with the label text, or the NULL object ID
+			/// @param[in] labelFontType The font type of the label text
+			/// @param[in] labelGraphic The object ID of the designator graphic, or the NULL object ID
+			ObjectLabel(std::uint16_t labelledObject, std::uint16_t labelString, std::uint8_t labelFontType, std::uint16_t labelGraphic);
+
+			/// @brief Returns the object ID of the object that is labelled
+			/// @returns The object ID of the object that is labelled
+			std::uint16_t get_object_id() const;
+
+			/// @brief Returns the object ID of the String Variable that holds the label text
+			/// @returns The object ID of the String Variable, or the NULL object ID if there is no text
+			std::uint16_t get_string_variable_id() const;
+
+			/// @brief Returns the font type of the label text (see ISO 11783-6 Annex K)
+			/// @returns The font type of the label text
+			std::uint8_t get_font_type() const;
+
+			/// @brief Returns the object ID of the designator graphic
+			/// @returns The object ID of the designator graphic, or the NULL object ID if there is none
+			std::uint16_t get_graphic_id() const;
+
+		private:
+			std::uint16_t objectID; ///< The object that is labelled
+			std::uint16_t stringVariableID; ///< The String Variable with the label text, or the NULL object ID
+			std::uint16_t graphicID; ///< The designator graphic, or the NULL object ID
+			std::uint8_t fontType; ///< The font type of the label text
+		};
+
+		/// @brief Constructor for an object label reference list object
+		ObjectLabelReferenceList() = default;
+
+		/// @brief Virtual destructor for an object label reference list object
+		~ObjectLabelReferenceList() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter.
+		/// All attributes of this object are read-only, so this always fails.
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError Set to AttributeError::InvalidAttributeID
+		/// @returns Always false
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Adds a label to the list
+		/// @param[in] label The label to add
+		/// @returns true if the label was added, otherwise false (the object already has a label)
+		bool add_label(const ObjectLabel &label);
+
+		/// @brief Returns the number of labelled objects in this list
+		/// @returns The number of labelled objects in this list
+		std::uint16_t get_number_of_labelled_objects() const;
+
+		/// @brief Returns the label at an index in the list, which is sorted by the labelled object ID
+		/// @param[in] index The index of the label
+		/// @returns The label at the index, or nullptr if the index is out of range
+		const ObjectLabel *get_label_at(std::uint16_t index) const;
+
+		/// @brief Finds the label of an object
+		/// @param[in] labelledObjectID The object ID of the labelled object
+		/// @returns The label of the object, or nullptr if the object has no label in this list
+		const ObjectLabel *get_label(std::uint16_t labelledObjectID) const;
+
+		/// @brief Changes the label of an object that already has a label in this list
+		/// @param[in] label The new label, which names the labelled object
+		/// @returns true if the label was changed, otherwise false (the object has no label in this list)
+		bool change_label(const ObjectLabel &label);
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
+		/// @brief Finds where the label of an object is, or would be inserted
+		/// @param[in] labelledObjectID The object ID of the labelled object
+		/// @returns The first label whose labelled object ID is not less than labelledObjectID
+		std::vector<ObjectLabel>::const_iterator find_label(std::uint16_t labelledObjectID) const;
+
+		std::vector<ObjectLabel> labels; ///< The labels, sorted by the labelled object ID so lookups stay fast in large lists
 	};
 
 	/// @brief Defines a window mask object
@@ -4529,6 +4954,342 @@ namespace isobus
 		std::uint8_t pointerType = 0; ///< The pointer type, defines how this should be rendered
 	};
 
+	/// @brief Defines an Scaled Graphic object.
+	/// The Scaled Graphic object, available in VT version 6 and later, displays a scaled representation of a
+	/// referenced graphic object. The VT shall scale the raw data from the referenced graphic object from the
+	/// actual width and height to the target width and height. See Table B.75 and Table B.76. Therefore the
+	/// target width attribute in the Picture Graphic object shall be ignored when referenced from the Scaled
+	/// Graphic  object.
+	class ScaledGraphicObject : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes that have Attribute IDs (AID)
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			Width = 1,
+			Height = 2,
+			ScaleType = 3,
+			Options = 4,
+			Value = 5,
+
+			NumberOfAttributes = 6
+		};
+
+		/// @brief Enumerates the option bits in the options bitfield for a Scale graphics object
+		enum class Options
+		{
+			Flashing = 0, // Flashing. Flash style and rate determined by VT design.
+		};
+
+		/// @brief Enumerates the scaling types for a Scaled graphics object
+		enum class ScalingValue : std::uint8_t
+		{
+			NotScaled = 0,
+			ScaleToWidthMaintainAspectRatio = 1,
+			ScaleToHeightMaintainAspectRatio = 2,
+			ScaleToWidthAndHeight = 3,
+			ScaleToWidthAndHeightMaintainAspectRatio = 4,
+			Reserved_1 = 5,
+			Reserved_2 = 6,
+			Reserved_3 = 7
+		};
+
+		/// @brief Indicates how the graphic is positioned within the field defined by the width
+		enum class HorizontalJustification : std::uint8_t
+		{
+			PositionLeft = 0,
+			PositionMiddle = 1,
+			PositionRight = 2,
+		};
+
+		/// @brief Indicates how the graphic is positioned within the field defined by the height
+		enum class VerticalJustification : std::uint8_t
+		{
+			PositionTop = 0,
+			PositionMiddle = 1,
+			PositionBottom = 2,
+		};
+
+		/// @brief Bitmask of the horizontal justification bits in the scale type attribute of a Scaled graphics object
+		static constexpr std::uint8_t HORIZONTAL_JUSTIFICATION_MASK = 0x18;
+
+		/// @brief Bitmask of the vertical justification bits in the scale type attribute of a Scaled graphics object
+		static constexpr std::uint8_t VERTICAL_JUSTIFICATION_MASK = 0x60;
+
+		/// @brief Constructor for a Scaled Graphic object
+		ScaledGraphicObject() = default;
+
+		/// @brief Virtual destructor for a Scaled Graphic object
+		~ScaledGraphicObject() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived objec
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns the state of a single option in the object's option bitfield
+		/// @param[in] option The option to check the value of in the object's option bitfield
+		/// @returns The state of the associated option bit
+		bool get_option(Options option) const;
+
+		/// @brief Sets a single option in the options bitfield to the specified value
+		/// @param[in] option The option to set
+		/// @param[in] value The new value of the option bit
+		void set_option(Options option, bool value);
+
+		/// @brief Sets the options bitfield for this object to a new value
+		/// @param[in] options The new value for the options bitfield
+		void set_options(std::uint8_t options);
+
+		/// @brief Returns the scale type of the scaled graphic object
+		/// @returns Scaling type value
+		std::uint8_t get_scale_type() const;
+
+		/// @brief Sets the scaling type of the scaled graphic object
+		/// @param[in] scale_type Scaling type value
+		void set_scale_type(std::uint8_t scale_type);
+
+		/// @brief Returns the scaling value of the scaled graphic object
+		/// @returns Scaling value
+		ScalingValue get_scaling_value() const;
+
+		/// @brief Sets the scaling value of the scaled graphic object
+		/// @param[in] scaling_value The new scaling value
+		void set_scaling_value(ScalingValue scaling_value);
+
+		/// @brief Helper method the query the vertical and horizontal justification with a single call
+		/// @param[in] vjust reference parameter for the vertical justification
+		/// @param[in] hjust reference parameter for the horizontal justification
+		void get_justification(VerticalJustification &vjust, HorizontalJustification &hjust) const;
+
+		/// @brief Returns the object ID of the referenced Graphics Data, Picture Graphic or object pointer
+		/// @returns The object ID of the referenced Graphics Data, Picture Graphic or object pointer or the null object ID
+		std::uint16_t get_graphic_id() const;
+
+		/// @brief Sets the object ID of the referenced Graphics Data, Picture Graphic or object pointer
+		/// @param[in] newGraphicID The object ID of the referenced Graphics Data, Picture Graphic or object pointer or the null object ID
+		void set_graphic_id(std::uint16_t newGraphicID);
+
+	private:
+		/// ScaleType bit-field
+		/// Bits 0-2 : scaling type
+		/// Bits 3-4 : horizontal justification
+		/// Bits 5-6 : vertical justification
+		/// Bit 7    : reserved
+		std::uint8_t scaleType = 0;
+
+		/// Options bit-field
+		/// Bit 0 = Flashing
+		/// Bits 1–7 = reserved
+		std::uint8_t optionsBitfield = 0;
+
+		std::uint16_t graphicID = NULL_OBJECT_ID; ///< Object ID of a referenced Graphics Data, Picture Graphic or object pointer or NULL_OBJECT_ID
+	};
+
+	/// @brief Defines an Graphic Data object.
+	/// Available in VT version 6 and later, this contains the raw data for a graphic
+	/// presentation. This object contains its full colour palette within the object itself, therefore,
+	/// unlike other objects, this one is not affected by either the Colour Map object or the Colour Palette object.
+	class GraphicDataObject : public VTObject
+	{
+	public:
+		/// @brief Constructor for a graphic data object
+		GraphicDataObject() = default;
+
+		/// @brief Virtual destructor for a graphic data object
+		~GraphicDataObject() override = default;
+
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			Format = 1,
+
+			NumberOfAttributes = 2
+		};
+
+		/// @brief As of version 6, the only supported graphic format is PNG
+		enum class Format : std::uint8_t
+		{
+			PNG = 0 // 32 bit RGBA max PNG
+		};
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived objec
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns the format of graphic data contained in this object
+		/// @returns The format of graphic data contained in this object
+		Format get_format() const;
+
+		/// @brief Sets the format of graphic data contained in this object.
+		/// PNG is the only format supported in version 6, but this function allows for future expansion.
+		/// @param[in] type The format of graphic data contained in this object
+		void set_format(Format type);
+
+		/// @brief Sets the raw data of the graphic, in the format specified by the Format attribute.
+		/// @param[in] data The raw data of the graphic, in the format specified by the Format attribute
+		void set_raw_data(std::vector<std::uint8_t> data);
+
+		/// @brief Returns the raw data of the graphic, in the format specified by the Format attribute
+		/// @returns The raw data of the graphic, in the format specified by the Format attribute
+		const std::vector<std::uint8_t> &get_raw_data() const;
+
+	private:
+		Format format = Format::PNG; ///< The format/type of graphic data contained in this object
+		std::vector<std::uint8_t> rawData; ///< The raw data of the graphic, in the format specified by the Format attribute
+	};
+
+	/// @brief The Working Set Special Controls object, available in VT version 6 and later, can be used to define the
+	// initial Colour Map object and/or the initial Colour Palette object to use for the Working Set, and to define
+	// a list of language and country code pairs that supercede the list of languages in the Working Set object.
+	// The object pool can contain zero or one Working Set Special Controls object. If this object, or one
+	// or more of its attributes (AID 2 and higher) do not exist, as determined by the Number of Bytes to
+	// follow attribute, the VT shall use the equivalent to the NULL values for the corresponding attribute(s)
+	class WorkingSetSpecialControlsObject : public VTObject
+	{
+	public:
+		/// @brief Constructor for a working set special controls object
+		WorkingSetSpecialControlsObject() = default;
+
+		/// @brief Virtual destructor for a working set special controls object
+		~WorkingSetSpecialControlsObject() override = default;
+
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			NumberOfBytesToFollow = 1,
+			ObjectIDOfColourMapObject = 2,
+			ObjectIDOfColourPaletteObject = 3,
+
+			NumberOfAttributes = 4
+		};
+
+		/// @brief A struct to hold a language code and country code pair
+		struct LanguageCountryCodePair
+		{
+			std::string languageCode; ///< The ISO 639-1 language code
+			std::string countryCode; ///< The ISO 3166-1 country code (or 0x20, 0x20 if N/A)
+		};
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived objec
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns the object ID of the referenced Colour Map object or the null object ID.
+		/// @returns The object ID of the referenced Colour Map object or the null object ID
+		std::uint16_t get_colour_map_object_id() const;
+
+		/// @brief Sets the object ID of the referenced Colour Map object
+		/// @param[in] id The object ID of the referenced Colour Map object or the null object ID
+		void set_colour_map_object_id(std::uint16_t id);
+
+		/// @brief Returns the object ID of the referenced Colour Palette object or the null object ID.
+		/// @returns The object ID of the referenced Colour Palette object or the null object ID
+		std::uint16_t get_colour_palette_object_id() const;
+
+		/// @brief Sets the object ID of the referenced Colour Palette object
+		/// @param[in] id The object ID of the referenced Colour Palette object or the null object ID
+		void set_colour_palette_object_id(std::uint16_t id);
+
+		/// @brief Returns the language and country codes
+		/// @returns A constant reference to the vector of LanguageCountryCodePair
+		const std::vector<LanguageCountryCodePair> &get_language_codes() const;
+
+		/// @brief Sets the language and country codes
+		/// @param[in] codes A vector of LanguageCountryCodePair to set
+		void set_language_codes(std::vector<LanguageCountryCodePair> codes);
+
+	private:
+		std::uint16_t colourMapObjectID = NULL_OBJECT_ID; ///< Object ID of a referenced Colour Map object or NULL_OBJECT_ID
+		std::uint16_t colourPaletteObjectID = NULL_OBJECT_ID; ///< Object ID of a referenced Colour Palette object or NULL_OBJECT_ID
+		std::vector<LanguageCountryCodePair> languageCodes; ///< A vector of LanguageCountryCodePair representing the language and country codes to override in the working set object
+	};
+
 	template<typename T>
 	/// @brief A specialized replacement for std::to_string
 	/// @param object_id An ID of an IsoBus object
@@ -4539,9 +5300,7 @@ namespace isobus
 		{
 			return "NULL";
 		}
-		std::ostringstream oss;
-		oss << object_id;
-		return oss.str();
+		return isobus::to_string(object_id);
 	}
 } // namespace isobus
 

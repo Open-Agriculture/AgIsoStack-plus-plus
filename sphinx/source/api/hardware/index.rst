@@ -45,15 +45,89 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=TWAI` for the ESP TWAI driver (This is the preferred ESP32 driver)
 - :code:`-DCAN_DRIVER=MCP2515` for the MCP2515 CAN controller
 - :code:`-DCAN_DRIVER=WindowsInnoMakerUSB2CAN` for the InnoMaker USB2CAN adapter (Windows)
+- :code:`-DCAN_DRIVER=WindowsCandleLight` for candleLight/gs_usb adapters using WinUSB, including WeAct USB2CAN (Windows)
 - :code:`-DCAN_DRIVER=TouCAN` for the Rusoku TouCAN (Windows)
 - :code:`-DCAN_DRIVER=SYS_TEC` for a SYS TEC sysWORXX USB CAN adapter (Windows)
 - :code:`-DCAN_DRIVER=NTCAN` for the NTCAN driver (Windows)
+- :code:`-DCAN_DRIVER=WindowsKvaserCANlib` for Kvaser devices using Kvaser's CANlib, which is installed with the Kvaser driver (Windows)
 
 Or specify multiple using a semicolon separated list: :code:`-DCAN_DRIVER="<driver1>;<driver2>"`
 
 If your target hardware is not listed above, you can easily integrate your own hardware by :ref:`implementing a few simple functions <writing-your-own-can-driver>`.
 
 You can include the header file :code:`isobus/hardware_integration/available_can_drivers.hpp` to get access to the CAN drivers that have been included via your CMake configuration.
+
+candleLight / gs_usb on Windows
+-------------------------------
+
+Select :code:`-DCAN_DRIVER=WindowsCandleLight` and construct
+:code:`isobus::CandleLightWindowsPlugin(0, 250000, 0)` for USB device index 0,
+250 kbit/s and device CAN channel 0. The default constructor uses those values.
+The plugin implements the same :code:`CANHardwarePlugin` interface as the other
+drivers and is exported through :code:`available_can_drivers.hpp` when enabled.
+
+The adapter must run candleLight/gs_usb firmware and expose a WinUSB interface
+with GUID :code:`{c15b4308-04d3-11e6-b3ea-6057189e6443}`. SLCAN firmware uses a
+serial port and is incompatible. The hardware used during development was a
+WeActStudio USB2CANFD v1 running the candleLight variant of
+`Elmue's CANable firmware <https://github.com/Elmue/CANable-2.5-firmware-Slcan-and-Candlelight>`_.
+The tester identified the installed image as
+:code:`STM32G0B1-Candlelight2.5-WeActSudioV1.dfu` (candleLight 2.5).
+Other firmware builds and adapters exposing this interface require separate
+validation. This driver does not bundle or flash firmware.
+Only classic CAN data frames (up to eight bytes) are supported. Transmit echoes,
+CAN controller error reports, remote frames and CAN FD frames are filtered.
+
+The plugin uses Windows SetupAPI/WinUSB system libraries and opens the adapter
+exclusively. Close other programs using the adapter first. It discovers bulk
+endpoints and calculates exact bit timing from the device's advertised limits,
+preferring an 87.5 percent sample point. Failures are reported through
+:code:`get_last_error()` and the stack logger. Setting the environment variable
+:code:`CANDLELIGHT_RAW_DUMP=1` sends raw USB receive traffic to the stack's debug
+logger; configure the logger to include debug messages when using this option.
+Receive polling leaves one overlapped USB read pending across idle timeouts.
+The read is cancelled and reaped when the plugin is closed, before its buffer
+and event are released. The CAN channel is reset before initialization so a
+previous process leaving it started does not prevent bit-timing configuration.
+
+Listing the Attached CAN Adapters
+---------------------------------
+
+Plugins that can find the CAN adapters attached to the system list them with a static
+:code:`get_available_devices()` function, so an application can let the user pick an adapter
+before creating the plugin. Each entry is a :code:`isobus::CANDeviceInfo` with:
+
+- :code:`name`: what to pass to the plugin to open the channel, like :code:`"can0"` for SocketCAN
+- :code:`serial`: identifies the adapter, and if the plugin can tell, the channel, across restarts; empty if unknown
+- :code:`description`: a human readable description, like the USB product name, or empty
+
+The format of :code:`name` and :code:`serial` is plugin-specific, and each plugin's
+:code:`get_available_devices()` documents it. To find the same adapter again after a restart, save
+:code:`serial` and :code:`name` and look up the entry whose :code:`serial` matches, since :code:`name`
+can change when adapters are plugged in in another order. If a plugin can't tell the channels of a
+multi-channel adapter apart, they share a serial, so match on :code:`serial` together with :code:`name` then.
+
+Plugins that can't list adapters don't provide the function. Currently it is provided by:
+
+- :code:`SocketCANInterface`: lists the interfaces in :code:`/sys/class/net` whose type is CAN
+  (:code:`ARPHRD_CAN`), physical and virtual, whether they are up or not. :code:`name` is the interface
+  name. For USB adapters, :code:`serial` and :code:`description` are the serial number and product name
+  of the USB device; for every channel but the first of a multi-channel adapter, the channel number the
+  driver reports (:code:`dev_port`, or :code:`dev_id` for older drivers) is appended, like
+  :code:`"0042003A:1"`. Otherwise :code:`description` is the kernel driver name, if any.
+
+.. code-block:: c++
+
+	const std::vector<isobus::CANDeviceInfo> devices = isobus::SocketCANInterface::get_available_devices();
+	for (const isobus::CANDeviceInfo &device : devices)
+	{
+		std::cout << device.name << ": " << device.description << " (serial " << device.serial << ")" << std::endl;
+	}
+
+	if (!devices.empty())
+	{
+		std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::SocketCANInterface>(devices.front().name);
+	}
 
 Using the Hardware Interface
 ----------------------------

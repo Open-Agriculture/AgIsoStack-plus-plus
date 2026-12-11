@@ -15,13 +15,18 @@
 #include <algorithm>
 #include <limits>
 
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+
 namespace isobus
 {
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 	std::unique_ptr<std::thread> CANHardwareInterface::updateThread;
 	std::condition_variable CANHardwareInterface::updateThreadWakeupCondition;
 #endif
-	std::uint32_t CANHardwareInterface::periodicUpdateInterval = PERIODIC_UPDATE_INTERVAL;
+	std::atomic<std::uint32_t> CANHardwareInterface::periodicUpdateInterval = { PERIODIC_UPDATE_INTERVAL };
 	std::uint32_t CANHardwareInterface::lastUpdateTimestamp;
 
 	EventDispatcher<const CANMessageFrame &> CANHardwareInterface::frameReceivedEventDispatcher;
@@ -32,11 +37,12 @@ namespace isobus
 	Mutex CANHardwareInterface::hardwareChannelsMutex;
 	Mutex CANHardwareInterface::updateMutex;
 	std::atomic_bool CANHardwareInterface::started = { false };
+	std::atomic_bool CANHardwareInterface::transmitBeforeStartLogged = { false };
 
 	CANHardwareInterface CANHardwareInterface::SINGLETON;
 
 	CANHardwareInterface::CANHardware::CANHardware(std::size_t queueCapacity) :
-	  messagesToBeTransmittedQueue(queueCapacity), receivedMessagesQueue(queueCapacity)
+	  messagesToBeTransmittedQueue(queueCapacity), receivedMessagesQueue(queueCapacity), maxFramesReceivedPerUpdate(queueCapacity)
 	{
 	}
 
@@ -71,6 +77,7 @@ namespace isobus
 #endif
 		if (nullptr != frameHandler)
 		{
+			frameHandler->close();
 			frameHandler = nullptr;
 		}
 		messagesToBeTransmittedQueue.clear();
@@ -135,7 +142,18 @@ namespace isobus
 		{
 			if ((nullptr != frameHandler) && frameHandler->get_is_valid())
 			{
-				if (!receive_can_frame())
+				if (receivedMessagesQueue.is_full())
+				{
+					// Wait for the update thread to drain the queue
+#ifdef ESP_PLATFORM
+					// FreeRTOS only yields to tasks of the same or higher priority, so yielding here
+					// would starve lower priority tasks such as the idle task and trip the task watchdog
+					vTaskDelay(1);
+#else
+					std::this_thread::yield();
+#endif
+				}
+				else if (!receive_can_frame())
 				{
 					// There was no frame to receive, so if any other thread wants to do something, let it.
 					std::this_thread::yield();
@@ -191,7 +209,7 @@ namespace isobus
 
 		if (channelIndex >= static_cast<std::uint8_t>(hardwareChannels.size()))
 		{
-			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(channelIndex) +
+			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(static_cast<int>(channelIndex)) +
 			          ", because there are only " + to_string(hardwareChannels.size()) + " channels set. " +
 			          "Use set_number_of_can_channels() to increase the number of channels before assigning frame handlers.");
 			return false;
@@ -199,7 +217,14 @@ namespace isobus
 
 		if (nullptr != hardwareChannels[channelIndex]->frameHandler)
 		{
-			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(channelIndex) + ", because it is already assigned.");
+			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(static_cast<int>(channelIndex)) + ", because it is already assigned.");
+			return false;
+		}
+
+		// Each channel opens and closes its handler independently, so two channels sharing one would tear down hardware underneath each other
+		if ((nullptr != driver) && std::any_of(hardwareChannels.begin(), hardwareChannels.end(), [&driver](const std::unique_ptr<CANHardware> &channel) { return driver == channel->frameHandler; }))
+		{
+			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(static_cast<int>(channelIndex)) + ", because that driver is already assigned to another channel.");
 			return false;
 		}
 
@@ -224,14 +249,14 @@ namespace isobus
 
 		if (channelIndex >= static_cast<std::uint8_t>(hardwareChannels.size()))
 		{
-			LOG_ERROR("[HardwareInterface] Unable to remove frame handler at channel " + to_string(channelIndex) +
+			LOG_ERROR("[HardwareInterface] Unable to remove frame handler at channel " + to_string(static_cast<int>(channelIndex)) +
 			          ", because there are only " + to_string(hardwareChannels.size()) + " channels set.");
 			return false;
 		}
 
 		if (nullptr == hardwareChannels[channelIndex]->frameHandler)
 		{
-			LOG_ERROR("[HardwareInterface] Unable to remove frame handler at channel " + to_string(channelIndex) + ", because it is not assigned.");
+			LOG_ERROR("[HardwareInterface] Unable to remove frame handler at channel " + to_string(static_cast<int>(channelIndex)) + ", because it is not assigned.");
 			return false;
 		}
 
@@ -254,6 +279,16 @@ namespace isobus
 	{
 		LOCK_GUARD(Mutex, hardwareChannelsMutex);
 
+		if (!started)
+		{
+			// A transmit that passed its started check just before stop() can still queue a frame after stop() cleared the queue.
+			// Producers are refused until started is set, so only such old frames are dropped here
+			for (const auto &channel : hardwareChannels)
+			{
+				channel->messagesToBeTransmittedQueue.clear();
+			}
+		}
+
 		if (start_thread)
 		{
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
@@ -262,12 +297,19 @@ namespace isobus
 			// Ignored
 #endif
 		}
-		std::for_each(hardwareChannels.begin(), hardwareChannels.end(), [](const std::unique_ptr<CANHardware> &channel) {
-			channel->start();
-		});
+		bool retVal = true;
+		for (std::uint8_t i = 0; i < hardwareChannels.size(); i++)
+		{
+			if ((nullptr != hardwareChannels[i]->frameHandler) && (!hardwareChannels[i]->start()))
+			{
+				LOG_ERROR("[HardwareInterface] Channel " + to_string(static_cast<unsigned int>(i)) + " failed to start, its driver is not valid after opening.");
+				retVal = false;
+			}
+		}
 
+		transmitBeforeStartLogged = false;
 		started = true;
-		return true;
+		return retVal;
 	}
 
 	bool CANHardwareInterface::stop()
@@ -303,7 +345,12 @@ namespace isobus
 	{
 		if (!started)
 		{
-			LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started.");
+			// Applications usually keep sending periodic messages while the interface is stopped, for example after
+			// their adapter was unplugged, so this is logged once until the next start.
+			if (!transmitBeforeStartLogged.exchange(true))
+			{
+				LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started. Further messages are dropped without logging until it is started.");
+			}
 			return false;
 		}
 
@@ -357,28 +404,90 @@ namespace isobus
 		return periodicUpdateInterval;
 	}
 
-	void CANHardwareInterface::update()
+	bool CANHardwareInterface::update()
 	{
+		bool framesLeftQueued = false;
 		if (started)
 		{
-			{
-				// Stage 1 - Receiving messages from hardware
+			// The lock is taken per frame and released before the frame is handed on, so
+			// callbacks run without it and may call back into this interface.
+			auto receive_next_frame = [](std::uint8_t channelIndex, CANMessageFrame &frame) {
 				LOCK_GUARD(Mutex, hardwareChannelsMutex);
-				for (std::uint8_t i = 0; i < hardwareChannels.size(); i++)
+				bool retVal = (channelIndex < hardwareChannels.size()) &&
+				  hardwareChannels[channelIndex]->receivedMessagesQueue.peek(frame);
+				if (retVal)
 				{
+					hardwareChannels[channelIndex]->receivedMessagesQueue.pop();
+				}
+				return retVal;
+			};
+			auto transmit_next_frame = [](std::uint8_t channelIndex, CANMessageFrame &frame) {
+				LOCK_GUARD(Mutex, hardwareChannelsMutex);
+				bool retVal = (channelIndex < hardwareChannels.size()) &&
+				  hardwareChannels[channelIndex]->messagesToBeTransmittedQueue.peek(frame) &&
+				  hardwareChannels[channelIndex]->transmit_can_frame(frame);
+				if (retVal)
+				{
+					hardwareChannels[channelIndex]->messagesToBeTransmittedQueue.pop();
+				}
+				return retVal;
+			};
+
+			std::size_t numberOfChannels = 0;
+			{
+				LOCK_GUARD(Mutex, hardwareChannelsMutex);
+				numberOfChannels = hardwareChannels.size();
+			}
+
+			// Stage 1 - Receiving messages from hardware
+			for (std::uint8_t i = 0; i < numberOfChannels; i++)
+			{
 #if defined CAN_STACK_DISABLE_THREADS || defined ARDUINO
-					// If we don't have threads, we need to poll the hardware for messages here
-					hardwareChannels[i]->receive_can_frame();
+				// Without threads, poll the driver here. Take every frame it holds, so a burst
+				// doesn't overflow its receive buffers, but at most one queue's worth and one
+				// update interval, since some drivers wait for the next frame.
+				if (i < hardwareChannels.size())
+				{
+					const std::uint32_t receiveStart = SystemTiming::get_timestamp_ms();
+					std::size_t framesReceived = 0;
+
+					while ((framesReceived < hardwareChannels[i]->maxFramesReceivedPerUpdate) &&
+					       hardwareChannels[i]->receive_can_frame())
+					{
+						framesReceived++;
+
+						if (SystemTiming::time_expired_ms(receiveStart, periodicUpdateInterval))
+						{
+							break;
+						}
+					}
+				}
 #endif
 
-					isobus::CANMessageFrame frame;
-					while (hardwareChannels[i]->receivedMessagesQueue.peek(frame))
+				// Hand on at most one queue's worth per update, so a driver that keeps the queue
+				// filled can't hold off the stack update and the transmit stage
+				std::size_t maxFramesHandedOn = 0;
+				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					if (i < hardwareChannels.size())
 					{
-						frame.channel = i;
-						frameReceivedEventDispatcher.invoke(frame);
-						receive_can_message_frame_from_hardware(frame);
-						hardwareChannels[i]->receivedMessagesQueue.pop();
+						maxFramesHandedOn = hardwareChannels[i]->maxFramesReceivedPerUpdate;
 					}
+				}
+				isobus::CANMessageFrame frame;
+				std::size_t framesHandedOn = 0;
+				while ((framesHandedOn < maxFramesHandedOn) && receive_next_frame(i, frame))
+				{
+					framesHandedOn++;
+					frame.channel = i;
+					frameReceivedEventDispatcher.invoke(frame);
+					receive_can_message_frame_from_hardware(frame);
+				}
+				if (framesHandedOn >= maxFramesHandedOn)
+				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					framesLeftQueued = framesLeftQueued ||
+					  ((i < hardwareChannels.size()) && hardwareChannels[i]->receivedMessagesQueue.peek(frame));
 				}
 			}
 
@@ -391,26 +500,17 @@ namespace isobus
 			}
 
 			// Stage 3 - Transmitting messages to hardware
+			for (std::uint8_t i = 0; i < numberOfChannels; i++)
 			{
-				LOCK_GUARD(Mutex, hardwareChannelsMutex);
-				std::for_each(hardwareChannels.begin(), hardwareChannels.end(), [](const std::unique_ptr<CANHardware> &channel) {
-					isobus::CANMessageFrame frame;
-					while (channel->messagesToBeTransmittedQueue.peek(frame))
-					{
-						if (channel->transmit_can_frame(frame))
-						{
-							frameTransmittedEventDispatcher.invoke(frame);
-							on_transmit_can_message_frame_from_hardware(frame);
-							channel->messagesToBeTransmittedQueue.pop();
-						}
-						else
-						{
-							break;
-						}
-					}
-				});
+				isobus::CANMessageFrame frame;
+				while (transmit_next_frame(i, frame))
+				{
+					frameTransmittedEventDispatcher.invoke(frame);
+					on_transmit_can_message_frame_from_hardware(frame);
+				}
 			}
 		}
+		return framesLeftQueued;
 	}
 
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
@@ -420,11 +520,25 @@ namespace isobus
 		// Wait until everything is running
 		hardwareLock.unlock();
 
+		bool framesLeftQueued = false;
 		while (started)
 		{
-			std::unique_lock<std::mutex> threadLock(updateMutex);
-			updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval)); // Update with at least the periodic interval
-			update();
+			if (framesLeftQueued)
+			{
+#ifdef ESP_PLATFORM
+				// update() stopped at its limit during a burst. Leave a tick to lower priority
+				// tasks, which a FreeRTOS yield would not, so the idle task can run.
+				vTaskDelay(1);
+#endif
+			}
+			else
+			{
+				// Wake up for the next received frame, or at least after the periodic interval.
+				// Don't wait when frames are left queued: their wakeup may have been sent during update().
+				std::unique_lock<std::mutex> threadLock(updateMutex);
+				updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load()));
+			}
+			framesLeftQueued = update();
 		}
 	}
 

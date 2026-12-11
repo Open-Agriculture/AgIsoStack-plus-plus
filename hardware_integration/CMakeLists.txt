@@ -19,7 +19,10 @@ if(NOT CAN_DRIVER)
   )
 endif()
 
-if(BUILD_TESTING AND NOT "VirtualCAN" IN_LIST CAN_DRIVER)
+# VirtualCAN needs threads; the single-threaded tests bring their own driver
+if(BUILD_TESTING
+   AND NOT CAN_STACK_DISABLE_THREADS
+   AND NOT "VirtualCAN" IN_LIST CAN_DRIVER)
   message(STATUS "Including VirtualCAN driver for testing.")
   list(APPEND CAN_DRIVER "VirtualCAN")
 endif()
@@ -35,8 +38,18 @@ set(HARDWARE_INTEGRATION_INCLUDE
 
 # Add the source/include files based on the CAN driver chosen
 if("SocketCAN" IN_LIST CAN_DRIVER)
-  list(APPEND HARDWARE_INTEGRATION_SRC "socket_can_interface.cpp")
+  list(APPEND HARDWARE_INTEGRATION_SRC "socket_can_interface.cpp"
+       "socket_can_device_list.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "socket_can_interface.hpp")
+endif()
+if("WindowsCandleLight" IN_LIST CAN_DRIVER)
+  if(NOT WIN32)
+    message(FATAL_ERROR "WindowsCandleLight requires Windows and WinUSB")
+  endif()
+  list(APPEND HARDWARE_INTEGRATION_SRC "candlelight_windows_plugin.cpp"
+       "candlelight_bittiming.hpp" "candlelight_device_list.hpp"
+       "candlelight_overlapped.hpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_windows_plugin.hpp")
 endif()
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "pcan_basic_windows_plugin.cpp")
@@ -100,6 +113,20 @@ if("SYS_TEC" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "UsbCanLs.h")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "UsbCanUp.h")
 endif()
+if("WindowsKvaserCANlib" IN_LIST CAN_DRIVER)
+  if(NOT WIN32)
+    message(
+      FATAL_ERROR
+        "WindowsKvaserCANlib requires Windows. On Linux, Kvaser devices can be used with the SocketCAN driver."
+    )
+  endif()
+  message(
+    STATUS
+      "The WindowsKvaserCANlib driver loads canlib32.dll at runtime, which is installed with the Kvaser driver: https://www.kvaser.com/download/"
+  )
+  list(APPEND HARDWARE_INTEGRATION_SRC "kvaser_canlib_windows_plugin.cpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "kvaser_canlib_windows_plugin.hpp")
+endif()
 if("NTCAN" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "ntcan_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "ntcan_plugin.hpp")
@@ -128,6 +155,9 @@ target_link_libraries(HardwareIntegration PRIVATE ${PROJECT_NAME}::Utility
                                                   ${PROJECT_NAME}::Isobus)
 if(ESP_PLATFORM)
   target_link_libraries(HardwareIntegration PRIVATE idf::driver)
+endif()
+if("WindowsCandleLight" IN_LIST CAN_DRIVER)
+  target_link_libraries(HardwareIntegration PRIVATE setupapi winusb cfgmgr32)
 endif()
 
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)

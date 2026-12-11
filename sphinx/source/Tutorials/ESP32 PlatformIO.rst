@@ -140,6 +140,7 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
         extern "C" void app_main()
         {
             twai_general_config_t twaiConfig = TWAI_GENERAL_CONFIG_DEFAULT(GPIO_NUM_21, GPIO_NUM_22, TWAI_MODE_NORMAL);
+            twaiConfig.rx_queue_len = 32; // The default of 5 frames can overflow during a burst
             twai_timing_config_t twaiTiming = TWAI_TIMING_CONFIG_250KBITS();
             twai_filter_config_t twaiFilter = TWAI_FILTER_CONFIG_ACCEPT_ALL();
             std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::TWAIPlugin>(&twaiConfig, &twaiTiming, &twaiFilter);
@@ -147,6 +148,8 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
 
     This code sets GPIO 21 and GPIO 22 to the be the TWAI transmit and receive pins respectively, and configures the default ISO11783/J1939 baud rate of 250k bits.
     It also ensures that all messages on the bus are passed through to the stack, and none are filtered out by the hardware.
+    The receive queue of the driver is enlarged from the default of 5 frames, which is less than a fully loaded bus delivers in one FreeRTOS tick.
+    During a long burst, such as an object pool upload, the stack gives up a tick now and then so lower priority tasks like the idle task can run, and the driver has to buffer the frames that arrive meanwhile.
     Lastly, it creates an instance of the AgIsoStack TWAI driver class, which will manage the TWAI for you.
 
     You do not need to choose these same GPIO pins, but these are known to work well.
@@ -176,6 +179,7 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
         extern "C" void app_main()
         {
             twai_general_config_t twaiConfig = TWAI_GENERAL_CONFIG_DEFAULT(GPIO_NUM_21, GPIO_NUM_22, TWAI_MODE_NORMAL);
+            twaiConfig.rx_queue_len = 32; // The default of 5 frames can overflow during a burst
             twai_timing_config_t twaiTiming = TWAI_TIMING_CONFIG_250KBITS();
             twai_filter_config_t twaiFilter = TWAI_FILTER_CONFIG_ACCEPT_ALL();
             std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::TWAIPlugin>(&twaiConfig, &twaiTiming, &twaiFilter);
@@ -212,7 +216,7 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
             isobus::CANHardwareInterface::stop();
         }
 
-	This is the absolute minimum for the stack to address claim for you, and for it to be ready to accept your messages.
+    This is the absolute minimum for the stack to address claim for you, and for it to be ready to accept your messages.
 
 #.  Set up your ESP32's OS and PThread options
 
@@ -245,7 +249,19 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
         :width: 500
         :alt: Running menuconfig
 
-    For decreasing the update rate of the stack, set the update period to your desired value in your init/main function: :code:`isobus::CANHardwareInterface::set_can_driver_update_period(10)` for 10ms update period. This matches the default FreeRTOS tick rate of 100Hz.
+    For decreasing the update rate of the stack, set the update period to your desired value in your init/main function: :code:`isobus::CANHardwareInterface::set_periodic_update_interval(10)` for 10ms update period. This matches the default FreeRTOS tick rate of 100Hz.
+
+    .. tip::
+
+        Instead of using menuconfig, you can put these settings in a :code:`sdkconfig.defaults` file next to your :code:`platformio.ini`:
+
+        .. code-block:: text
+
+            CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
+            CONFIG_FREERTOS_HZ=250
+
+        ESP-IDF applies this file whenever it generates the :code:`sdkconfig.<environment>` file for a PlatformIO environment, so the settings also apply when you add an environment for another board.
+        It does not change an :code:`sdkconfig.<environment>` file that already exists, so delete that file after editing :code:`sdkconfig.defaults`.
 
 #.  Close the menuconfig by pressing :code:`Q` on your keyboard, followed by :code:`Y` to save your changes.
 #.  Add your application code and build your project using the PlatformIO extension. That's it! You should now have a working AgIsoStack project on your ESP32.
@@ -264,13 +280,21 @@ To build and run a minimal, but interactive project that will load an ISOBUS obj
 .. note::
 	
     The example's :code:`platformio.ini` file is configured for a WROOM/Denky-32 board, so you may need to edit it to match your board type.
+    The pthread stack size and FreeRTOS tick rate from the previous section are already set in the example's :code:`sdkconfig.defaults`, so they apply to whichever board you choose.
+    Make sure you copy that file into your project too.
 
 .. note::
 
-    To embed a binary file, like an object pool, into your project, you should use the :code:`target_add_binary_data` function in your :code:`CMakeLists.txt` file, as shown in the example `here <https://github.com/Open-Agriculture/AgIsoStack-plus-plus/blob/255fd580925e1d7d9baea1b16ad4ffcedf1fc974/examples/virtual_terminal/esp32_platformio_object_pool/src/CMakeLists.txt#L7>`_.
-    Furthermore, in the :code:`platformio.ini` file, you should specify the file under :code:`board_build.embed_txtfiles` to embed the object pool into your binary, as shown in the example `here <https://github.com/Open-Agriculture/AgIsoStack-plus-plus/blob/255fd580925e1d7d9baea1b16ad4ffcedf1fc974/examples/virtual_terminal/esp32_platformio_object_pool/platformio.ini#L16>`__.
+    To embed a binary file, like an object pool, into your project, you should use the :code:`target_add_binary_data` function in your :code:`CMakeLists.txt` file, as shown in the example `here <https://github.com/Open-Agriculture/AgIsoStack-plus-plus/blob/main/examples/virtual_terminal/esp32_platformio_object_pool/src/CMakeLists.txt#L7>`_.
+    Furthermore, in the :code:`platformio.ini` file, you should specify the file under :code:`board_build.embed_files` to embed the object pool into your binary, as shown in the example `here <https://github.com/Open-Agriculture/AgIsoStack-plus-plus/blob/main/examples/virtual_terminal/esp32_platformio_object_pool/platformio.ini#L19>`__.
 
     For more details about embedding files with ESP32 in combination with PlatformIO, see their documentation on `embedding binary data <https://docs.platformio.org/en/latest/platforms/espressif32.html#embedding-binary-data>`_.
+
+.. warning::
+
+    Always embed object pools as binary data: :code:`board_build.embed_files` in :code:`platformio.ini` and the :code:`BINARY` option of :code:`target_add_binary_data`.
+    Do **not** use :code:`board_build.embed_txtfiles` or the :code:`TEXT` option. Text embedding appends a NUL terminator, so the size computed from the :code:`_binary_..._end` symbol is one byte larger than the real :code:`.iop` file.
+    The VT then parses that trailing :code:`0x00` as the start of a truncated object and rejects the whole pool, so it never loads, even though the build succeeds.
 
 
 The Wiring

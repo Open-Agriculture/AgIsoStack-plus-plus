@@ -24,6 +24,7 @@
 #include "isobus/isobus/can_network_configuration.hpp"
 #include "isobus/isobus/can_partnered_control_function.hpp"
 #include "isobus/isobus/can_transport_protocol.hpp"
+#include "isobus/isobus/can_transport_protocol_sniffer.hpp"
 #include "isobus/isobus/isobus_heartbeat.hpp"
 #include "isobus/isobus/nmea2000_fast_packet_protocol.hpp"
 #include "isobus/utility/event_dispatcher.hpp"
@@ -69,6 +70,8 @@ namespace isobus
 
 		/// @brief Removes an internal control function from the network manager, making it inactive
 		/// @param[in] controlFunction The control function to deactivate
+		/// @details It may be called from one of the control function's own PGN request callbacks. Call it on the thread
+		/// that calls update(), or once that thread is stopped, as a PGN request being handled there uses what it destroys.
 		void deactivate_control_function(std::shared_ptr<InternalControlFunction> controlFunction);
 
 		/// @brief Removes a partnered control function from the network manager, making it inactive
@@ -92,6 +95,9 @@ namespace isobus
 		/// @param[in] parameterGroupNumber The PGN of the callback to remove
 		/// @param[in] callback The callback that will be removed
 		/// @param[in] parent A generic context variable that helps identify what object the callback was destined for
+		/// @details This stops future calls only. A call on another thread can still start or finish after this returns,
+		/// so only destroy what the callback uses once it is removed on the thread that calls update(), or once that thread is stopped.
+		/// A callback may remove itself.
 		void remove_global_parameter_group_number_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent);
 
 		/// @brief Registers a callback for ANY control function sending the associated PGN
@@ -104,12 +110,39 @@ namespace isobus
 		/// @param[in] parameterGroupNumber The PGN of the callback to remove
 		/// @param[in] callback The callback that will be removed
 		/// @param[in] parent A generic context variable that helps identify what object the callback was destined for
+		/// @details This stops future calls only. A call on another thread can still start or finish after this returns,
+		/// so only destroy what the callback uses once it is removed on the thread that calls update(), or once that thread is stopped.
+		/// A callback may remove itself.
 		void remove_any_control_function_parameter_group_number_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent);
 
 		/// @brief Returns the network manager's event dispatcher for notifying consumers whenever a
 		/// message is transmitted by our application
 		/// @returns An event dispatcher which can be used to get notified about transmitted messages
 		EventDispatcher<CANMessage> &get_transmitted_message_event_dispatcher();
+
+		/// @brief Registers a callback for sniffing the associated PGN, regardless of who the message was addressed to
+		/// @details Unlike add_any_control_function_parameter_group_number_callback, this callback is not filtered
+		/// by destination, so it also reports traffic exchanged between two external control functions.
+		/// @note A transport protocol message between two other control functions is reported on its last data
+		/// packet, before the receiver acknowledges it, so the receiver may still abort it.
+		/// @note Such a message is only reassembled when we have seen the address claims of both control functions.
+		/// Each channel follows up to get_max_number_transport_protocol_sessions() of them at once, on top of our own
+		/// sessions, and each one buffers up to 1785 bytes.
+		/// @param[in] parameterGroupNumber The PGN you want to register for
+		/// @param[in] callback The callback that will be called when parameterGroupNumber is observed on the bus
+		/// @param[in] parent A generic context variable that helps identify what object the callback is destined for. Can be nullptr if you don't want to use it.
+		void add_sniffed_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent);
+
+		/// @brief This is how you remove a callback added with add_sniffed_message_callback
+		/// @param[in] parameterGroupNumber The PGN of the callback to remove
+		/// @param[in] callback The callback that will be removed
+		/// @param[in] parent A generic context variable that helps identify what object the callback was destined for
+		void remove_sniffed_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent);
+
+		/// @brief Returns if any sniffing callback has been registered for the specified PGN
+		/// @param[in] parameterGroupNumber The PGN to check for
+		/// @returns true if at least one sniffing callback wants the specified PGN
+		bool is_sniffed_parameter_group_number_of_interest(std::uint32_t parameterGroupNumber);
 
 		/// @brief Returns an internal control function if the passed-in control function is an internal type
 		/// @param[in] controlFunction The control function to get the internal control function from
@@ -130,6 +163,8 @@ namespace isobus
 		/// If you don't specify a destination (or use nullptr) you message will be sent as a broadcast
 		/// if it is valid to do so.
 		/// You can also get a callback on success or failure of the transmit.
+		/// While the source is in the silence after claiming its address (see
+		/// InternalControlFunction::is_in_post_claim_quiet_period()), the message is copied and sent after the silence.
 		/// @param[in] parameterGroupNumber The PGN to use when sending the message
 		/// @param[in] dataBuffer A pointer to the data buffer to send from
 		/// @param[in] dataLength The size of the message to send
@@ -168,6 +203,10 @@ namespace isobus
 
 		/// @brief Used to remove callbacks added with add_control_function_status_change_callback
 		/// @param[in] callback The callback you want to remove
+		/// @details This stops future calls only. A call on another thread can still start or finish after this returns,
+		/// so only destroy what the callback uses once it is removed on the thread that calls update(), or once that thread is stopped.
+		/// The same goes for the thread that calls process_receive_can_message_frame(), which also makes these calls.
+		/// CANHardwareInterface calls both on one thread. A callback may remove itself.
 		void remove_control_function_status_change_callback(ControlFunctionStateCallback callback);
 
 		/// @brief Gets all the internal control functions that are currently registered in the network manager
@@ -266,6 +305,9 @@ namespace isobus
 		/// @brief Constructor for the network manager. Sets default values for members
 		CANNetworkManager();
 
+		/// @brief Unregisters every internal control function's PGN request protocol while the callback list still exists, since a protocol can outlive this object
+		~CANNetworkManager();
+
 		/// @brief Factory function to create an external control function, also automatically assigns it to the lookup table.
 		/// @param[in] desiredName The NAME of the control function
 		/// @param[in] address The address of the control function
@@ -300,6 +342,12 @@ namespace isobus
 		/// @param[in] rxFrame Raw frames coming in from the bus
 		void update_control_functions(const CANMessageFrame &rxFrame);
 
+		/// @brief Takes a known control function offline when it sends a Cannot Claim (an address claim from the null address)
+		/// @details ISO 11783-5:2019 4.5.3: a CF that has communicated with another CF shall detect that the other CF
+		/// was disabled by monitoring its cannot-claim-source-address message.
+		/// @param[in] rxFrame The address claim frame from the null address
+		void process_cannot_claim(const CANMessageFrame &rxFrame);
+
 		/// @brief Checks if new partners have been created and matches them to existing control functions
 		void update_new_partners();
 
@@ -323,6 +371,10 @@ namespace isobus
 		/// @brief Processes a can message for callbacks added with add_any_control_function_parameter_group_number_callback
 		/// @param[in] currentMessage The message to process
 		void process_any_control_function_pgn_callbacks(const CANMessage &currentMessage);
+
+		/// @brief Processes a can message for callbacks added with add_sniffed_message_callback
+		/// @param[in] currentMessage The message to process
+		void process_sniffed_message_callbacks(const CANMessage &currentMessage);
 
 		/// @brief Validates that a CAN message has not caused an address violation.
 		/// If a violation is found, the network manager will notify the affected address claim state machine
@@ -351,9 +403,19 @@ namespace isobus
 		/// @brief Processes the internal transmitted message queue
 		void process_tx_messages();
 
+		/// @brief Sends the messages held back during the silence after an address claim, once their source may send again
+		void send_deferred_messages();
+
 		/// @brief Checks to see if any control function didn't claim during a round of
 		/// address claiming and removes it if needed.
 		void prune_inactive_control_functions();
+
+		/// @brief Lets an offline partner take over an online external CF that matches its NAME filters
+		/// @note Call with controlFunctionsMutex held. The caller makes the partner's Online callback.
+		/// @param[in] partner The partner that just went offline
+		/// @param[in] channelIndex The CAN channel to look on
+		/// @returns true if the partner took over a CF and is online again
+		bool take_over_online_external_control_function(std::shared_ptr<PartneredControlFunction> partner, std::uint8_t channelIndex);
 
 		/// @brief Sends a CAN message using raw addresses. Used only by the stack.
 		/// @param[in] portIndex The CAN channel index to send the message from
@@ -378,6 +440,7 @@ namespace isobus
 		CANNetworkConfiguration configuration; ///< The configuration for this network manager
 		std::array<std::unique_ptr<TransportProtocolManager>, CAN_PORT_MAXIMUM> transportProtocols; ///< One instance of the transport protocol manager for each channel
 		std::array<std::unique_ptr<ExtendedTransportProtocolManager>, CAN_PORT_MAXIMUM> extendedTransportProtocols; ///< One instance of the extended transport protocol manager for each channel
+		std::array<std::unique_ptr<TransportProtocolSniffer>, CAN_PORT_MAXIMUM> transportProtocolSniffers; ///< Reassembles transport protocol messages between other control functions, one per channel
 		std::array<std::unique_ptr<FastPacketProtocol>, CAN_PORT_MAXIMUM> fastPacketProtocol; ///< One instance of the fast packet protocol for each channel
 		std::array<std::unique_ptr<HeartbeatInterface>, CAN_PORT_MAXIMUM> heartBeatInterfaces; ///< Manages ISOBUS heartbeat requests, one per channel
 
@@ -389,7 +452,23 @@ namespace isobus
 		std::list<std::shared_ptr<ControlFunction>> inactiveControlFunctions; ///< A list of the control function that currently don't have a valid address
 		std::list<std::shared_ptr<InternalControlFunction>> internalControlFunctions; ///< A list of the internal control functions
 		std::list<std::shared_ptr<PartneredControlFunction>> partneredControlFunctions; ///< A list of the partnered control functions
-		mutable Mutex controlFunctionsMutex; ///< Mutex to protect access to controlFunctionTable, internalControlFunctions, and partneredControlFunctions.
+		std::vector<std::shared_ptr<PartneredControlFunction>> partnersComingOnline; ///< Partners that came online since the last update(), whose state callbacks it still has to make
+		mutable RecursiveMutex controlFunctionsMutex; ///< Mutex to protect access to controlFunctionTable, internalControlFunctions, and partneredControlFunctions. Recursive, because the address claiming that runs under it looks up the table through get_control_function().
+
+		/// @brief A message held back while its source stays silent after claiming its address
+		struct DeferredMessage
+		{
+			std::uint32_t parameterGroupNumber; ///< The PGN of the message
+			std::vector<std::uint8_t> data; ///< A copy of the payload
+			std::shared_ptr<InternalControlFunction> source; ///< The control function that sends the message
+			std::shared_ptr<ControlFunction> destination; ///< The destination, or nullptr for a broadcast
+			CANIdentifier::CANPriority priority; ///< The CAN priority of the message
+			TransmitCompleteCallback transmitCompleteCallback; ///< The callback for when the message is sent or fails to send
+			void *parentPointer; ///< The context of the callback
+		};
+		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< The number of messages that can be held back, sending more fails
+		std::vector<DeferredMessage> deferredMessages; ///< Messages held back during the silence after an address claim
+		Mutex deferredMessagesMutex; ///< Protects deferredMessages
 
 		std::list<ParameterGroupNumberCallbackData> protocolPGNCallbacks; ///< A list of PGN callback registered by CAN protocols
 		Queue<std::shared_ptr<CANMessage>> receivedMessageQueue; ///< A queue of received messages to process
@@ -397,11 +476,13 @@ namespace isobus
 		std::list<ControlFunctionStateCallback> controlFunctionStateCallbacks; ///< List of all control function state callbacks
 		std::vector<ParameterGroupNumberCallbackData> globalParameterGroupNumberCallbacks; ///< A list of all global PGN callbacks
 		std::vector<ParameterGroupNumberCallbackData> anyControlFunctionParameterGroupNumberCallbacks; ///< A list of all global PGN callbacks
+		std::vector<ParameterGroupNumberCallbackData> sniffedMessageCallbacks; ///< A list of all sniffing PGN callbacks, which are not filtered by destination
 		EventDispatcher<CANMessage> messageTransmittedEventDispatcher; ///< An event dispatcher for notifying consumers about transmitted messages by our application
 		EventDispatcher<std::shared_ptr<InternalControlFunction>> addressViolationEventDispatcher; ///< An event dispatcher for notifying consumers about address violations
 		Mutex protocolPGNCallbacksMutex; ///< A mutex for PGN callback thread safety
 		mutable Mutex globalPGNCallbacksMutex; ///< Mutex to protect the global PGN callbacks
 		Mutex anyControlFunctionCallbacksMutex; ///< Mutex to protect the "any CF" callbacks
+		Mutex sniffedMessageCallbacksMutex; ///< Mutex to protect the sniffing callbacks
 		Mutex busloadUpdateMutex; ///< A mutex that protects the busload metrics since we calculate it on our own thread
 		Mutex controlFunctionStatusCallbacksMutex; ///< A Mutex that protects access to the control function status callback list
 		std::uint32_t busloadUpdateTimestamp_ms = 0; ///< Tracks a time window for determining approximate busload

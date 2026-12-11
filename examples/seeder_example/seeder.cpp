@@ -19,15 +19,13 @@
 #include <iostream>
 #include <thread>
 
-bool Seeder::initialize(const std::string &interfaceName)
+bool Seeder::initialize(const std::string &interfaceName, const std::string &driver)
 {
 	bool retVal = true;
 
-	auto canDriver = CANDriverFactory::create(interfaceName);
+	auto canDriver = CANDriverFactory::create(interfaceName, driver);
 	if (nullptr == canDriver)
 	{
-		std::cout << "Unable to find a CAN driver. Please make sure you have one of the above drivers installed with the library." << std::endl;
-		std::cout << "If you want to use a different driver, please add it to the list above." << std::endl;
 		return false;
 	}
 
@@ -71,7 +69,7 @@ bool Seeder::initialize(const std::string &interfaceName)
 	auto PartnerVT = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, vtNameFilters);
 	auto PartnerTC = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, tcNameFilters);
 
-	diagnosticProtocol = std::make_unique<isobus::DiagnosticProtocol>(InternalECU);
+	diagnosticProtocol.reset(new isobus::DiagnosticProtocol(InternalECU));
 	diagnosticProtocol->initialize();
 
 	diagnosticProtocol->set_product_identification_code("1234567890ABC");
@@ -91,7 +89,7 @@ bool Seeder::initialize(const std::string &interfaceName)
 	diagnosticProtocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerGeoClient, 1, true);
 	diagnosticProtocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerSectionControlClient, 1, true);
 
-	VTApplication = std::make_unique<SeederVtApplication>(PartnerVT, PartnerTC, InternalECU);
+	VTApplication.reset(new SeederVtApplication(PartnerVT, PartnerTC, InternalECU));
 	VTApplication->initialize();
 
 	return retVal;

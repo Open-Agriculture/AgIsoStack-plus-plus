@@ -9,7 +9,9 @@
 #include "helpers/control_function_helpers.hpp"
 #include "helpers/test_fixture.hpp"
 
+#include <atomic>
 #include <cmath>
+#include <thread>
 
 using namespace isobus;
 
@@ -55,6 +57,11 @@ public:
 		return send_machine_selected_speed_command();
 	}
 
+	static void test_wrapper_process_rx_message(const CANMessage &message, void *parentPointer)
+	{
+		process_rx_message(message, parentPointer);
+	}
+
 	static void test_mss_callback(const std::shared_ptr<MachineSelectedSpeedData>, bool)
 	{
 		wasMSSCallbackHit = true;
@@ -70,21 +77,24 @@ public:
 		wasGBSCallbackHit = true;
 	}
 
-	static void test_command_callback(const std::shared_ptr<MachineSelectedSpeedCommandData>, bool)
+	static void test_command_callback(const std::shared_ptr<MachineSelectedSpeedCommandData>, bool changed)
 	{
 		wasCommandCallbackHit = true;
+		commandCallbackChanged = changed;
 	}
 
 	static bool wasMSSCallbackHit;
 	static bool wasWBSCallbackHit;
 	static bool wasGBSCallbackHit;
 	static bool wasCommandCallbackHit;
+	static bool commandCallbackChanged;
 };
 
 bool TestSpeedInterface::wasMSSCallbackHit = false;
 bool TestSpeedInterface::wasWBSCallbackHit = false;
 bool TestSpeedInterface::wasGBSCallbackHit = false;
 bool TestSpeedInterface::wasCommandCallbackHit = false;
+bool TestSpeedInterface::commandCallbackChanged = false;
 
 class SpeedMessageTest : public AgIsoStackTestFixture
 {
@@ -98,7 +108,7 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 
 	CANHardwareInterface::set_number_of_can_channels(1);
 	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
-	CANHardwareInterface::start();
+	CANHardwareInterface::start(false);
 
 	auto testECU = test_helpers::claim_internal_control_function(0x45, 0, time_source);
 	ASSERT_TRUE(testECU->get_address_valid());
@@ -133,18 +143,18 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 		EXPECT_TRUE(testPlugin.get_queue_empty());
 
 		EXPECT_EQ(63, interfaceUnderTest.machineSelectedSpeedTransmitData.get_exit_reason_code());
-		EXPECT_EQ(SpeedMessagesInterface::MachineSelectedSpeedData::LimitStatus::NotAvailable, interfaceUnderTest.machineSelectedSpeedTransmitData.get_limit_status());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::NotAvailable, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_direction_of_travel());
+		EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NotAvailable, interfaceUnderTest.machineSelectedSpeedTransmitData.get_limit_status());
+		EXPECT_EQ(MachineDirection::NotAvailable, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_direction_of_travel());
 		EXPECT_EQ(0, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_distance());
 		EXPECT_EQ(0, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_speed());
 		EXPECT_EQ(nullptr, interfaceUnderTest.machineSelectedSpeedTransmitData.get_sender_control_function());
 		EXPECT_EQ(0, interfaceUnderTest.machineSelectedSpeedTransmitData.get_timestamp_ms());
-		EXPECT_EQ(SpeedMessagesInterface::MachineSelectedSpeedData::SpeedSource::NotAvailable, interfaceUnderTest.machineSelectedSpeedTransmitData.get_speed_source());
+		EXPECT_EQ(MachineSelectedSpeedData::SpeedSource::NotAvailable, interfaceUnderTest.machineSelectedSpeedTransmitData.get_speed_source());
 
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::ImplementStartStopOperations::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_implement_start_stop_operations_state());
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::KeySwitchState::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_key_switch_state());
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::OperatorDirectionReversed::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_operator_direction_reversed_state());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_direction_of_travel());
+		EXPECT_EQ(WheelBasedMachineSpeedData::ImplementStartStopOperations::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_implement_start_stop_operations_state());
+		EXPECT_EQ(WheelBasedMachineSpeedData::KeySwitchState::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_key_switch_state());
+		EXPECT_EQ(WheelBasedMachineSpeedData::OperatorDirectionReversed::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_operator_direction_reversed_state());
+		EXPECT_EQ(MachineDirection::NotAvailable, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_direction_of_travel());
 		EXPECT_EQ(0, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_distance());
 		EXPECT_EQ(0, interfaceUnderTest.wheelBasedSpeedTransmitData.get_timestamp_ms());
 		EXPECT_EQ(0, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_speed());
@@ -155,30 +165,31 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 		EXPECT_EQ(0, interfaceUnderTest.groundBasedSpeedTransmitData.get_timestamp_ms());
 		EXPECT_EQ(0, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_speed());
 		EXPECT_EQ(nullptr, interfaceUnderTest.groundBasedSpeedTransmitData.get_sender_control_function());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::NotAvailable, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_direction_of_travel());
+		EXPECT_EQ(MachineDirection::NotAvailable, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_direction_of_travel());
 	}
 
 	{
 		TestSpeedInterface interfaceUnderTest(testECU, false, false, true, false); // Configure MSS to be sent only
 
 		interfaceUnderTest.machineSelectedSpeedTransmitData.set_exit_reason_code(15);
-		interfaceUnderTest.machineSelectedSpeedTransmitData.set_limit_status(SpeedMessagesInterface::MachineSelectedSpeedData::LimitStatus::LimitedLow);
-		interfaceUnderTest.machineSelectedSpeedTransmitData.set_machine_direction_of_travel(SpeedMessagesInterface::MachineDirection::Forward);
+		interfaceUnderTest.machineSelectedSpeedTransmitData.set_limit_status(MachineSelectedSpeedData::LimitStatus::LimitedLow);
+		interfaceUnderTest.machineSelectedSpeedTransmitData.set_machine_direction_of_travel(MachineDirection::Forward);
 		interfaceUnderTest.machineSelectedSpeedTransmitData.set_machine_distance(123456);
 		interfaceUnderTest.machineSelectedSpeedTransmitData.set_machine_speed(1000);
-		interfaceUnderTest.machineSelectedSpeedTransmitData.set_speed_source(SpeedMessagesInterface::MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed);
+		interfaceUnderTest.machineSelectedSpeedTransmitData.set_speed_source(MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed);
 
 		EXPECT_EQ(15, interfaceUnderTest.machineSelectedSpeedTransmitData.get_exit_reason_code());
-		EXPECT_EQ(SpeedMessagesInterface::MachineSelectedSpeedData::LimitStatus::LimitedLow, interfaceUnderTest.machineSelectedSpeedTransmitData.get_limit_status());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Forward, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_direction_of_travel());
+		EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::LimitedLow, interfaceUnderTest.machineSelectedSpeedTransmitData.get_limit_status());
+		EXPECT_EQ(MachineDirection::Forward, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_direction_of_travel());
 		EXPECT_EQ(123456, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_distance());
 		EXPECT_EQ(1000, interfaceUnderTest.machineSelectedSpeedTransmitData.get_machine_speed());
-		EXPECT_EQ(SpeedMessagesInterface::MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed, interfaceUnderTest.machineSelectedSpeedTransmitData.get_speed_source());
+		EXPECT_EQ(MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed, interfaceUnderTest.machineSelectedSpeedTransmitData.get_speed_source());
 
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_ground_based_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_wheel_based_speed());
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_machine_selected_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_machine_selected_speed_command());
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 
 		// Validate MSS encoding
@@ -209,26 +220,27 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 	{
 		TestSpeedInterface interfaceUnderTest(testECU, false, true, false, false); // Configure wheel speed to be sent only
 
-		interfaceUnderTest.wheelBasedSpeedTransmitData.set_implement_start_stop_operations_state(SpeedMessagesInterface::WheelBasedMachineSpeedData::ImplementStartStopOperations::StartEnableImplementOperations);
-		interfaceUnderTest.wheelBasedSpeedTransmitData.set_key_switch_state(SpeedMessagesInterface::WheelBasedMachineSpeedData::KeySwitchState::NotOff);
-		interfaceUnderTest.wheelBasedSpeedTransmitData.set_machine_direction_of_travel(SpeedMessagesInterface::MachineDirection::Reverse);
+		interfaceUnderTest.wheelBasedSpeedTransmitData.set_implement_start_stop_operations_state(WheelBasedMachineSpeedData::ImplementStartStopOperations::StartEnableImplementOperations);
+		interfaceUnderTest.wheelBasedSpeedTransmitData.set_key_switch_state(WheelBasedMachineSpeedData::KeySwitchState::NotOff);
+		interfaceUnderTest.wheelBasedSpeedTransmitData.set_machine_direction_of_travel(MachineDirection::Reverse);
 		interfaceUnderTest.wheelBasedSpeedTransmitData.set_machine_distance(5000);
 		interfaceUnderTest.wheelBasedSpeedTransmitData.set_machine_speed(9876);
 		interfaceUnderTest.wheelBasedSpeedTransmitData.set_maximum_time_of_tractor_power(3);
-		interfaceUnderTest.wheelBasedSpeedTransmitData.set_operator_direction_reversed_state(SpeedMessagesInterface::WheelBasedMachineSpeedData::OperatorDirectionReversed::NotReversed);
+		interfaceUnderTest.wheelBasedSpeedTransmitData.set_operator_direction_reversed_state(WheelBasedMachineSpeedData::OperatorDirectionReversed::NotReversed);
 
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::ImplementStartStopOperations::StartEnableImplementOperations, interfaceUnderTest.wheelBasedSpeedTransmitData.get_implement_start_stop_operations_state());
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::KeySwitchState::NotOff, interfaceUnderTest.wheelBasedSpeedTransmitData.get_key_switch_state());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Reverse, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_direction_of_travel());
+		EXPECT_EQ(WheelBasedMachineSpeedData::ImplementStartStopOperations::StartEnableImplementOperations, interfaceUnderTest.wheelBasedSpeedTransmitData.get_implement_start_stop_operations_state());
+		EXPECT_EQ(WheelBasedMachineSpeedData::KeySwitchState::NotOff, interfaceUnderTest.wheelBasedSpeedTransmitData.get_key_switch_state());
+		EXPECT_EQ(MachineDirection::Reverse, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_direction_of_travel());
 		EXPECT_EQ(5000, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_distance());
 		EXPECT_EQ(9876, interfaceUnderTest.wheelBasedSpeedTransmitData.get_machine_speed());
 		EXPECT_EQ(3, interfaceUnderTest.wheelBasedSpeedTransmitData.get_maximum_time_of_tractor_power());
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::OperatorDirectionReversed::NotReversed, interfaceUnderTest.wheelBasedSpeedTransmitData.get_operator_direction_reversed_state());
+		EXPECT_EQ(WheelBasedMachineSpeedData::OperatorDirectionReversed::NotReversed, interfaceUnderTest.wheelBasedSpeedTransmitData.get_operator_direction_reversed_state());
 
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_ground_based_speed());
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_wheel_based_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_machine_selected_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_machine_selected_speed_command());
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 
 		// Validate wheel-based speed encoding
@@ -261,11 +273,11 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 	{
 		TestSpeedInterface interfaceUnderTest(testECU, true, false, false, false); // Configure ground speed to be sent only
 
-		interfaceUnderTest.groundBasedSpeedTransmitData.set_machine_direction_of_travel(SpeedMessagesInterface::MachineDirection::Forward);
+		interfaceUnderTest.groundBasedSpeedTransmitData.set_machine_direction_of_travel(MachineDirection::Forward);
 		interfaceUnderTest.groundBasedSpeedTransmitData.set_machine_distance(80000);
 		interfaceUnderTest.groundBasedSpeedTransmitData.set_machine_speed(9999);
 
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Forward, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_direction_of_travel());
+		EXPECT_EQ(MachineDirection::Forward, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_direction_of_travel());
 		EXPECT_EQ(80000, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_distance());
 		EXPECT_EQ(9999, interfaceUnderTest.groundBasedSpeedTransmitData.get_machine_speed());
 
@@ -273,6 +285,7 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_wheel_based_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_machine_selected_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_machine_selected_speed_command());
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 
 		EXPECT_EQ(0x0CFE4945, testFrame.identifier); // Verify priority 3 and PGN is FE49
@@ -288,7 +301,7 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 		                                    (static_cast<std::uint16_t>(testFrame.data[5]) << 24));
 		EXPECT_EQ(80000, decodedDistance_mm);
 		EXPECT_EQ(0xFF, testFrame.data[6]);
-		EXPECT_EQ(static_cast<std::uint8_t>(SpeedMessagesInterface::MachineDirection::Forward), testFrame.data[7] & 0x03);
+		EXPECT_EQ(static_cast<std::uint8_t>(MachineDirection::Forward), testFrame.data[7] & 0x03);
 
 		// Test above max values
 		interfaceUnderTest.groundBasedSpeedTransmitData.set_machine_distance(4211081216);
@@ -302,16 +315,17 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 
 		interfaceUnderTest.machineSelectedSpeedCommandTransmitData.set_machine_selected_speed_setpoint_limit(12345);
 		interfaceUnderTest.machineSelectedSpeedCommandTransmitData.set_machine_speed_setpoint_command(56789);
-		interfaceUnderTest.machineSelectedSpeedCommandTransmitData.set_machine_direction_of_travel(SpeedMessagesInterface::MachineDirection::Forward);
+		interfaceUnderTest.machineSelectedSpeedCommandTransmitData.set_machine_direction_of_travel(MachineDirection::Forward);
 
 		EXPECT_EQ(12345, interfaceUnderTest.machineSelectedSpeedCommandTransmitData.get_machine_selected_speed_setpoint_limit());
 		EXPECT_EQ(56789, interfaceUnderTest.machineSelectedSpeedCommandTransmitData.get_machine_speed_setpoint_command());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Forward, interfaceUnderTest.machineSelectedSpeedCommandTransmitData.get_machine_direction_command());
+		EXPECT_EQ(MachineDirection::Forward, interfaceUnderTest.machineSelectedSpeedCommandTransmitData.get_machine_direction_command());
 
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_ground_based_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_wheel_based_speed());
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_machine_selected_speed());
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_machine_selected_speed_command());
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 
 		EXPECT_EQ(0x0CFD4345, testFrame.identifier); // Verify priority 3 and PGN is FD43
@@ -340,9 +354,13 @@ TEST_F(SpeedMessageTest, SpeedMessages)
 		interfaceUnderTest.update();
 
 		// Should get 4 messages every 100ms
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
+		CANHardwareInterface::update();
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 	}
 
@@ -425,9 +443,9 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 		EXPECT_EQ(30, mss->get_exit_reason_code());
 		EXPECT_EQ(965742, mss->get_machine_distance());
 		EXPECT_EQ(4000, mss->get_machine_speed());
-		EXPECT_EQ(SpeedMessagesInterface::MachineSelectedSpeedData::LimitStatus::OperatorLimitedControlled, mss->get_limit_status());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Forward, mss->get_machine_direction_of_travel());
-		EXPECT_EQ(SpeedMessagesInterface::MachineSelectedSpeedData::SpeedSource::GroundBasedSpeed, mss->get_speed_source());
+		EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::OperatorLimitedControlled, mss->get_limit_status());
+		EXPECT_EQ(MachineDirection::Forward, mss->get_machine_direction_of_travel());
+		EXPECT_EQ(MachineSelectedSpeedData::SpeedSource::GroundBasedSpeed, mss->get_speed_source());
 		EXPECT_NE(0, mss->get_timestamp_ms());
 	}
 
@@ -463,10 +481,10 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 		auto wheelSpeed = interfaceUnderTest.get_received_wheel_based_speed(0);
 		ASSERT_NE(nullptr, wheelSpeed);
 
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::ImplementStartStopOperations::StartEnableImplementOperations, wheelSpeed->get_implement_start_stop_operations_state());
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::KeySwitchState::NotOff, wheelSpeed->get_key_switch_state());
-		EXPECT_EQ(SpeedMessagesInterface::WheelBasedMachineSpeedData::OperatorDirectionReversed::Reversed, wheelSpeed->get_operator_direction_reversed_state());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Forward, wheelSpeed->get_machine_direction_of_travel());
+		EXPECT_EQ(WheelBasedMachineSpeedData::ImplementStartStopOperations::StartEnableImplementOperations, wheelSpeed->get_implement_start_stop_operations_state());
+		EXPECT_EQ(WheelBasedMachineSpeedData::KeySwitchState::NotOff, wheelSpeed->get_key_switch_state());
+		EXPECT_EQ(WheelBasedMachineSpeedData::OperatorDirectionReversed::Reversed, wheelSpeed->get_operator_direction_reversed_state());
+		EXPECT_EQ(MachineDirection::Forward, wheelSpeed->get_machine_direction_of_travel());
 		EXPECT_EQ(965742, wheelSpeed->get_machine_distance());
 		EXPECT_EQ(4000, wheelSpeed->get_machine_speed());
 		EXPECT_EQ(200, wheelSpeed->get_maximum_time_of_tractor_power());
@@ -506,7 +524,7 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 
 		EXPECT_EQ(965742, groundSpeed->get_machine_distance());
 		EXPECT_EQ(4000, groundSpeed->get_machine_speed());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Forward, groundSpeed->get_machine_direction_of_travel());
+		EXPECT_EQ(MachineDirection::Forward, groundSpeed->get_machine_direction_of_travel());
 		EXPECT_NE(0, groundSpeed->get_timestamp_ms());
 	}
 
@@ -532,6 +550,7 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 		EXPECT_EQ(false, TestSpeedInterface::wasMSSCallbackHit);
 		EXPECT_EQ(false, TestSpeedInterface::wasWBSCallbackHit);
 		EXPECT_EQ(true, TestSpeedInterface::wasCommandCallbackHit);
+		EXPECT_TRUE(TestSpeedInterface::commandCallbackChanged);
 		TestSpeedInterface::wasCommandCallbackHit = false;
 
 		EXPECT_EQ(1, interfaceUnderTest.get_number_received_machine_selected_speed_command_sources());
@@ -540,7 +559,7 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 		ASSERT_NE(nullptr, command);
 
 		EXPECT_NE(0, command->get_timestamp_ms());
-		EXPECT_EQ(SpeedMessagesInterface::MachineDirection::Reverse, command->get_machine_direction_command());
+		EXPECT_EQ(MachineDirection::Reverse, command->get_machine_direction_command());
 		EXPECT_EQ(5000, command->get_machine_selected_speed_setpoint_limit());
 		EXPECT_EQ(4000, command->get_machine_speed_setpoint_command());
 		EXPECT_NE(nullptr, command->get_sender_control_function());
@@ -559,3 +578,98 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 		EXPECT_EQ(0, interfaceUnderTest.get_number_received_machine_selected_speed_command_sources());
 	}
 }
+
+TEST_F(SpeedMessageTest, MachineSelectedSpeedDecodesNonRecoverableFaultLimitStatus)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x69, 0);
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0x0CF02269;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[7] = 6 << 5;
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	ASSERT_NE(nullptr, mss);
+	EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NonRecoverableFault, mss->get_limit_status());
+}
+
+TEST_F(SpeedMessageTest, MachineSelectedSpeedDecodesNotAvailableLimitStatus)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x7F, 0);
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0x0CF0227F;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[7] = 7 << 5;
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	ASSERT_NE(nullptr, mss);
+	EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NotAvailable, mss->get_limit_status());
+}
+
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+TEST_F(SpeedMessageTest, ReceiveThreadDoesNotRaceUpdate)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	auto sender = test_helpers::force_claim_partnered_control_function(0x46, 0);
+
+	std::atomic<bool> done = { false };
+	std::thread receiver([&interfaceUnderTest, &sender, &done]() {
+		const CANIdentifier mssIdentifier(CANIdentifier::Type::Extended, 0xF022, CANIdentifier::CANPriority::Priority3, 0xFF, 0x46);
+		const CANIdentifier wbsIdentifier(CANIdentifier::Type::Extended, 0xFE48, CANIdentifier::CANPriority::Priority3, 0xFF, 0x46);
+
+		for (std::uint16_t i = 0; i < 500; i++)
+		{
+			const std::uint16_t speed = (0 == (i % 2)) ? 1000 : 2000;
+			const std::vector<std::uint8_t> data = { static_cast<std::uint8_t>(speed & 0xFF), static_cast<std::uint8_t>(speed >> 8), 0, 0, 0, 0, 0, 0 };
+			TestSpeedInterface::test_wrapper_process_rx_message(CANMessage(CANMessage::Type::Receive, mssIdentifier, data, sender, nullptr, 0), &interfaceUnderTest);
+			TestSpeedInterface::test_wrapper_process_rx_message(CANMessage(CANMessage::Type::Receive, wbsIdentifier, data, sender, nullptr, 0), &interfaceUnderTest);
+		}
+		done = true;
+	});
+
+	while (!done)
+	{
+		interfaceUnderTest.update();
+		interfaceUnderTest.get_number_received_machine_selected_speed_sources();
+		interfaceUnderTest.get_number_received_wheel_based_speed_sources();
+		interfaceUnderTest.get_number_received_ground_based_speed_sources();
+		interfaceUnderTest.get_number_received_machine_selected_speed_command_sources();
+		auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+		auto wbs = interfaceUnderTest.get_received_wheel_based_speed(0);
+		interfaceUnderTest.get_received_ground_based_speed(0);
+		interfaceUnderTest.get_received_machine_selected_speed_command(0);
+		if (nullptr != mss)
+		{
+			mss->get_machine_speed();
+		}
+		if (nullptr != wbs)
+		{
+			wbs->get_machine_speed();
+		}
+	}
+	receiver.join();
+
+	auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	auto wbs = interfaceUnderTest.get_received_wheel_based_speed(0);
+	ASSERT_NE(nullptr, mss);
+	ASSERT_NE(nullptr, wbs);
+	EXPECT_EQ(2000, mss->get_machine_speed());
+	EXPECT_EQ(2000, wbs->get_machine_speed());
+}
+#endif
