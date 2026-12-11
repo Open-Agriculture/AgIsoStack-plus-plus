@@ -21,6 +21,9 @@
 
 namespace isobus
 {
+	/// @brief The function code in the first byte of an Object Pool Transfer message
+	constexpr std::uint8_t OBJECT_POOL_TRANSFER_FUNCTION = 0x11;
+
 	/// @brief Parses an object pool into an object tree of its own, which holds only the objects of this run
 	class VirtualTerminalServerManagedWorkingSet::ObjectPoolParser : public VirtualTerminalWorkingSetBase
 	{
@@ -191,6 +194,7 @@ namespace isobus
 	{
 		// Merged into the current object tree, so objects added to it while the thread ran stay.
 		// The parsed objects are in ID order, so replacedObjects stays sorted.
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		replacedObjects.clear();
 		for (const auto &object : objectPoolParser->get_object_tree())
 		{
@@ -236,9 +240,8 @@ namespace isobus
 		return (!iopFilesRawData.empty());
 	}
 
-	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state()
+	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state() const
 	{
-		const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
 		return processingState;
 	}
 
@@ -295,15 +298,30 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::clear_object_pool_data(CANLibBadge<VirtualTerminalServer>)
 	{
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
+		// A new object pool starts with the default colour mapping (ISO 11783-6:2018 B.17)
+		reset_colour_map();
 		workingSetID = NULL_OBJECT_ID;
 		focusedObject.store(NULL_OBJECT_ID);
 		openForInputObject.store(NULL_OBJECT_ID);
 		set_object_pool_faulting_object_id(NULL_OBJECT_ID);
 		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
 		objectPoolTransferDropped = false;
+
+		// A new object pool needs a new Preferred Assignment (ISO 11783-6 J.7.7)
+		{
+			const std::lock_guard<std::mutex> auxiliaryLock(auxiliaryControlMutex);
+			preferredAuxiliaryAssignments.clear();
+			wasPreferredAssignmentReceived = false;
+		}
+	}
+
+	std::unique_lock<std::mutex> VirtualTerminalServerManagedWorkingSet::lock_object_tree()
+	{
+		return std::unique_lock<std::mutex>(objectTreeMutex);
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_transfer_dropped()
@@ -351,6 +369,44 @@ namespace isobus
 		return auxiliaryInputMaintenanceMessageTimestamp_ms;
 	}
 
+	void VirtualTerminalServerManagedWorkingSet::set_auxiliary_input_maintenance_status(std::uint16_t modelIdentificationCode, bool ready)
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		auxiliaryInputModelIdentificationCode = modelIdentificationCode;
+		isAuxiliaryInputReady = ready;
+	}
+
+	std::uint16_t VirtualTerminalServerManagedWorkingSet::get_auxiliary_input_model_identification_code() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return auxiliaryInputModelIdentificationCode;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_is_auxiliary_input_ready() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return isAuxiliaryInputReady;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::set_preferred_auxiliary_assignments(const std::vector<PreferredAuxiliaryAssignment> &assignments, CANLibBadge<VirtualTerminalServer>)
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		preferredAuxiliaryAssignments = assignments;
+		wasPreferredAssignmentReceived = true;
+	}
+
+	std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> VirtualTerminalServerManagedWorkingSet::get_preferred_auxiliary_assignments() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return preferredAuxiliaryAssignments;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_was_preferred_assignment_received() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return wasPreferredAssignmentReceived;
+	}
+
 	void VirtualTerminalServerManagedWorkingSet::request_deletion()
 	{
 		workingSetDeletionRequested = true;
@@ -379,17 +435,18 @@ namespace isobus
 			return 0.0f;
 		}
 
-		// if IOP transfer is not completed check if there is an ongoing IOP transfer to us
-		auto sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
-		auto currentTransferredIopSize = transferredIopSize;
-		for (const auto &session : sessions)
+		const auto controlFunction = get_control_function();
+		std::uint32_t currentTransferredIopSize = transferredIopSize;
+		if (nullptr != controlFunction)
 		{
-			if (session->get_source()->get_address() == get_control_function()->get_address() &&
-			    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == session->get_parameter_group_number()) &&
-			    (session->get_data().size() >= 1) &&
-			    (session->get_data().get_byte(0) == 0x11)) // ObjectPoolTransferMessage
+			for (const auto &session : CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(controlFunction->get_can_port()))
 			{
-				currentTransferredIopSize += session->get_total_bytes_transferred();
+				if ((controlFunction == session->get_source()) &&
+				    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == session->get_parameter_group_number()) &&
+				    (OBJECT_POOL_TRANSFER_FUNCTION == session->get_first_data_byte()))
+				{
+					currentTransferredIopSize += session->get_total_bytes_transferred();
+				}
 			}
 		}
 
@@ -402,7 +459,6 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_processing_state(ObjectPoolProcessingThreadState value)
 	{
-		const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
 		processingState = value;
 	}
 
@@ -457,7 +513,7 @@ namespace isobus
 
 	bool VirtualTerminalServerManagedWorkingSet::is_object_pool_transfer_in_progress() const
 	{
-		return iop_load_percentage() != 0.0f;
+		return (ObjectPoolProcessingThreadState::Joined != processingState) && (0.0f != iop_load_percentage());
 	}
 
 } // namespace isobus

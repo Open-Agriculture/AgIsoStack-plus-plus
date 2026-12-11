@@ -7,6 +7,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   BUILD_TYPE: Debug
   CMAKE_BUILD_PARALLEL_LEVEL: 4
@@ -66,7 +70,7 @@ jobs:
       - name: Compile
         run: |
           mkdir build
-          cmake -S . -B build -DBUILD_EXAMPLES=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} "-DCAN_DRIVER=WindowsPCANBasic;WindowsCandleLight"
+          cmake -S . -B build -DBUILD_EXAMPLES=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} "-DCAN_DRIVER=WindowsPCANBasic;WindowsCandleLight;WindowsKvaserCANlib"
           cmake --build build --config ${{ env.BUILD_TYPE }}
       - name: Test
         run: |

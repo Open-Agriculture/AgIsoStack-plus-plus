@@ -312,10 +312,10 @@ namespace isobus
 
 		if (nullptr != guidanceSystemCommandTransmitData.get_sender_control_function())
 		{
-			float scaledCurvature = std::roundf(4 * ((guidanceSystemCommandTransmitData.get_curvature() + CURVATURE_COMMAND_OFFSET_INVERSE_KM) / CURVATURE_COMMAND_RESOLUTION_PER_BIT)) / 4.0f;
+			const float scaledCurvature = std::roundf(guidanceSystemCommandTransmitData.get_curvature() / CURVATURE_COMMAND_RESOLUTION_PER_BIT) + ZERO_CURVATURE_INVERSE_KM;
 			std::uint16_t encodedCurvature = ZERO_CURVATURE_INVERSE_KM;
 
-			if (guidanceMachineInfoTransmitData.get_estimated_curvature() > CURVATURE_COMMAND_MAX_INVERSE_KM)
+			if (guidanceSystemCommandTransmitData.get_curvature() > CURVATURE_COMMAND_MAX_INVERSE_KM)
 			{
 				encodedCurvature = 32127 + ZERO_CURVATURE_INVERSE_KM; // Clamp to maximum value
 				LOG_WARNING("[Guidance]: Transmitting a commanded curvature clamped to maximum value. Verify guidance calculations are accurate!");
@@ -355,7 +355,7 @@ namespace isobus
 
 		if (nullptr != guidanceMachineInfoTransmitData.get_sender_control_function())
 		{
-			float scaledCurvature = std::roundf(4 * ((guidanceMachineInfoTransmitData.get_estimated_curvature() + CURVATURE_COMMAND_OFFSET_INVERSE_KM) / CURVATURE_COMMAND_RESOLUTION_PER_BIT)) / 4.0f;
+			const float scaledCurvature = std::roundf(guidanceMachineInfoTransmitData.get_estimated_curvature() / CURVATURE_COMMAND_RESOLUTION_PER_BIT) + ZERO_CURVATURE_INVERSE_KM;
 			std::uint16_t encodedCurvature = ZERO_CURVATURE_INVERSE_KM;
 
 			if (guidanceMachineInfoTransmitData.get_estimated_curvature() > CURVATURE_COMMAND_MAX_INVERSE_KM)

@@ -112,6 +112,10 @@ namespace isobus
 			/// @return The last packet number that was processed
 			std::uint32_t get_last_packet_number() const;
 
+			/// @brief Get the highest packet number that was sent, which a retransmission does not lower
+			/// @return The highest packet number that was sent
+			std::uint32_t get_highest_packet_number() const;
+
 			/// @brief Set the last packet number that was processed
 			/// @param[in] value The last packet number that was processed
 			void set_sequence_number_offset(std::uint32_t value);
@@ -119,6 +123,9 @@ namespace isobus
 			/// @brief Set the last sequence number that has be processed
 			/// @param[in] value The last sequence number that has be processed
 			void set_last_sequency_number(std::uint8_t value);
+
+			/// @brief Raises the highest packet number sent to the last packet number, if that is higher
+			void update_highest_packet_number();
 
 			/// @brief Set the last acknowledged packet number by the receiver
 			/// @param[in] value The last acknowledged packet number by the receiver
@@ -140,10 +147,12 @@ namespace isobus
 			std::atomic<StateMachineState> state{ StateMachineState::None }; ///< The state machine state for this session, read by update() while the thread that started a transmit sets it
 
 			std::uint32_t lastAcknowledgedPacketNumber = 0; ///< The last acknowledged packet number by the receiver
-			std::uint32_t sequenceNumberOffset = 0; ///< The offset of the sequence number relative to the packet number
-			std::uint8_t lastSequenceNumber = 0; ///< The last processed sequence number for this set of packets
+			std::atomic<std::uint32_t> sequenceNumberOffset = { 0 }; ///< The offset of the sequence number relative to the packet number, read by other threads to report progress
+			std::atomic<std::uint8_t> lastSequenceNumber = { 0 }; ///< The last processed sequence number for this set of packets, read by other threads to report progress
 			std::uint8_t dataPacketOffsetPacketCount = 0; ///< The number of packets that will be sent with the current DPO
-			std::uint8_t clearToSendPacketCountLimit = 0xFF; ///< The max packets that can be sent per DPO as indicated by the CTS message
+			std::uint8_t clearToSendPacketCountLimit = 0; ///< The max packets that can be sent per DPO as indicated by the CTS message, 0 in a transmit session until the first CTS
+			std::atomic<bool> connectionOnHold = { false }; ///< Set while the receiver holds the connection open with a CTS for 0 packets, read by update() while the stack thread sets it
+			std::uint32_t highestPacketNumber = 0; ///< The highest packet number sent so far. Retransmissions never lower it. Access assumes a single thread drives the data transfer states.
 		};
 
 		static constexpr std::uint32_t REQUEST_TO_SEND_MULTIPLEXOR = 0x14; ///< (20) ETP.CM_RTS Multiplexor

@@ -43,6 +43,17 @@ namespace isobus
 			Joined ///< We have sent our response to the working set master and are done parsing
 		};
 
+		/// @brief One assignment of a Preferred Assignment command
+		struct PreferredAuxiliaryAssignment
+		{
+			std::uint64_t inputUnitName = 0; ///< The NAME of the input unit
+			std::uint16_t inputUnitModelIdentificationCode = 0; ///< The expected Model Identification Code of the input unit
+			std::uint16_t functionObjectID = NULL_OBJECT_ID; ///< The Auxiliary Function object ID
+			std::uint16_t inputObjectID = NULL_OBJECT_ID; ///< The Auxiliary Input object ID
+		};
+
+		static constexpr std::uint16_t NO_MODEL_IDENTIFICATION_CODE = 0xFFFF; ///< Until an Auxiliary Input Maintenance message is received
+
 		/// @brief Default constructor
 		VirtualTerminalServerManagedWorkingSet();
 
@@ -61,10 +72,10 @@ namespace isobus
 
 		/// @brief Joins the parsing thread
 		/// @details If the pool was parsed successfully, its objects are added to the current object tree here,
-		/// replacing objects with the same ID, and its transfers are marked as parsed.
+		/// replacing objects with the same ID, and its transfers are marked as parsed, under the lock of lock_object_tree().
 		/// If parsing failed, the faulting object and its parent are set here, and the object tree stays as it was.
-		/// The transfers of the failed run stay unparsed. ISO 11783-6 describes that a VT deletes the whole pool after
-		/// a failed update, which is up to the server.
+		/// The transfers of the failed run stay unparsed. VirtualTerminalServer::update() then deletes the whole pool,
+		/// so the faulting object and its parent are looked up here, before that.
 		void join_parsing_thread();
 
 		/// @brief Returns if any object pools are being managed for this working set master
@@ -74,7 +85,7 @@ namespace isobus
 		/// @brief Returns the state of object pool processing, useful when parsing the object pool
 		/// on its own thread.
 		/// @returns The state of object pool processing
-		ObjectPoolProcessingThreadState get_object_pool_processing_state();
+		ObjectPoolProcessingThreadState get_object_pool_processing_state() const;
 
 		/// @brief Returns the control function that is the working set master
 		/// @returns The control function that is the working set master
@@ -119,7 +130,20 @@ namespace isobus
 		void set_was_object_pool_loaded_from_non_volatile_memory(bool value, bool extendedVersionLabel, CANLibBadge<VirtualTerminalServer>);
 
 		/// @brief Discards the object pool so that a loaded version can overwrite it or the client can transfer a new one, keeping the callback handles
+		/// @details This holds the lock of lock_object_tree().
 		void clear_object_pool_data(CANLibBadge<VirtualTerminalServer>);
+
+		/// @brief Locks the object tree, so that the server can't add, replace or remove objects in it while another thread reads it
+		/// @details The server changes which objects the object tree holds on the thread that calls VirtualTerminalServer::update():
+		/// join_parsing_thread() adds and replaces the objects of a parsed pool, and clear_object_pool_data() removes all of them when
+		/// the pool is deleted. Both hold this lock while they do, and so does nothing else in the library.
+		/// A thread that reads get_object_tree(), get_object_by_id() or get_working_set_object() while another thread calls update(),
+		/// for example to draw the working set, holds this lock while it reads. Objects it keeps a shared pointer to stay valid after that.
+		/// The lock doesn't keep the attributes of the objects from changing, which commands do in update().
+		/// The thread that calls update() needs no lock to read the object tree.
+		/// Don't lock it twice on one thread, and don't wait for update() or for a lock its thread can hold while holding it.
+		/// @returns The lock on the object tree, which is released when it is destroyed
+		std::unique_lock<std::mutex> lock_object_tree();
 
 		/// @brief Records that an Object Pool Transfer from this working set was dropped, so its object pool is incomplete. Deleting the object pool clears it.
 		void set_object_pool_transfer_dropped();
@@ -161,6 +185,31 @@ namespace isobus
 		/// @returns The timestamp for when we received the last auxiliary input maintenance message
 		std::uint32_t get_auxiliary_input_maintenance_timestamp_ms() const;
 
+		/// @brief Stores the last Auxiliary Input Type 2 Maintenance message from the client
+		/// @param[in] modelIdentificationCode The Model Identification Code of the input unit
+		/// @param[in] ready True if the status is Ready
+		void set_auxiliary_input_maintenance_status(std::uint16_t modelIdentificationCode, bool ready);
+
+		/// @brief Returns the Model Identification Code of the input unit
+		/// @returns The code, or NO_MODEL_IDENTIFICATION_CODE if none was received
+		std::uint16_t get_auxiliary_input_model_identification_code() const;
+
+		/// @brief Returns if the input unit reported its status as Ready
+		/// @returns True if Ready, otherwise false
+		bool get_is_auxiliary_input_ready() const;
+
+		/// @brief Stores the assignments of a valid Preferred Assignment command
+		/// @param[in] assignments All preferred assignments of the working set
+		void set_preferred_auxiliary_assignments(const std::vector<PreferredAuxiliaryAssignment> &assignments, CANLibBadge<VirtualTerminalServer>);
+
+		/// @brief Returns the assignments of the last valid Preferred Assignment command
+		/// @returns The preferred assignments, empty if none was received
+		std::vector<PreferredAuxiliaryAssignment> get_preferred_auxiliary_assignments() const;
+
+		/// @brief Returns if a valid Preferred Assignment command was received for the current object pool
+		/// @returns True if one was received, otherwise false
+		bool get_was_preferred_assignment_received() const;
+
 		/// @brief Marks the working set for deletion/deactivation by the server.
 		/// The server will call this when object pool deletion is requested for this working set
 		/// by the appropriate working set master.
@@ -179,7 +228,7 @@ namespace isobus
 		float iop_load_percentage() const;
 
 		/// @brief Function to check the IOP loading state
-		/// @returns returns true if the IOP size is known but the transfer is not finished
+		/// @returns true from the first transfer or Load Version of an object pool, and while any object pool is parsed, until the server joins the parsing thread, otherwise false
 		bool is_object_pool_transfer_in_progress() const;
 
 	private:
@@ -202,13 +251,19 @@ namespace isobus
 		std::unique_ptr<ObjectPoolParser> objectPoolParser; ///< Holds the objects that the processing thread parses, until join_parsing_thread() adds them to the object tree
 		std::shared_ptr<ControlFunction> workingSetControlFunction = nullptr; ///< Stores the control function associated with this working set
 		std::vector<isobus::EventCallbackHandle> callbackHandles; ///< A convenient way to associate callback handles to a working set
-		ObjectPoolProcessingThreadState processingState = ObjectPoolProcessingThreadState::None; ///< Stores the state of processing the object pool
+		std::vector<PreferredAuxiliaryAssignment> preferredAuxiliaryAssignments; ///< The assignments of the last valid Preferred Assignment command
+		mutable std::mutex auxiliaryControlMutex; ///< Protects the auxiliary input and preferred assignment state
+		std::atomic<ObjectPoolProcessingThreadState> processingState = { ObjectPoolProcessingThreadState::None }; ///< Stores the state of processing the object pool, written by the parsing thread
 		std::uint32_t workingSetMaintenanceMessageTimestamp_ms = 0; ///< A timestamp (in ms) to track sending of the maintenance message
 		std::uint8_t workingSetVersion = 0xFF; ///< The VT version the working set master reported in its last maintenance message
 		std::uint32_t auxiliaryInputMaintenanceMessageTimestamp_ms = 0; ///< A timestamp (in ms) to track if/when the working set sent an auxiliary input maintenance message
+		std::uint16_t auxiliaryInputModelIdentificationCode = NO_MODEL_IDENTIFICATION_CODE; ///< The Model Identification Code of the input unit
 		std::atomic<std::uint16_t> focusedObject = { NULL_OBJECT_ID }; ///< Stores the object ID of the currently focused object
 		std::atomic<std::uint16_t> openForInputObject = { NULL_OBJECT_ID }; ///< Stores the object ID of the input object currently open for editing
+		std::mutex objectTreeMutex; ///< Held while the server adds, replaces or removes objects of the object tree, see lock_object_tree()
 		std::vector<std::uint16_t> replacedObjects; ///< Sorted IDs of the objects the last parse replaced, written by join_parsing_thread()
+		bool isAuxiliaryInputReady = false; ///< True if the input unit reported its status as Ready
+		bool wasPreferredAssignmentReceived = false; ///< True once a valid Preferred Assignment command is received
 		bool wasLoadedFromNonVolatileMemory = false; ///< Used to tell the server how this object pool was obtained
 		bool wasLoadedWithExtendedVersionLabel = false; ///< Used to tell the server which load version command restored this object pool
 		bool workingSetDeletionRequested = false; ///< Used to tell the server to delete this working set

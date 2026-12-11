@@ -19,6 +19,7 @@
 #include "isobus/utility/thread_synchronization.hpp"
 
 #include <deque>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -44,6 +45,50 @@ namespace isobus
 			RepeatedInitiatingMessage ///< A Working Set Maintenance message with the Initiating bit set was received from an already managed working set
 		};
 
+		/// @brief A pixel position on the canvas of a Graphics Context object, relative to the canvas's upper left corner
+		struct GraphicsContextPoint
+		{
+			/// @brief Constructs the point at the canvas origin
+			GraphicsContextPoint() = default;
+
+			/// @brief Constructs a point, also from a braced list, which C++11 doesn't allow for a struct with member initializers
+			/// @param[in] newX X position in pixels
+			/// @param[in] newY Y position in pixels
+			GraphicsContextPoint(std::int16_t newX, std::int16_t newY) :
+			  x(newX),
+			  y(newY)
+			{
+			}
+
+			std::int16_t x = 0; ///< X position in pixels, can be outside the canvas
+			std::int16_t y = 0; ///< Y position in pixels, can be outside the canvas
+		};
+
+		/// @brief A drawing sub-command of the Graphics Context command (ISO 11783-6 F.56), parsed and validated by the server
+		/// @details The server has already updated the graphics cursor of the Graphics Context object to cursorAfter when it
+		/// passes the operation on. The colours and the Line, Fill and Font Attributes to draw with are read from the object,
+		/// see its Options bit 1. Which fields are used depends on the sub-command:
+		/// - EraseRectangle, DrawRectangle, DrawClosedEllipse: the rectangle of width x height at cursorBefore.
+		/// - DrawPoint: the pixel at cursorAfter.
+		/// - DrawLine: the line from cursorBefore to cursorAfter.
+		/// - DrawPolygon: from cursorBefore through points (canvas positions), polygonClosed when the last point is cursorBefore.
+		/// - DrawText: text (8-bit or a WideString starting with FF FE) at cursorBefore, transparent or opaque.
+		/// - DrawVTObject: the object objectID at cursorBefore.
+		/// - CopyCanvasToPictureGraphic, CopyViewportToPictureGraphic: the Picture Graphic objectID to copy to.
+		struct GraphicsContextDrawOperation
+		{
+			GraphicsContextSubCommandID subCommand = GraphicsContextSubCommandID::DrawPoint; ///< The drawing sub-command
+			GraphicsContextPoint cursorBefore; ///< The graphics cursor before the sub-command
+			GraphicsContextPoint cursorAfter; ///< The graphics cursor after the sub-command, as ISO 11783-6 Table F.1 moves it
+			std::uint16_t width = 0; ///< Width of the rectangle or ellipse, or the text extent the cursor was moved by
+			std::uint16_t height = 0; ///< Height of the rectangle or ellipse, or the text extent the cursor was moved by
+			std::vector<GraphicsContextPoint> points; ///< The polygon points as canvas positions, in the order of the command
+			bool polygonClosed = false; ///< The polygon is closed, so it is filled if a Fill Attributes object is set
+			bool transparent = false; ///< The text is drawn transparent, otherwise on the background colour
+			std::string text; ///< The text bytes as sent
+			std::uint16_t objectID = NULL_OBJECT_ID; ///< The VT object to draw or the Picture Graphic to copy to
+		};
+
 		/// @brief Constructor for a VirtualTerminalServer
 		/// @param[in] controlFunctionToUse The internal control function to use when sending messages to VT clients
 		VirtualTerminalServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse);
@@ -52,7 +97,8 @@ namespace isobus
 		/// @details Before destroying the server, stop the CAN hardware interface, stop calling update(), then call join_parsing_threads(),
 		/// so no received message is being queued and on_update_needed() is not running while it is destroyed.
 		/// CANHardwareInterface::stop() waits for its thread to finish. The destructor joins the parsing threads too, only as a fallback.
-		~VirtualTerminalServer();
+		/// It is virtual, as applications derive their VT from this class and can delete it through a pointer to a base class.
+		virtual ~VirtualTerminalServer();
 
 		/// @brief Waits until every object pool parsing thread has ended, including those of working sets that have shut down
 		/// @details Call it before destroying the server, see ~VirtualTerminalServer(). The parsing threads call on_update_needed(),
@@ -92,6 +138,24 @@ namespace isobus
 		/// @returns true if the object is drawn on the working set's active mask or its soft key mask, following object pointers and skipping hidden containers, otherwise false
 		static bool is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
 
+		/// @brief Checks if a working set has locked a mask with the Lock/Unlock Mask command (ISO 11783-6:2018 F.46)
+		/// @details While its mask is locked, keep showing the operator the mask as it was when the lock started, including its flashing
+		/// and animated objects, and draw the changes only once the lock ends. Soft Key Masks and Alarm Masks are drawn as usual.
+		/// The lock ends with an Unlock command, its timeout, release_mask_lock(), or when the mask is no longer visible.
+		/// The mask lock event tells when a lock starts and ends.
+		/// @param[in] workingSet The working set that owns the mask
+		/// @param[in] maskObjectID The Data Mask to check
+		/// @returns true if the mask is locked, otherwise false
+		bool get_is_mask_locked(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t maskObjectID) const;
+
+		/// @brief Releases the mask lock of a working set for an operator induced or proprietary reason (ISO 11783-6:2018 F.46),
+		/// for example because the operator navigates to or activates an input object or Button on the locked mask
+		/// @details The working set gets an unsolicited Lock/Unlock Mask response with the operator induced error bit.
+		/// Call it on the thread that calls update().
+		/// @param[in] workingSet The working set whose mask lock is released
+		/// @returns true if the working set had locked its mask, otherwise false
+		bool release_mask_lock(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a Button object to the Working
 		/// Set Master
 		/// @param[in] activationCode 0 for released, 1 for "pressed", 2 for "still held", or 3 for "aborted"
@@ -117,12 +181,15 @@ namespace isobus
 		/// deselected (loses focus), opened for edit or closed after edit by the operator or an ESC command.
 		/// @param[in] objectId The object ID of the affected object
 		/// @param[in] isObjectSelected True of the object has focus, false if the object has been deselected
-		/// @param[in] isObjectOpenForInput True if the object is open for data input (only is object is selected!), otherwise false
+		/// @param[in] isObjectOpenForInput True if the object is open for data input (only if the object is selected!), otherwise false.
+		/// This flag is only sent from VT version 4 onward; the parameter is ignored for earlier VT versions.
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_message(std::uint16_t objectId, bool isObjectSelected, bool isObjectOpenForInput, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the VT ESC message, when the operator or the VT aborts input
+		/// @details When the operator aborts the input, also run the object's On ESC macros with process_macro() and EventID::OnESC.
+		/// The server does that itself for an input it aborts through abort_input().
 		/// @param[in] objectId Object ID where input was aborted, or NULL_OBJECT_ID if an error bit is set
 		/// @param[in] errorBitfield 0, bit 0 if no input field is open, or bit 4 for any other error
 		/// @param[in] destination The control function to send the message to
@@ -175,6 +242,10 @@ namespace isobus
 
 		/// @brief This function is called when the client wants to know if the server has enough memory to store the object pool.
 		/// You should return true if the server has enough memory to store the object pool, otherwise false.
+		/// @details From VT version 4 the requested memory includes the estimated storage of the Graphics Context objects in the pool,
+		/// so compare it with all the memory the pool can use, also for their canvases (ISO 11783-6:2018 D.2). For an update of the pool at runtime
+		/// it is only the size of the update (C.2.6). Any control function can send Get Memory, so a VT that reserves memory here should not do it
+		/// for a request of 0 or for a control function that is not a working set master yet (C.2.2, D.2). The canvases can also be reserved later, in reserve_object_pool_memory().
 		/// @param[in] requestedMemory The amount of memory requested by the client
 		/// @returns True if the server has enough memory to store the object pool, otherwise false
 		virtual bool get_is_enough_memory(std::uint32_t requestedMemory) const = 0;
@@ -211,9 +282,17 @@ namespace isobus
 		/// @returns The number of y pixels (height) of your data key mask render area
 		virtual std::uint16_t get_data_mask_area_size_y_pixels() const = 0;
 
-		/// @brief This function is called from update() when an End of Object Pool message was answered with an error
+		/// @brief This function is called from update() when an End of Object Pool message was answered with an error,
+		/// or when a mask showed a missing object and its pool was deleted (see validate_shown_masks()), also when a runtime update of the pool
+		/// leaves the shown masks of the active working set with a missing object, which the End of Object Pool response reports
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
 		/// It is not called for a pool deleted by a Delete Object Pool command.
+		/// When reserve_object_pool_memory() returned false, errorCodes has bit 1 set and objectPoolErrorCodes has "object pool was deleted from volatile memory" set,
+		/// also for a pool that a Load Version restored, whose Load Version response reports "insufficient memory available" instead.
+		/// For a mask that showed a missing object, errorCodes has bit 0 set and objectPoolErrorCodes has "unknown object reference" and
+		/// "object pool was deleted from volatile memory" set. For a missing child or Object Pointer target, faultingObjectID is the missing object and
+		/// parentIDOfFaultingObject the object that references it. For a missing variable, attribute object, fill pattern or macro, faultingObjectID is
+		/// the object that references it and parentIDOfFaultingObject the parent of that object.
 		/// @param[in] workingSet The working set that is suspended
 		/// @param[in] errorCodes Byte 2 of the response: bit 0 = errors in the object pool, bit 1 = the VT ran out of memory, bit 4 = any other error
 		/// @param[in] parentIDOfFaultingObject The parent object ID of the faulty object, or NULL_OBJECT_ID
@@ -334,6 +413,7 @@ namespace isobus
 		/// and send VT Select Input Object with the object deselected, but not the VT ESC message. If no input is open, send nothing and
 		/// return NULL_OBJECT_ID, the server then deselects the focused object itself.
 		/// @param[in] workingSet The working set that sent the ESC command
+		/// The server runs the On ESC macros of the object returned.
 		/// @returns The object ID of the object whose input was aborted, or NULL_OBJECT_ID if no object was open for input
 		virtual std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) = 0;
 
@@ -363,7 +443,9 @@ namespace isobus
 		/// @returns The bitfield of supported font styles
 		virtual std::uint8_t get_supported_font_styles_bitfield() const;
 
-		/// @brief This function is called when the Identify VT version message is received
+		/// @brief This function is called when the Identify VT message is received (VT version 4 and later)
+		/// @details Unless an Alarm Mask is active, show the VT Number (function instance + 1) to the operator for 3 s (ISO 11783-6:2018 D.18).
+		/// The server sends the Identify VT response itself when the message was sent destination-specific (D.19).
 		virtual void identify_vt();
 
 		/// @brief This function is called when the Screen capture command is received
@@ -372,6 +454,14 @@ namespace isobus
 		/// @param[in] path Path requested from the Screen Capture command
 		/// @param[in] requestor The control function requesting screen capture
 		virtual void screen_capture(std::uint8_t item, std::uint8_t path, std::shared_ptr<ControlFunction> requestor);
+
+		/// @brief Tells if the VT shows one of its own User-Layout Data Masks (ISO 11783-6 4.7.2)
+		/// @details While it does, the VT owns the Data Mask: Select Input Object commands fail with "any other error"
+		/// (4.7.13 a), and a working set whose object pool was accepted is not made the active working set by update().
+		/// update() offers such a working set only once, when its pool is accepted, so it is not selected later either:
+		/// when the operator leaves the User-Layout Data Mask, the application calls select_working_set() itself.
+		/// @returns true while a User-Layout Data Mask is shown. The default implementation returns false.
+		virtual bool get_is_user_layout_shown() const;
 
 		/// @brief This function returns the Background colour of VT’s User-Layout Data Masks
 		/// Used in the Get Window Mask Data response
@@ -389,10 +479,24 @@ namespace isobus
 		virtual void transferred_object_pool_parse_start(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &ws) const;
 
 		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
-		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it.
+		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it,
+		/// unless get_is_user_layout_shown() returned true; then the application selects it when it leaves the User-Layout.
+		/// When a transferred pool failed, the server has already deleted it, and object_pool_deleted() follows. A failed Load Version doesn't delete the pool.
 		/// @param[in] workingSet The working set whose object pool was parsed
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
+
+		/// @brief This function is called from update() when a transferred, updated or restored object pool has been parsed, before it is answered
+		/// @details Reserve here the memory the pool needs besides its objects, like the canvases of its Graphics Context objects.
+		/// The object tree already contains the parsed objects. For an update at runtime, those that were in the pool before are there too.
+		/// It is only called for a pool with a working set object. When it returns false, the server deletes the whole pool,
+		/// answers the End of Object Pool message with "VT ran out of memory during transfer" and "object pool was deleted from volatile memory",
+		/// or a Load Version with "insufficient memory available" (ISO 11783-6:2018 C.2.5, C.2.6, E.7, E.15),
+		/// and the next update() reports it with object_pool_deleted() and suspend_working_set().
+		/// Release what was reserved before returning false, or in object_pool_deleted().
+		/// @param[in] workingSet The working set whose object pool was parsed
+		/// @returns True if the memory is reserved and the pool can be accepted, false if the VT ran out of memory. The default returns true.
+		virtual bool reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief This function is called from update() when an object pool is accepted while no working set is active,
 		/// and its Working Set object is selectable
@@ -401,8 +505,10 @@ namespace isobus
 		/// @param[in] workingSet The working set that can become active
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
-		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true
-		/// or because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size())
+		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
+		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), because its End of Object Pool failed,
+		/// or because reserve_object_pool_memory() returned false.
+		/// A failed End of Object Pool deletes the whole pool, also the pool from before an update (ISO 11783-6:2018 C.2.5, C.2.6).
 		/// @details This is the place to stop presenting the working set. For a Delete Object Pool command, delete_object_pool() is called before the pool is deleted.
 		/// The active working set is already cleared, and a new object pool from the same client is only answered after this call.
 		/// @param[in] workingSet The working set whose object pool was deleted
@@ -422,11 +528,38 @@ namespace isobus
 		                                  std::uint16_t offTimeMs,
 		                                  std::shared_ptr<ControlFunction> source);
 
+		/// @brief This function is called before a Control Audio Signal command is passed to control_audio_signal()
+		/// @details Override it to report that the audio device is busy, for example while it plays the signal of another
+		/// working set. The command is then answered with the "audio device is busy" error and not passed on (ISO 11783-6 F.11).
+		/// Return false for the working set whose signal is playing, so it can replace or stop its own signal (F.10).
+		/// @param[in] source The control function that sent the command
+		/// @returns true if the audio device cannot take the command now, otherwise false
+		virtual bool get_is_audio_device_busy(std::shared_ptr<ControlFunction> source) const;
+
 		/// @brief This function is called when a client sends a Set Audio Volume command
 		/// @details Override it to apply the volume to subsequent audio signals. The server answers the command in any case.
 		/// @param[in] volumePercent The requested volume in percent, 0 to 100. A larger value in the command is passed on as 100.
 		/// @param[in] source The control function that sent the command
 		virtual void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source);
+
+		/// @brief This function is called from update() when a client sends a Preferred Assignment command, to decide the response
+		/// @details Override it to validate the command against the auxiliary inputs and functions the application knows (ISO 11783-6 J.5, J.7.7).
+		/// The server sends exactly one Preferred Assignment response (J.7.8) built from the returned values, right after this function returns,
+		/// so the application must not send its own response. A command with any error has to be ignored as a whole. If the command is accepted,
+		/// the application starts its assignment process only after the response, for example once update() has returned.
+		/// When this function returns 0, the server stores the assignments of the command in the working set,
+		/// see VirtualTerminalServerManagedWorkingSet::get_preferred_auxiliary_assignments().
+		/// The default implementation checks the command against the object pools of the managed working sets:
+		/// the input units, their Model Identification Codes and Ready status from the Auxiliary Input Type 2 Maintenance message,
+		/// the Auxiliary Function and Auxiliary Input Type 2 objects, duplicate functions and a command that ends too early.
+		/// @param[in] workingSet The working set that sent the command
+		/// @param[in] data The complete command, starting with the VT function byte. It can carry padding after the announced assignments.
+		/// @param[out] faultyFunctionObjectID The Auxiliary Function object ID of the first faulty assignment. It is NULL_OBJECT_ID when called,
+		/// and the server sends NULL_OBJECT_ID if no error bit is returned.
+		/// @returns The PreferredAssignmentErrorBit flags, 0 if the command is accepted
+		virtual std::uint8_t check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+		                                                const std::vector<std::uint8_t> &data,
+		                                                std::uint16_t &faultyFunctionObjectID);
 
 		/// @brief Called when update() has new work: a received message was queued while none was waiting, or an object pool finished parsing
 		/// @details This is the only function of this class that is called outside the thread that calls update(): on the thread that
@@ -452,10 +585,29 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> &get_on_change_active_softkey_mask_event_dispatcher();
 
 		/// @brief Returns the event dispatcher for when an object is focused
-		/// When the bool is true the working set asked to open the object for input. If you open it, call
-		/// set_object_open_for_input() on the working set, otherwise the server does not know an input is open.
+		/// The object ID is NULL_OBJECT_ID when the working set removed the focus.
+		/// When the bool is true the working set opened the object for input with the Select Input Object command.
+		/// The server has already marked it with set_object_open_for_input(), so open your input editor for it.
+		/// If your VT has no data input for the object, for example an Input Boolean (ISO 11783-6:2018 F.6),
+		/// clear it with set_object_open_for_input(NULL_OBJECT_ID), and the response reports the object only selected.
+		/// Until abort_input() or the operator closes it, the server answers a disable of it with an error.
+		/// The server sends the Select Input Object response, so send no VT Select Input Object message for it.
 		/// @returns The event dispatcher for when an object is focused
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_focus_object_event_dispatcher();
+
+		/// @brief Returns the event dispatcher for when a working set locks or unlocks its mask, see get_is_mask_locked()
+		/// The object ID is the locked Data Mask, the bool is true when the lock starts and false when it ends.
+		/// When a working set unlocks its mask with the Unlock command, the server answers it after this event and a repaint event,
+		/// as the response tells the working set that its changes are shown (ISO 11783-6:2018 F.46).
+		/// @returns The event dispatcher for mask lock events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_mask_lock_event_dispatcher();
+		/// @brief Returns the event dispatcher for drawing on the canvas of a Graphics Context object
+		/// @details The server parses and answers the Graphics Context command (ISO 11783-6 F.56) and changes the state that lives
+		/// in the object: graphics cursor, colours, attribute objects and viewport. It does not keep the canvas pixels, so it calls
+		/// this dispatcher for each valid drawing sub-command, also the ones run from a macro, and the application draws on its canvas
+		/// or copies it to a Picture Graphic. The server calls the repaint event dispatcher afterwards.
+		/// @returns The event dispatcher for Graphics Context drawing operations
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> &get_on_graphics_context_draw_event_dispatcher();
 
 		//----------------- Other Server Settings -----------------------------
 
@@ -465,6 +617,13 @@ namespace isobus
 		LanguageCommandInterface &get_language_command_interface();
 
 	protected:
+		/// @brief Enumerates the bit indices of the error fields that can be set in a Control Audio Signal response (ISO 11783-6 F.11)
+		enum class ControlAudioSignalErrorBit : std::uint8_t
+		{
+			AudioDeviceIsBusy = 0,
+			AnyOtherError = 4
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		enum class ChangeActiveMaskErrorBit : std::uint8_t
 		{
@@ -524,7 +683,7 @@ namespace isobus
 			InvalidObjectID = 0,
 			InvalidListIndex = 1,
 			InvalidNewListItemObjectID = 2,
-			ValueInUse = 3, ///< Such as: open for input (VT version 4 and 5 only)
+			ValueInUse = 3, ///< Open for input in VT version 4 and 5, reserved from version 6 (F.43 note c). Not reported, as a version 6 VT accepts the change (4.6.10.2)
 			AnyOtherError = 4
 		};
 
@@ -536,6 +695,17 @@ namespace isobus
 			ValueInUse = 2, // such as: open for input
 			Undefined = 3,
 			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change object label response
+		enum class ChangeObjectLabelErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0, ///< The object is not listed in the Object Label Reference List object
+			InvalidStringVariableObjectID = 1,
+			InvalidFontType = 2,
+			NoObjectLabelReferenceList = 3, ///< The object pool has no Object Label Reference List object
+			InvalidDesignator = 4, ///< The designator references invalid objects
+			AnyOtherError = 5
 		};
 
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change priority response
@@ -590,6 +760,14 @@ namespace isobus
 			AnyOtherError = 4
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a get attribute value response
+		enum class GetAttributeValueErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidAttributeID = 1,
+			AnyOtherError = 4
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in an execute macro response
 		enum class ExecuteMacroResponseErrorBit : std::uint8_t
 		{
@@ -606,6 +784,26 @@ namespace isobus
 			CommandError = 2,
 			Undefined = 3,
 			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a lock/unlock mask response (ISO 11783-6:2018 F.47)
+		enum class LockUnlockMaskErrorBit : std::uint8_t
+		{
+			NoMaskVisibleOrNotTheVisibleMask = 0,
+			LockIgnoredAlreadyLocked = 1,
+			UnlockIgnoredNotLocked = 2,
+			LockIgnoredAlarmMaskActive = 3,
+			UnsolicitedUnlockTimeout = 4,
+			UnsolicitedUnlockMaskHidden = 5,
+			UnsolicitedUnlockOperatorInduced = 6,
+			AnyOtherError = 7
+		};
+
+		/// @brief Enumerates the values of the command byte of the Lock/Unlock Mask command and response (ISO 11783-6:2018 F.46)
+		enum class LockUnlockMaskCommand : std::uint8_t
+		{
+			Unlock = 0,
+			Lock = 1
 		};
 
 		/// @brief Enumerates the bit indices of the error fields that can be set in a select input object response
@@ -627,6 +825,14 @@ namespace isobus
 			ObjectIsOpenedForEdit = 2 // VT version 4 and later
 		};
 
+		/// @brief Enumerates the bit indices of the error fields that can be set in a select colour map response (ISO 11783-6:2018 F.61)
+		enum class SelectColourMapErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidColourMapOrPalette = 1,
+			AnyOtherError = 2
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change polygon point response
 		enum class ChangePolygonPointErrorBit : std::uint8_t
 		{
@@ -639,6 +845,16 @@ namespace isobus
 		enum class ChangePolygonScaleErrorBit : std::uint8_t
 		{
 			InvalidObjectID = 0,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a graphics context response (ISO 11783-6 F.57)
+		enum class GraphicsContextErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0, ///< The object ID is not a Graphics Context object
+			InvalidSubCommandID = 1,
+			InvalidParameter = 2,
+			SubCommandWillProduceInvalidResults = 3,
 			AnyOtherError = 4
 		};
 
@@ -656,6 +872,26 @@ namespace isobus
 			UnknownObjectReference = 1,
 			AnyOtherError = 2,
 			ObjectPoolWasDeletedFromVolatileMemory = 3
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a preferred assignment response
+		enum class PreferredAssignmentErrorBit : std::uint8_t
+		{
+			AuxiliaryInputUnitNotValid = 0, ///< Unknown input unit NAME or Model Identification Code
+			FunctionObjectIDNotValid = 1,
+			InputObjectIDNotValid = 2,
+			DuplicateFunctionObjectID = 3,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error codes in the VT Change Active Mask and VT Change Soft Key Mask messages
+		/// (ISO 11783-6:2018, H.14 and H.16)
+		enum class ShownMaskErrorBit : std::uint8_t
+		{
+			MissingObjects = 2,
+			MaskOrChildObjectHasErrors = 3,
+			AnyOtherError = 4,
+			PoolBeingDeleted = 5
 		};
 
 		/// @brief Enumerates the possible values of the Screen Capture command Item Requested field
@@ -739,6 +975,23 @@ namespace isobus
 		/// @returns The Soft Key Mask, or nullptr if the object is no Data or Alarm Mask or has no Soft Key Mask
 		static std::shared_ptr<VTObject> get_soft_key_mask_of(const std::shared_ptr<VTObject> &mask, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
 
+		/// @brief Checks the objects that the active Data or Alarm Mask of a working set and its Soft Key Mask show,
+		/// before they are drawn (ISO 11783-6:2018, 4.6.11.5, H.14 and H.16)
+		/// @details The server calls this for the active working set after a command changed what its masks show:
+		/// Change Active Mask, Change Soft Key Mask, Change Numeric Value of an Object Pointer, Change Attribute and Hide/Show Object,
+		/// also when a macro runs them. Call it yourself when you show a working set whose masks the server has not checked yet.
+		/// Each object the masks show, through children, Object Pointers and chains of them, has to exist. So have the objects they reference by
+		/// attributes and macros: variables, Font, Line, Fill and Input Attributes, the fill pattern of a Fill Attributes object, the graphic of a
+		/// Scaled Graphic and the macros. A NULL reference is not checked. Hidden Containers are skipped,
+		/// and an Object Pointer to the NULL object ID shows nothing. A missing object is reported with the VT Change Active Mask message
+		/// or, for the Soft Key Mask, the VT Change Soft Key Mask message, with "missing objects" and "pool being deleted".
+		/// The object pool is then deleted from volatile memory, and update() calls object_pool_deleted() and suspend_working_set().
+		/// An object of a type its parent can't show, a reference to an object of the wrong type and an object that is not valid otherwise
+		/// only set "mask or child object has errors", and the pool is kept.
+		/// @param[in] workingSet The working set whose active mask is checked
+		/// @returns false if a missing object was found and the object pool was deleted, otherwise true
+		bool validate_shown_masks(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief Returns the priority to use, depending on the VT version
 		/// @returns The priority to use, depending on the VT version
 		CANIdentifier::CANPriority get_priority() const;
@@ -759,6 +1012,11 @@ namespace isobus
 		/// @param[in] managedWorkingSet The working set that is associated to the client sending the message
 		void process_connection_dependent_messages(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet);
 
+		/// @brief Processes a Graphics Context command (ISO 11783-6 F.56) and answers it
+		/// @param[in] message The command
+		/// @param[in] managedWorkingSet The working set that sent it
+		void process_graphics_context_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> managedWorkingSet);
+
 		/// @brief Processes a CAN message from any VT client
 		/// @param[in] message The CAN message being received
 		/// @param[in] parent A context variable to find the relevant VT server class
@@ -776,13 +1034,18 @@ namespace isobus
 		/// @param[in] workingSet The working set whose object pool is deleted
 		void remove_object_pool(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Deactivates a working set and deletes its object pool from volatile memory, without reporting it to the application
+		/// @param[in] workingSet The working set whose object pool is deleted
+		void clear_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
 		/// @brief Sends a message using the acknowledgement PGN
 		/// @param[in] type The type of acknowledgement to send (Ack, vs Nack, etc)
 		/// @param[in] parameterGroupNumber The PGN to acknowledge
 		/// @param[in] source The source control function to send from
 		/// @param[in] destination The destination control function to send the acknowledgement to
+		/// @param[in] groupFunctionValue The function code of the acknowledged message, 0xFF if not applicable
 		/// @returns true if the message was sent, false otherwise
-		bool send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination) const;
+		bool send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination, std::uint8_t groupFunctionValue = 0xFF) const;
 
 		/// @brief Sends a response to a change active mask command
 		/// @param[in] newMaskObjectID The object ID for the new active mask
@@ -851,6 +1114,12 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_change_line_attributes_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends a response to a change object label command
+		/// @param[in] errorBitfield An error bitfield of ChangeObjectLabelErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_change_object_label_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends a response to a change list item command
 		/// @param[in] objectID The object ID for the object to change
 		/// @param[in] newObjectID The object ID for the object to place at the specified list index, or NULL_OBJECT_ID (0xFFFF)
@@ -883,6 +1152,14 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
 		bool send_change_polygon_scale_response(std::uint16_t objectID, std::uint16_t width, std::uint16_t height, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to a graphics context command
+		/// @param[in] objectID The object ID from the command
+		/// @param[in] subCommandID The sub-command ID from the command
+		/// @param[in] errorBitfield A bitfield of GraphicsContextErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_graphics_context_response(std::uint16_t objectID, std::uint8_t subCommandID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to a change size command
 		/// @param[in] objectID The object ID for the object whose size was meant to be changed
@@ -988,6 +1265,14 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_hide_show_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, bool value, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends a lock/unlock mask response, as the answer to a command or unsolicited when a lock ends (ISO 11783-6:2018 F.47)
+		/// @param[in] command The command byte, 0 for unlock or 1 for lock
+		/// @param[in] errorBitfield An error bitfield of LockUnlockMaskErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @param[in] unsolicited True if the response is sent because a lock ended, which is sent even while a macro runs
+		/// @returns true if the message was sent, otherwise false
+		bool send_lock_unlock_mask_response(std::uint8_t command, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination, bool unsolicited = false) const;
+
 		/// @brief Sends a response to the change priority command
 		/// @param[in] objectID The object ID for the object
 		/// @param[in] errorBitfield An error bitfield
@@ -996,6 +1281,13 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_change_priority_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t priority, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends a response to the preferred assignment command
+		/// @param[in] errorBitfield The PreferredAssignmentErrorBit flags, 0 if accepted
+		/// @param[in] faultyFunctionObjectID The first faulty function, or NULL_OBJECT_ID
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_preferred_assignment_response(std::uint8_t errorBitfield, std::uint16_t faultyFunctionObjectID, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends a response to the select input object command
 		/// @param[in] objectID The object ID for the object
 		/// @param[in] errorBitfield An error bitfield
@@ -1003,6 +1295,22 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, SelectInputObjectResponse response, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the select colour map command (ISO 11783-6:2018 F.61)
+		/// @param[in] objectID The object ID from the command
+		/// @param[in] errorBitfield An error bitfield of SelectColourMapErrorBit
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_select_colour_map_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+		/// @brief Sends a response to a get attribute value message
+		/// @details On an error the object ID field is 0xFFFF and the requested object ID follows the attribute ID (ISO 11783-6 F.59)
+		/// @param[in] objectID The object ID from the request
+		/// @param[in] attributeID The attribute ID from the request
+		/// @param[in] value The current value of the attribute, ignored if an error bit is set
+		/// @param[in] errorBitfield An error bitfield, 0 if the value was read
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to the ESC command
 		/// @param[in] objectID The object ID where input was aborted, or NULL_OBJECT_ID if an error bit is set
@@ -1030,6 +1338,21 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false.
 		bool send_audio_signal_successful(std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends the Control Audio Signal response to the client
+		/// @param[in] errorBitfield The error bits of the response, 0 for no errors
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false.
+		bool send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends the VT Control Audio Signal Termination message to a client
+		/// @details A version 4 and later VT sends it when it ends a Control Audio Signal before completion,
+		/// for example to play the acoustic signal of an Alarm Mask (ISO 11783-6 4.6.14, H.22).
+		/// It is not sent when only the signal of a lower priority Alarm Mask ends.
+		/// The message is defined from VT version 4 on; an older VT doesn't send it.
+		/// @param[in] destination The control function whose audio signal was terminated
+		/// @returns true if the message was sent, otherwise false (also on a VT older than version 4).
+		bool send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends the Set Audio Volume response to the client with "No error" error code
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false.
@@ -1044,6 +1367,11 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_capture_screen_response(std::uint8_t item, std::uint8_t path, std::uint8_t errorCode, std::uint16_t imageId, std::shared_ptr<ControlFunction> requestor) const;
 
+		/// @brief Sends the Identify VT response (ISO 11783-6:2018 D.19)
+		/// @param[in] destination The control function that sent the Identify VT message destination-specific
+		/// @returns true if the message was sent
+		bool send_identify_vt_response(std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends the response to the get window mask data message
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent
@@ -1055,12 +1383,15 @@ namespace isobus
 		static constexpr std::uint8_t VERSION_LABEL_LENGTH = 7; ///< The length of a standard object pool version label
 		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
+		static constexpr std::uint32_t STATUS_MESSAGE_INTERVAL_MS = 1000; ///< The VT Status message is sent once per this period (ISO 11783-6 Annex G.2)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveMaskEventDispatcher; ///< Event dispatcher for active data/alarm mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveSoftKeyMaskEventDispatcher; ///< Event dispatcher for active softkey mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onFocusObjectEventDispatcher; ///< Event dispatcher for focus object events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onMaskLockEventDispatcher; ///< Event dispatcher for mask lock events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> onGraphicsContextDrawEventDispatcher; ///< Event dispatcher for Graphics Context drawing operations
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface for the server
 		std::shared_ptr<InternalControlFunction> serverInternalControlFunction; ///< The internal control function for the server
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> managedWorkingSetList; ///< The list of managed working sets
@@ -1114,11 +1445,48 @@ namespace isobus
 		/// @param[in] workingSet The working set that lost its focus
 		void notify_focus_lost(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Runs the On ESC macros of an object whose input abort_input() aborted
+		/// @param[in] workingSet The working set of the object
+		/// @param[in] objectId The object returned by abort_input(), nothing runs for NULL_OBJECT_ID
+		void process_esc_macros(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId);
+
 		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown on the active mask,
 		/// or replaced by the pool parse that just finished
 		/// @param[in] workingSet The working set to check
 		/// @param[in] poolWasParsed True right after a pool parse, so that an object the parse replaced counts as removed
 		void notify_focus_lost_if_removed(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool poolWasParsed = false);
+
+		/// @brief A Data Mask that a working set locked with the Lock/Unlock Mask command (ISO 11783-6:2018 F.46)
+		struct MaskLock
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that locked its mask
+			std::uint16_t maskObjectID; ///< The locked Data Mask
+			std::uint16_t timeout_ms; ///< The lock timeout from the command, 0 for none
+			std::uint32_t lockTimestamp_ms; ///< When the lock started
+		};
+
+		/// @brief Answers a Lock/Unlock Mask command (ISO 11783-6:2018 F.46 and F.47)
+		/// @param[in] message The command
+		/// @param[in] workingSet The working set that sent the command
+		void process_lock_unlock_mask_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Returns the Data Mask of a working set that the operator can see
+		/// @param[in] workingSet The working set
+		/// @returns The active mask of the working set if it is the active working set and the mask is a Data Mask, otherwise NULL_OBJECT_ID
+		std::uint16_t get_visible_data_mask(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) const;
+
+		/// @brief Checks if the active working set shows one of its Alarm Masks
+		/// @returns true if the active mask of the active working set is an Alarm Mask, otherwise false
+		bool get_is_alarm_mask_shown() const;
+
+		/// @brief Ends a mask lock, tells the application and sends the working set an unsolicited response
+		/// @param[in] lockIndex The index of the lock in maskLocks
+		/// @param[in] errorBit Why the lock ended
+		void end_mask_lock(std::size_t lockIndex, LockUnlockMaskErrorBit errorBit);
+
+		/// @brief Ends the mask locks whose timeout expired or whose mask is no longer visible (ISO 11783-6:2018 F.46)
+		/// @details A lock of a working set that is no longer managed ends without a response, as its master is gone.
+		void end_expired_or_hidden_mask_locks();
 
 		static constexpr std::uint8_t EXTENDED_VERSION_LABEL_LENGTH = 32; ///< The length of an extended object pool version label (VT version 5 and later)
 
@@ -1150,6 +1518,40 @@ namespace isobus
 		/// @returns The managed working set, or nullptr if this server does not manage one for that control function
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_managed_working_set(std::shared_ptr<ControlFunction> controlFunction) const;
 
+		/// @brief Returns the managed working set whose master has the given NAME
+		/// @param[in] name The 64-bit NAME to look for
+		/// @returns The managed working set, or nullptr if none has that NAME
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_managed_working_set(std::uint64_t name) const;
+
+		/// @brief One input unit of a Preferred Assignment command, with its assignments
+		struct PreferredAssignmentInputUnit
+		{
+			std::uint64_t name = 0; ///< The NAME of the input unit
+			std::uint16_t modelIdentificationCode = 0; ///< The expected Model Identification Code of the input unit
+			std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> assignments; ///< The assignments to the inputs of this unit
+		};
+
+		/// @brief Reads the input units and assignments of a Preferred Assignment command, without checking them
+		/// @details Only what the counts announce is read, so the padding to the 8 byte boundary is ignored (ISO 11783-6 4.6.26).
+		/// @param[in] data The complete command, starting with the VT function byte
+		/// @param[out] inputUnits The input units read, the last one possibly with fewer assignments than announced if the command ends too early
+		/// @returns True if the command holds everything its counts announce, false if it ends too early
+		static bool parse_preferred_assignment_command(const std::vector<std::uint8_t> &data, std::vector<PreferredAssignmentInputUnit> &inputUnits);
+
+		/// @brief Checks the assignments of a Preferred Assignment command against the managed object pools (ISO 11783-6 J.5, J.7.7)
+		/// @param[in] inputUnits The input units of the command, as parse_preferred_assignment_command() read them
+		/// @param[in] workingSet The working set that sent the command
+		/// @param[out] faultyFunctionObjectID The first faulty function, or NULL_OBJECT_ID
+		/// @returns The PreferredAssignmentErrorBit flags, 0 if valid
+		std::uint8_t validate_preferred_assignment(const std::vector<PreferredAssignmentInputUnit> &inputUnits,
+		                                           VirtualTerminalServerManagedWorkingSet &workingSet,
+		                                           std::uint16_t &faultyFunctionObjectID) const;
+
+		/// @brief Stores the assignments of an accepted Preferred Assignment command in the working set that sent it
+		/// @param[in] data The complete command, starting with the VT function byte
+		/// @param[in] workingSet The working set that sent the command
+		void store_preferred_assignment(const std::vector<std::uint8_t> &data, VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
 		/// @brief Starts, maintains or restarts a managed working set from a Working Set Maintenance message
 		/// @param[in] message The Working Set Maintenance message
 		void process_working_set_maintenance_message(const CANMessage &message);
@@ -1174,12 +1576,46 @@ namespace isobus
 		/// @param[in] exceptMaster A master whose list is left as it is, or nullptr for none
 		void remove_working_set_member(const NAME &member, const std::shared_ptr<ControlFunction> &exceptMaster = nullptr);
 
+		/// @brief Finds the master of the working set that announced a control function as its member
+		/// @param[in] member The control function to look for
+		/// @returns The working set master, or nullptr if no master with a valid address announced it
+		std::shared_ptr<ControlFunction> get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const;
+
+		/// @brief Checks if only a working set master, not a member, may send a command (ISO 11783-6 4.6.2, C.1 and E.1.1)
+		/// @param[in] function The function code of the command
+		/// @returns true for the object pool transfer, Delete Object Pool, non-volatile version and working set maintenance messages
+		static bool is_working_set_master_only_command(std::uint8_t function);
+
+		/// @brief Processes a command from a working set member on the object pool of its master (ISO 11783-6 4.6.2).
+		/// Commands that only a master may send get a NACK, the others are processed as if the master sent them,
+		/// unless the response goes to the member itself (ISO 11783-6 Table 1).
+		/// @param[in] message The command from the member
+		/// @param[in] masterWorkingSet The managed working set of the member's master
+		void process_working_set_member_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &masterWorkingSet);
+
 		/// @brief Picks the control function to send the response to a command to (ISO 11783-6 Table 1).
 		/// A working set member gets the response itself only if both the working set and this VT are version 4 or later,
 		/// otherwise it goes to its working set master.
 		/// @param[in] source The control function that sent the command
 		/// @returns The control function to send the response to
 		std::shared_ptr<ControlFunction> get_response_destination(const std::shared_ptr<ControlFunction> &source) const;
+
+		/// @brief Returns the height of the largest font size this server reports in Get Text Font Data,
+		/// which is also the tallest proportional font it accepts
+		/// @returns The largest supported font height in pixels
+		std::uint8_t get_largest_font_height() const;
+
+		/// @brief Checks a font size and style against this VT's own capabilities.
+		/// A proportional font needs this VT to report proportional support, and can be no taller than its largest font.
+		/// @param[in] fontSize The font size attribute, a pixel height when the style is proportional
+		/// @param[in] fontStyle The font style attribute
+		/// @returns true if this VT can show the font, false if it is proportional and this VT can't
+		bool get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const;
+
+		/// @brief Answers a Select Colour Map command, and selects the Colour Map object for the working set (ISO 11783-6:2018 F.60 and F.61)
+		/// @param[in] message The command
+		/// @param[in] workingSet The working set that sent the command
+		void process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
@@ -1195,15 +1631,93 @@ namespace isobus
 		/// @details Waiting here instead of joining the parsing thread right away keeps a long parse from blocking update()
 		void report_shut_down_working_sets();
 
+		/// @brief Deletes an object pool that reserve_object_pool_memory() could not get the memory for, and answers it with the memory error
+		/// @param[in] workingSet The working set whose object pool is deleted
+		void delete_object_pool_out_of_memory(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+		/// @brief Deletes an object pool whose End of Object Pool failed, and answers it with the error and Object Pool Was Deleted
+		/// @details update() then reports it with object_pool_parse_finished(), object_pool_deleted() and suspend_working_set()
+		/// @param[in] workingSet The working set whose object pool failed
+		/// @param[in] parentIDOfFaultingObject The parent of the faulting object, or NULL_OBJECT_ID
+		/// @param[in] faultingObjectID The faulting object, or NULL_OBJECT_ID
+		/// @param[out] failure The response that was sent
+		void delete_failed_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                               std::uint16_t parentIDOfFaultingObject,
+		                               std::uint16_t faultingObjectID,
+		                               EndOfObjectPoolFailure &failure);
+
 		/// @brief Passes a failed End of Object Pool response to suspend_working_set(), when there was one
 		/// @param[in] workingSet The working set that the response was sent to
 		/// @param[in] failure The response, which is ignored unless it reported an error
 		void report_suspension(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const EndOfObjectPoolFailure &failure);
 
+		/// @brief The first error found in the objects that a mask shows
+		struct ShownObjectError
+		{
+			/// @brief Constructs an empty error, which reports no object
+			ShownObjectError() = default;
+
+			/// @brief Constructs an error, also from a braced list, which C++11 doesn't allow for a struct with member initializers
+			/// @param[in] newErrorCodes A bitfield of ShownMaskErrorBit
+			/// @param[in] newObjectID The missing child or pointer target, or the object with the faulty reference or error
+			/// @param[in] newParentObjectID The parent or Object Pointer that references the object
+			ShownObjectError(std::uint8_t newErrorCodes, std::uint16_t newObjectID, std::uint16_t newParentObjectID) :
+			  errorCodes(newErrorCodes),
+			  objectID(newObjectID),
+			  parentObjectID(newParentObjectID)
+			{
+			}
+
+			std::uint8_t errorCodes = 0; ///< A bitfield of ShownMaskErrorBit
+			std::uint16_t objectID = NULL_OBJECT_ID; ///< The missing child or pointer target, or the object with the faulty reference or error, a missing object is preferred
+			std::uint16_t parentObjectID = NULL_OBJECT_ID; ///< The parent or Object Pointer that references objectID
+		};
+
+		/// @brief Checks the objects that a mask shows, see validate_shown_masks()
+		/// @param[in] workingSet The working set that owns the mask
+		/// @param[in] maskObjectID The Data, Alarm or Soft Key Mask, which has to exist
+		/// @returns The error codes, and the object they are about
+		static ShownObjectError find_shown_object_error(VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t maskObjectID);
+
+		/// @brief Finds a missing object that the active Data or Alarm Mask of a working set or its Soft Key Mask shows, see validate_shown_masks()
+		/// @param[in] workingSet The working set whose active mask is checked
+		/// @returns The missing object and the object that references it, or no error codes if nothing is missing
+		static ShownObjectError find_missing_shown_object(VirtualTerminalServerManagedWorkingSet &workingSet);
+
+		/// @brief Rejects a runtime update of the object pool of the active working set, after which its masks show a missing object
+		/// @details Answers the End of Object Pool message with the error and deletes the whole object pool (ISO 11783-6:2018 C.2.6).
+		/// The next update() calls object_pool_deleted() and suspend_working_set().
+		/// @param[in] workingSet The working set whose update is rejected
+		/// @param[in] missing The missing object and the object that references it
+		void reject_object_pool_update(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, const ShownObjectError &missing);
+
+		/// @brief Sends the VT Change Active Mask message (ISO 11783-6:2018, H.14)
+		/// @param[in] maskObjectID The active mask
+		/// @param[in] error The error codes and the object they are about
+		/// @param[in] destination The working set master
+		/// @returns true if the message was sent, otherwise false
+		bool send_vt_change_active_mask_message(std::uint16_t maskObjectID, const ShownObjectError &error, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends the VT Change Soft Key Mask message (ISO 11783-6:2018, H.16)
+		/// @param[in] maskObjectID The Data or Alarm Mask
+		/// @param[in] softKeyMaskObjectID The Soft Key Mask of that mask
+		/// @param[in] errorCodes A bitfield of ShownMaskErrorBit
+		/// @param[in] destination The working set master
+		/// @returns true if the message was sent, otherwise false
+		bool send_vt_change_soft_key_mask_message(std::uint16_t maskObjectID, std::uint16_t softKeyMaskObjectID, std::uint8_t errorCodes, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Asks for validate_shown_masks() once the current command is done, if the working set is the active one
+		/// @param[in] workingSet The working set whose masks a command changed
+		void request_shown_mask_validation(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Runs validate_shown_masks() for the active working set, if a command asked for it
+		void validate_shown_masks_if_requested();
+
+		bool shownMaskValidationRequested = false; ///< Set by request_shown_mask_validation(), only used on the thread that calls update()
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, UnexpectedShutdownReason>> pendingShutdowns; ///< Shut down working sets that the application has not been told about yet
 		std::vector<PendingObjectPoolDeletion> pendingObjectPoolDeletions; ///< Object pool deletions that update() has not passed to object_pool_deleted() yet
 		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<NAME>>> workingSetMembers; ///< The members each working set master announced with Working Set Member messages
 		std::vector<std::shared_ptr<ControlFunction>> announcedWorkingSetMasters; ///< Unmanaged control functions that sent a Working Set Master message, see process_working_set_master_message()
+		std::vector<MaskLock> maskLocks; ///< The mask locks, at most one per working set
 
 		/// @brief A received message and the time it arrived
 		struct QueuedMessage
