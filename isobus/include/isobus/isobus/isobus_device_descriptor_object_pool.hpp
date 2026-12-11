@@ -32,7 +32,7 @@ namespace isobus
 		DeviceDescriptorObjectPool() = default;
 
 		/// @brief This constructor allows customization of the TC compatibility level
-		/// @param[in] taskControllerServerVersion The version of TC server to support with this DDOP
+		/// @param[in] taskControllerServerVersion The version of TC server to support with this DDOP. A version above the highest supported one is clamped to it.
 		explicit DeviceDescriptorObjectPool(std::uint8_t taskControllerServerVersion);
 
 		/// @brief Adds a device object to the DDOP
@@ -149,8 +149,19 @@ namespace isobus
 		/// checking on the pool before using it.
 		bool deserialize_binary_object_pool(const std::uint8_t *binaryPool, std::uint32_t binaryPoolSizeBytes, NAME clientNAME = NAME(0));
 
+		/// @brief Checks the whole pool against ISO 11783-10 Annex A
+		/// @details Call this after the last Object-pool Transfer, since deserialize_binary_object_pool() only checks one
+		/// transfer at a time. The outputs are the fields of the Object-pool Activate Response. Text encoding is not checked
+		/// here, so pools from legacy clients can still be read.
+		/// @param[out] parentObjectID The parent of the faulty object, or NULL_OBJECT_ID when there is none to report
+		/// @param[out] faultyObjectID The first object that breaks a rule, or NULL_OBJECT_ID if the pool is valid
+		/// @param[out] unknownObjectReference true when the fault is a reference to an object that is not in the pool
+		/// @returns true if the pool is valid
+		bool validate(std::uint16_t &parentObjectID, std::uint16_t &faultyObjectID, bool &unknownObjectReference);
+
 		/// Constructs a binary DDOP using the objects that were previously added
 		/// @param[in,out] resultantPool The binary representation of the DDOP, or an empty vector if this function returns false
+		/// @details It also fails if a designator, software version or serial number is not well-formed UTF-8 or starts with a byte order mark.
 		/// @returns `true` if the object pool was generated and is valid, otherwise `false`.
 		bool generate_binary_object_pool(std::vector<std::uint8_t> &resultantPool);
 
@@ -177,7 +188,9 @@ namespace isobus
 		/// @returns true if the object with the specified ID was removed, otherwise false
 		bool remove_object_by_id(std::uint16_t objectID);
 
-		/// @brief Sets the TC version to use when generating a binary DDOP.
+		/// @brief Sets the TC version the pool is parsed and serialized for.
+		/// @details Pass the lower of the TC's and the client's versions. A value above the highest supported one is clamped.
+		/// Below version 4, text is truncated to 32 bytes and the control source property is cleared.
 		/// @note If you do not call this, TC version 4 is used by default
 		/// @param[in] tcVersion The version of TC you are targeting for this DDOP
 		void set_task_controller_compatibility_level(std::uint8_t tcVersion);
@@ -199,10 +212,6 @@ namespace isobus
 		std::uint16_t size() const;
 
 	private:
-		/// @brief Checks to see that all parent object IDs correspond to an object in this DDOP
-		/// @returns `true` if all object IDs were validated, otherwise `false`
-		bool resolve_parent_ids_to_objects();
-
 		/// @brief Checks the DDOP to see if an object ID has already been used
 		/// @param[in] uniqueID The ID to check against in the DDOP for uniqueness
 		/// @returns true if the object ID parameter is unique in the DDOP, otherwise false

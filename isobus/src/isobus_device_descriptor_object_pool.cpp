@@ -14,15 +14,140 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
-#include <cassert>
+#include <cstddef>
 #include <cstring>
+#include <iterator>
 
 namespace isobus
 {
-	DeviceDescriptorObjectPool::DeviceDescriptorObjectPool(std::uint8_t taskControllerServerVersion) :
-	  taskControllerCompatibilityLevel(taskControllerServerVersion)
+	constexpr std::uint16_t MAX_DEVICE_ELEMENT_NUMBER = 4095; ///< ISO 11783-10 Table A.2
+	constexpr std::uint8_t MAX_PROCESS_DATA_PROPERTIES = 7; ///< ISO 11783-10 Table A.3
+	constexpr std::uint8_t MAX_PROCESS_DATA_TRIGGER_METHODS = 31; ///< ISO 11783-10 Table A.3
+	constexpr std::uint8_t MAX_NUMBER_OF_DECIMALS = 7; ///< ISO 11783-10 Table A.5
+	constexpr float MIN_SCALE = 1e-9f; ///< ISO 11783-10 Table A.5
+	constexpr float MAX_SCALE = 1e8f; ///< ISO 11783-10 Table A.5
+	constexpr std::uint8_t UTF8_CONTINUATION_MASK = 0xC0; ///< Masks the two leading bits of a UTF-8 byte
+	constexpr std::uint8_t UTF8_CONTINUATION_PREFIX = 0x80; ///< Leading bits of a UTF-8 continuation byte
+	constexpr std::uint8_t UTF8_CONTINUATION_MAX = 0xBF; ///< Largest UTF-8 continuation byte
+
+	/// @brief Counts the UTF-8 characters in a string by skipping continuation bytes
+	/// @param[in] text The string to count
+	/// @returns The number of characters in the string
+	static std::size_t count_utf8_characters(const std::string &text)
 	{
-		assert(taskControllerCompatibilityLevel <= MAX_TC_VERSION_SUPPORTED);
+		std::size_t retVal = 0;
+
+		for (const char currentByte : text)
+		{
+			if (UTF8_CONTINUATION_PREFIX != (static_cast<std::uint8_t>(currentByte) & UTF8_CONTINUATION_MASK))
+			{
+				retVal++;
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief Shortens a string to at most a number of bytes without cutting a UTF-8 character in half
+	/// @param[in] text The string to shorten
+	/// @param[in] maxBytes The maximum number of bytes in the result
+	/// @returns The shortened string
+	static std::string truncate_utf8(const std::string &text, std::size_t maxBytes)
+	{
+		std::size_t length = std::min(text.size(), maxBytes);
+
+		while ((length > 0) &&
+		       (length < text.size()) &&
+		       (UTF8_CONTINUATION_PREFIX == (static_cast<std::uint8_t>(text[length]) & UTF8_CONTINUATION_MASK)))
+		{
+			length--;
+		}
+		return text.substr(0, length);
+	}
+
+	/// @brief Checks a designator, software version or serial number against the byte limit and the 32 character limit
+	/// @param[in] text The string to check
+	/// @param[in] maxBytes The maximum number of bytes allowed
+	/// @returns true if the string is within both limits
+	static bool is_text_length_valid(const std::string &text, std::size_t maxBytes)
+	{
+		return (text.size() <= maxBytes) &&
+		  (count_utf8_characters(text) <= task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+	}
+
+	/// @brief Checks that a string is well-formed UTF-8 without a byte order mark
+	/// @details Overlong forms, surrogates, code points above U+10FFFF and truncated sequences are rejected.
+	/// @param[in] text The string to check
+	/// @returns true if the string is well-formed UTF-8 and does not start with EF BB BF
+	static bool is_well_formed_utf8(const std::string &text)
+	{
+		bool retVal = (0 != text.compare(0, 3, "\xEF\xBB\xBF"));
+		std::size_t index = 0;
+
+		while (retVal && (index < text.size()))
+		{
+			const auto lead = static_cast<std::uint8_t>(text[index]);
+			std::size_t continuationCount = 0;
+			std::uint8_t firstMin = UTF8_CONTINUATION_PREFIX;
+			std::uint8_t firstMax = UTF8_CONTINUATION_MAX;
+
+			if (lead <= 0x7F)
+			{
+				continuationCount = 0;
+			}
+			else if ((lead >= 0xC2) && (lead <= 0xDF))
+			{
+				continuationCount = 1;
+			}
+			else if ((lead >= 0xE0) && (lead <= 0xEF))
+			{
+				continuationCount = 2;
+				if (0xE0 == lead)
+				{
+					firstMin = 0xA0;
+				}
+				else if (0xED == lead)
+				{
+					firstMax = 0x9F;
+				}
+			}
+			else if ((lead >= 0xF0) && (lead <= 0xF4))
+			{
+				continuationCount = 3;
+				if (0xF0 == lead)
+				{
+					firstMin = 0x90;
+				}
+				else if (0xF4 == lead)
+				{
+					firstMax = 0x8F;
+				}
+			}
+			else
+			{
+				retVal = false;
+			}
+
+			if (retVal && ((index + continuationCount) >= text.size()))
+			{
+				retVal = false;
+			}
+
+			for (std::size_t i = 1; retVal && (i <= continuationCount); i++)
+			{
+				const auto continuation = static_cast<std::uint8_t>(text[index + i]);
+				const std::uint8_t minimum = (1 == i) ? firstMin : UTF8_CONTINUATION_PREFIX;
+				const std::uint8_t maximum = (1 == i) ? firstMax : UTF8_CONTINUATION_MAX;
+
+				retVal = (continuation >= minimum) && (continuation <= maximum);
+			}
+			index += continuationCount + 1;
+		}
+		return retVal;
+	}
+
+	DeviceDescriptorObjectPool::DeviceDescriptorObjectPool(std::uint8_t taskControllerServerVersion)
+	{
+		set_task_controller_compatibility_level(taskControllerServerVersion);
 	}
 
 	bool DeviceDescriptorObjectPool::add_device(std::string deviceDesignator,
@@ -52,7 +177,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device designator " +
 				            deviceDesignator +
 				            " is greater than the max byte length of 32. Value will be truncated.");
-				deviceDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+				deviceDesignator = truncate_utf8(deviceDesignator, task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (deviceDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LENGTH))
@@ -60,7 +185,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device designator " +
 				            deviceDesignator +
 				            " is greater than the max byte length of 128. Value will be truncated.");
-				deviceDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
+				deviceDesignator = truncate_utf8(deviceDesignator, task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (deviceDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
@@ -78,7 +203,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device serial number " +
 				            deviceSerialNumber +
 				            " is greater than the max byte length of 32. Value will be truncated.");
-				deviceSerialNumber.resize(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+				deviceSerialNumber = truncate_utf8(deviceSerialNumber, task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (deviceSerialNumber.size() > task_controller_object::Object::MAX_DESIGNATOR_LENGTH))
@@ -86,7 +211,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device serial number " +
 				            deviceSerialNumber +
 				            " is greater than the max byte length of 128. Value will be truncated.");
-				deviceSerialNumber.resize(task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
+				deviceSerialNumber = truncate_utf8(deviceSerialNumber, task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (deviceSerialNumber.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
@@ -111,9 +236,10 @@ namespace isobus
 				deviceExtendedStructureLabel.resize(task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH);
 			}
 
-			if (deviceLocalizationLabel[6] != 0xFF)
+			if (0xFF != deviceLocalizationLabel[6])
 			{
-				LOG_WARNING("[DDOP]: Device localization label byte 7 must be the reserved value 0xFF. This value will be enforced when DDOP binary is generated.");
+				LOG_WARNING("[DDOP]: Device localization label byte 7 is reserved and must be 0xFF. It has been set to 0xFF.");
+				deviceLocalizationLabel[6] = 0xFF;
 			}
 			objectList.emplace_back(new task_controller_object::DeviceObject(deviceDesignator,
 			                                                                 deviceSoftwareVersion,
@@ -141,15 +267,13 @@ namespace isobus
 
 		if (retVal)
 		{
-			// Object will be added
-			// Check for warnings
 			if ((taskControllerCompatibilityLevel < MAX_TC_VERSION_SUPPORTED) &&
 			    (deviceElementDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
 			{
 				LOG_WARNING("[DDOP]: Device element designator " +
 				            deviceElementDesignator +
 				            " is greater than the max length of 32. Value will be truncated.");
-				deviceElementDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+				deviceElementDesignator = truncate_utf8(deviceElementDesignator, task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
 			}
 			if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			    (deviceElementDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LENGTH))
@@ -157,7 +281,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device element designator " +
 				            deviceElementDesignator +
 				            " is greater than the max length of 128. Value will be truncated.");
-				deviceElementDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
+				deviceElementDesignator = truncate_utf8(deviceElementDesignator, task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
 			}
 
 			objectList.emplace_back(new task_controller_object::DeviceElementObject(deviceElementDesignator,
@@ -186,8 +310,6 @@ namespace isobus
 
 		if (retVal)
 		{
-			// Object will be added
-			// Check for warnings
 			if ((processDataProperties & 0x02) && (processDataProperties & 0x04))
 			{
 				LOG_WARNING("[DDOP]: Process data object " +
@@ -201,7 +323,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device process data designator " +
 				            processDataDesignator +
 				            " is greater than the max byte length of 32. Value will be truncated.");
-				processDataDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+				processDataDesignator = truncate_utf8(processDataDesignator, task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (processDataDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LENGTH))
@@ -209,7 +331,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device process data designator " +
 				            processDataDesignator +
 				            " is greater than the max byte length of 128. Value will be truncated.");
-				processDataDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
+				processDataDesignator = truncate_utf8(processDataDesignator, task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (processDataDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
@@ -247,15 +369,13 @@ namespace isobus
 
 		if (retVal)
 		{
-			// Object will be added
-			// Check for warnings
 			if ((taskControllerCompatibilityLevel < MAX_TC_VERSION_SUPPORTED) &&
 			    (propertyDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
 			{
 				LOG_WARNING("[DDOP]: Device property designator " +
 				            propertyDesignator +
 				            " is greater than the max byte length of 32. Value will be truncated.");
-				propertyDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+				propertyDesignator = truncate_utf8(propertyDesignator, task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (propertyDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LENGTH))
@@ -263,7 +383,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device property designator " +
 				            propertyDesignator +
 				            " is greater than the max byte length of 128. Value will be truncated.");
-				propertyDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
+				propertyDesignator = truncate_utf8(propertyDesignator, task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (propertyDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
@@ -300,15 +420,13 @@ namespace isobus
 
 		if (retVal)
 		{
-			// Object will be added
-			// Check for warnings
 			if ((taskControllerCompatibilityLevel < MAX_TC_VERSION_SUPPORTED) &&
 			    (unitDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
 			{
 				LOG_WARNING("[DDOP]: Device value presentation unit designator " +
 				            unitDesignator +
 				            " is greater than the max byte length of 32. Value will be truncated.");
-				unitDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
+				unitDesignator = truncate_utf8(unitDesignator, task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (unitDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LENGTH))
@@ -316,7 +434,7 @@ namespace isobus
 				LOG_WARNING("[DDOP]: Device value presentation unit designator " +
 				            unitDesignator +
 				            " is greater than the max byte length of 128. Value will be truncated.");
-				unitDesignator.resize(task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
+				unitDesignator = truncate_utf8(unitDesignator, task_controller_object::Object::MAX_DESIGNATOR_LENGTH);
 			}
 			else if ((taskControllerCompatibilityLevel == MAX_TC_VERSION_SUPPORTED) &&
 			         (unitDesignator.size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH))
@@ -797,39 +915,326 @@ namespace isobus
 		return retVal;
 	}
 
+	bool DeviceDescriptorObjectPool::validate(std::uint16_t &parentObjectID, std::uint16_t &faultyObjectID, bool &unknownObjectReference)
+	{
+		bool retVal = true;
+		std::uint16_t deviceTypeElementCount = 0;
+		const std::size_t maxLength = (taskControllerCompatibilityLevel < MAX_TC_VERSION_SUPPORTED) ? task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH : task_controller_object::Object::MAX_DESIGNATOR_LENGTH;
+
+		parentObjectID = NULL_OBJECT_ID;
+		faultyObjectID = NULL_OBJECT_ID;
+		unknownObjectReference = false;
+
+		const auto fail = [&](std::uint16_t parent, std::uint16_t faulty, bool unknown) {
+			faultyObjectID = faulty;
+			parentObjectID = parent;
+			unknownObjectReference = unknown;
+			retVal = false;
+		};
+
+		const auto deviceObject = get_object_by_id(0);
+		if ((nullptr == deviceObject) || (task_controller_object::ObjectTypes::Device != deviceObject->get_object_type()))
+		{
+			LOG_ERROR("[DDOP]: The pool has no device object with ID 0.");
+			fail(NULL_OBJECT_ID, 0, true);
+		}
+
+		for (auto it = objectList.begin(); retVal && (objectList.end() != it); ++it)
+		{
+			const auto &currentObject = *it;
+			const std::uint16_t currentObjectID = currentObject->get_object_id();
+
+			if (NULL_OBJECT_ID == currentObjectID)
+			{
+				LOG_ERROR("[DDOP]: Object ID %u is reserved.", currentObjectID);
+				fail(NULL_OBJECT_ID, currentObjectID, false);
+			}
+			else if (std::any_of(std::next(it), objectList.end(), [currentObjectID](const std::shared_ptr<task_controller_object::Object> &otherObject) {
+				         return currentObjectID == otherObject->get_object_id();
+			         }))
+			{
+				LOG_ERROR("[DDOP]: Object ID %u is used by more than one object.", currentObjectID);
+				fail(NULL_OBJECT_ID, currentObjectID, false);
+			}
+			else
+			{
+				switch (currentObject->get_object_type())
+				{
+					case task_controller_object::ObjectTypes::Device:
+					{
+						const auto *currentDevice = static_cast<const task_controller_object::DeviceObject *>(currentObject.get());
+
+						if (!is_text_length_valid(currentDevice->get_designator(), maxLength) ||
+						    !is_text_length_valid(currentDevice->get_software_version(), maxLength) ||
+						    !is_text_length_valid(currentDevice->get_serial_number(), maxLength))
+						{
+							LOG_ERROR("[DDOP]: The device object has a designator, software version or serial number longer than 32 characters or %u bytes.", static_cast<unsigned>(maxLength));
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+						else if ((taskControllerCompatibilityLevel >= MAX_TC_VERSION_SUPPORTED) &&
+						         (currentDevice->get_extended_structure_label().size() > task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH))
+						{
+							LOG_ERROR("[DDOP]: The device object has an extended structure label longer than %u bytes.", static_cast<unsigned>(task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH));
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+					}
+					break;
+
+					case task_controller_object::ObjectTypes::DeviceElement:
+					{
+						auto currentDeviceElement = static_cast<task_controller_object::DeviceElementObject *>(currentObject.get());
+						const std::uint16_t elementParentID = currentDeviceElement->get_parent_object();
+
+						if ((currentDeviceElement->get_type() < task_controller_object::DeviceElementObject::Type::Device) ||
+						    (currentDeviceElement->get_type() > task_controller_object::DeviceElementObject::Type::NavigationReference))
+						{
+							LOG_ERROR("[DDOP]: Object %u has an invalid device element type.", currentObjectID);
+							fail(elementParentID, currentObjectID, false);
+						}
+						else if (currentDeviceElement->get_element_number() > MAX_DEVICE_ELEMENT_NUMBER)
+						{
+							LOG_ERROR("[DDOP]: Object %u has an element number above %u.", currentObjectID, MAX_DEVICE_ELEMENT_NUMBER);
+							fail(elementParentID, currentObjectID, false);
+						}
+						else if (!is_text_length_valid(currentDeviceElement->get_designator(), maxLength))
+						{
+							LOG_ERROR("[DDOP]: Object %u has a designator longer than 32 characters or %u bytes.", currentObjectID, static_cast<unsigned>(maxLength));
+							fail(elementParentID, currentObjectID, false);
+						}
+						else if (task_controller_object::DeviceElementObject::Type::Device == currentDeviceElement->get_type())
+						{
+							deviceTypeElementCount++;
+							if ((deviceTypeElementCount > 1) || (0 != currentDeviceElement->get_element_number()) || (0 != elementParentID))
+							{
+								LOG_ERROR("[DDOP]: Object %u is a device element of type Device. There must be exactly one, its element number must be 0 and its parent must be the device object.", currentObjectID);
+								fail(elementParentID, currentObjectID, false);
+							}
+						}
+
+						if (retVal)
+						{
+							if (NULL_OBJECT_ID != elementParentID)
+							{
+								const auto parent = get_object_by_id(elementParentID);
+								if (nullptr != parent.get())
+								{
+									if ((task_controller_object::ObjectTypes::DeviceElement != parent->get_object_type()) &&
+									    (task_controller_object::ObjectTypes::Device != parent->get_object_type()))
+									{
+										LOG_ERROR("[DDOP]: Object " +
+										          isobus::to_string(static_cast<int>(currentObjectID)) +
+										          " has an invalid parent object type. Only device element objects or device objects may be its parent.");
+										fail(elementParentID, currentObjectID, false);
+									}
+								}
+								else
+								{
+									LOG_ERROR("[DDOP]: Object " +
+									          isobus::to_string(static_cast<int>(elementParentID)) +
+									          " is not found.");
+									fail(elementParentID, currentObjectID, true);
+								}
+							}
+							else
+							{
+								LOG_ERROR("[DDOP]: Object " +
+								          isobus::to_string(static_cast<int>(currentObjectID)) +
+								          " is an orphan. It's parent is 0xFFFF!");
+								fail(NULL_OBJECT_ID, currentObjectID, false);
+							}
+						}
+
+						if (retVal)
+						{
+							for (std::uint16_t i = 0; retVal && (i < currentDeviceElement->get_number_child_objects()); i++)
+							{
+								const std::uint16_t childID = currentDeviceElement->get_child_object_id(i);
+								const auto child = get_object_by_id(childID);
+								if (nullptr == child.get())
+								{
+									LOG_ERROR("[DDOP]: Object " +
+									          isobus::to_string(static_cast<int>(childID)) +
+									          " is not found.");
+									fail(currentObjectID, childID, true);
+								}
+								else if ((task_controller_object::ObjectTypes::DeviceProcessData != child->get_object_type()) &&
+								         (task_controller_object::ObjectTypes::DeviceProperty != child->get_object_type()))
+								{
+									LOG_ERROR("[DDOP]: Object %u has child %u which is an object type that is not allowed.",
+									          currentObjectID,
+									          childID);
+									LOG_ERROR("[DDOP]: A DET object may only have DPD and DPT children.");
+									fail(currentObjectID, childID, false);
+								}
+							}
+						}
+					}
+					break;
+
+					case task_controller_object::ObjectTypes::DeviceProcessData:
+					{
+						auto currentProcessData = static_cast<task_controller_object::DeviceProcessDataObject *>(currentObject.get());
+						const std::uint16_t presentationID = currentProcessData->get_device_value_presentation_object_id();
+
+						if ((currentProcessData->get_properties_bitfield() > MAX_PROCESS_DATA_PROPERTIES) ||
+						    (currentProcessData->get_trigger_methods_bitfield() > MAX_PROCESS_DATA_TRIGGER_METHODS) ||
+						    !is_text_length_valid(currentProcessData->get_designator(), maxLength))
+						{
+							LOG_ERROR("[DDOP]: Object %u has a properties or trigger methods value that is out of range, or a designator longer than 32 characters or %u bytes.", currentObjectID, static_cast<unsigned>(maxLength));
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+						else if (currentProcessData->has_property(task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable) &&
+						         currentProcessData->has_property(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource))
+						{
+							LOG_ERROR("[DDOP]: Object %u is both settable and a control source. These properties are mutually exclusive.", currentObjectID);
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+						else if ((taskControllerCompatibilityLevel < MAX_TC_VERSION_SUPPORTED) &&
+						         currentProcessData->has_property(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource))
+						{
+							LOG_ERROR("[DDOP]: Object %u has the control source property, which TC version %u does not have.", currentObjectID, static_cast<unsigned>(taskControllerCompatibilityLevel));
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+						else if (NULL_OBJECT_ID != presentationID)
+						{
+							const auto child = get_object_by_id(presentationID);
+							if (nullptr == child.get())
+							{
+								LOG_ERROR("[DDOP]: Object " +
+								          isobus::to_string(static_cast<int>(presentationID)) +
+								          " is not found.");
+								fail(currentObjectID, presentationID, true);
+							}
+							else if (task_controller_object::ObjectTypes::DeviceValuePresentation != child->get_object_type())
+							{
+								LOG_ERROR("[DDOP]: Object %u has a child %u with an object type that is not allowed.",
+								          currentObjectID,
+								          presentationID);
+								LOG_ERROR("[DDOP]: A DPD object may only have DVP children.");
+								fail(currentObjectID, presentationID, false);
+							}
+						}
+					}
+					break;
+
+					case task_controller_object::ObjectTypes::DeviceProperty:
+					{
+						const auto *currentProperty = static_cast<const task_controller_object::DevicePropertyObject *>(currentObject.get());
+						const std::uint16_t presentationID = currentProperty->get_device_value_presentation_object_id();
+
+						if (!is_text_length_valid(currentProperty->get_designator(), maxLength))
+						{
+							LOG_ERROR("[DDOP]: Object %u has a designator longer than 32 characters or %u bytes.", currentObjectID, static_cast<unsigned>(maxLength));
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+						else if (NULL_OBJECT_ID != presentationID)
+						{
+							const auto child = get_object_by_id(presentationID);
+							if (nullptr == child.get())
+							{
+								LOG_ERROR("[DDOP]: Object " +
+								          isobus::to_string(static_cast<int>(presentationID)) +
+								          " is not found.");
+								fail(currentObjectID, presentationID, true);
+							}
+							else if (task_controller_object::ObjectTypes::DeviceValuePresentation != child->get_object_type())
+							{
+								LOG_ERROR("[DDOP]: Object %u has a child %u with an object type that is not allowed.",
+								          currentObjectID,
+								          presentationID);
+								LOG_ERROR("[DDOP]: A DPT object may only have DVP children.");
+								fail(currentObjectID, presentationID, false);
+							}
+						}
+					}
+					break;
+
+					case task_controller_object::ObjectTypes::DeviceValuePresentation:
+					{
+						const auto *currentPresentation = static_cast<const task_controller_object::DeviceValuePresentationObject *>(currentObject.get());
+
+						if ((currentPresentation->get_number_of_decimals() > MAX_NUMBER_OF_DECIMALS) ||
+						    !is_text_length_valid(currentPresentation->get_designator(), maxLength))
+						{
+							LOG_ERROR("[DDOP]: Object %u has a number of decimals above %u or a designator longer than 32 characters or %u bytes.", currentObjectID, static_cast<unsigned>(MAX_NUMBER_OF_DECIMALS), static_cast<unsigned>(maxLength));
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+						else if (!((currentPresentation->get_scale() >= MIN_SCALE) && (currentPresentation->get_scale() <= MAX_SCALE))) // Negated so that a NaN scale fails too
+						{
+							LOG_ERROR("[DDOP]: Object %u has a scale outside 0.000000001 to 100000000.", currentObjectID);
+							fail(NULL_OBJECT_ID, currentObjectID, false);
+						}
+					}
+					break;
+
+					default:
+						break;
+				}
+			}
+		}
+
+		if (retVal && (0 == deviceTypeElementCount))
+		{
+			LOG_ERROR("[DDOP]: The pool has no device element of type Device.");
+			fail(NULL_OBJECT_ID, NULL_OBJECT_ID, false);
+		}
+		return retVal;
+	}
+
 	bool DeviceDescriptorObjectPool::generate_binary_object_pool(std::vector<std::uint8_t> &resultantPool)
 	{
 		bool retVal = true;
 
 		resultantPool.clear();
 
-		if (taskControllerCompatibilityLevel > MAX_TC_VERSION_SUPPORTED)
-		{
-			LOG_WARNING("[DDOP]: A DDOP is being generated for a TC version that is unsupported. This may cause issues.");
-		}
+		std::uint16_t parentObjectID = NULL_OBJECT_ID;
+		std::uint16_t faultyObjectID = NULL_OBJECT_ID;
+		bool unknownObjectReference = false;
 
-		if (resolve_parent_ids_to_objects())
+		if (validate(parentObjectID, faultyObjectID, unknownObjectReference))
 		{
-			retVal = true;
 			for (const auto &currentObject : objectList)
 			{
-				auto objectBinary = currentObject->get_binary_object();
+				bool textValid = is_well_formed_utf8(currentObject->get_designator());
 
-				if (!objectBinary.empty())
+				if (textValid && (task_controller_object::ObjectTypes::Device == currentObject->get_object_type()))
 				{
-					resultantPool.insert(resultantPool.end(), objectBinary.begin(), objectBinary.end());
+					const auto *currentDevice = static_cast<const task_controller_object::DeviceObject *>(currentObject.get());
+
+					textValid = is_well_formed_utf8(currentDevice->get_software_version()) &&
+					  is_well_formed_utf8(currentDevice->get_serial_number());
 				}
-				else
+
+				if (!textValid)
 				{
-					LOG_ERROR("[DDOP]: Failed to create all object binaries. Your DDOP is invalid.");
+					LOG_ERROR("[DDOP]: Object %u has a designator, software version or serial number that is not well-formed UTF-8 or starts with a byte order mark.", currentObject->get_object_id());
 					retVal = false;
 					break;
+				}
+			}
+
+			if (retVal)
+			{
+				for (const auto &currentObject : objectList)
+				{
+					auto objectBinary = currentObject->get_binary_object();
+
+					if (!objectBinary.empty())
+					{
+						resultantPool.insert(resultantPool.end(), objectBinary.begin(), objectBinary.end());
+					}
+					else
+					{
+						LOG_ERROR("[DDOP]: Failed to create all object binaries. Your DDOP is invalid.");
+						retVal = false;
+						break;
+					}
 				}
 			}
 		}
 		else
 		{
-			LOG_ERROR("[DDOP]: Failed to resolve all object IDs in DDOP. Your DDOP contains invalid object references.");
+			LOG_ERROR("[DDOP]: Your DDOP is not valid. Check the [DDOP] errors above.");
 			retVal = false;
 		}
 		return retVal;
@@ -879,15 +1284,59 @@ namespace isobus
 
 	void DeviceDescriptorObjectPool::set_task_controller_compatibility_level(std::uint8_t tcVersion)
 	{
-		assert(tcVersion <= MAX_TC_VERSION_SUPPORTED); // You can't set the version higher than the max
+		if (tcVersion > MAX_TC_VERSION_SUPPORTED)
+		{
+			LOG_WARNING("[DDOP]: TC version %u is above the highest supported version %u. Using %u.", static_cast<unsigned>(tcVersion), static_cast<unsigned>(MAX_TC_VERSION_SUPPORTED), static_cast<unsigned>(MAX_TC_VERSION_SUPPORTED));
+			tcVersion = MAX_TC_VERSION_SUPPORTED;
+		}
 
 		taskControllerCompatibilityLevel = tcVersion;
 
-		// Manipulate the device object if it exists
-		auto deviceObject = std::static_pointer_cast<task_controller_object::DeviceObject>(get_object_by_id(0));
-		if (nullptr != deviceObject)
+		auto object = get_object_by_id(0);
+		if ((nullptr != object) && (task_controller_object::ObjectTypes::Device == object->get_object_type()))
 		{
+			auto deviceObject = std::static_pointer_cast<task_controller_object::DeviceObject>(object);
 			deviceObject->set_use_extended_structure_label(taskControllerCompatibilityLevel >= 4);
+		}
+
+		if (taskControllerCompatibilityLevel < MAX_TC_VERSION_SUPPORTED)
+		{
+			for (const auto &currentObject : objectList)
+			{
+				if (currentObject->get_designator().size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH)
+				{
+					LOG_WARNING("[DDOP]: Object %u designator is longer than 32 bytes, which TC version %u does not allow. It will be truncated.", currentObject->get_object_id(), static_cast<unsigned>(taskControllerCompatibilityLevel));
+					currentObject->set_designator(truncate_utf8(currentObject->get_designator(), task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH));
+				}
+
+				if (task_controller_object::ObjectTypes::Device == currentObject->get_object_type())
+				{
+					auto currentDevice = static_cast<task_controller_object::DeviceObject *>(currentObject.get());
+
+					if (currentDevice->get_software_version().size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH)
+					{
+						LOG_WARNING("[DDOP]: Object %u software version is longer than 32 bytes, which TC version %u does not allow. It will be truncated.", currentObject->get_object_id(), static_cast<unsigned>(taskControllerCompatibilityLevel));
+						currentDevice->set_software_version(truncate_utf8(currentDevice->get_software_version(), task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH));
+					}
+
+					if (currentDevice->get_serial_number().size() > task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH)
+					{
+						LOG_WARNING("[DDOP]: Object %u serial number is longer than 32 bytes, which TC version %u does not allow. It will be truncated.", currentObject->get_object_id(), static_cast<unsigned>(taskControllerCompatibilityLevel));
+						currentDevice->set_serial_number(truncate_utf8(currentDevice->get_serial_number(), task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH));
+					}
+				}
+				else if (task_controller_object::ObjectTypes::DeviceProcessData == currentObject->get_object_type())
+				{
+					auto currentProcessData = static_cast<task_controller_object::DeviceProcessDataObject *>(currentObject.get());
+					const auto controlSourceBit = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource);
+
+					if (0 != (currentProcessData->get_properties_bitfield() & controlSourceBit))
+					{
+						LOG_WARNING("[DDOP]: Process data object %u has the control source property, which TC version %u does not have. It will be cleared.", currentObject->get_object_id(), static_cast<unsigned>(taskControllerCompatibilityLevel));
+						currentProcessData->set_properties_bitfield(static_cast<std::uint8_t>(currentProcessData->get_properties_bitfield() & ~controlSourceBit));
+					}
+				}
+			}
 		}
 	}
 
@@ -909,159 +1358,6 @@ namespace isobus
 	std::uint16_t DeviceDescriptorObjectPool::size() const
 	{
 		return static_cast<std::uint16_t>(objectList.size());
-	}
-
-	bool DeviceDescriptorObjectPool::resolve_parent_ids_to_objects()
-	{
-		bool retVal = true;
-
-		for (const auto &currentObject : objectList)
-		{
-			assert(nullptr != currentObject);
-			switch (currentObject->get_object_type())
-			{
-				case task_controller_object::ObjectTypes::DeviceElement:
-				{
-					// Process parent object
-					auto currentDeviceElement = reinterpret_cast<task_controller_object::DeviceElementObject *>(currentObject.get());
-					if (NULL_OBJECT_ID != currentDeviceElement->get_parent_object())
-					{
-						auto parent = get_object_by_id(currentDeviceElement->get_parent_object());
-						if (nullptr != parent.get())
-						{
-							switch (parent->get_object_type())
-							{
-								case task_controller_object::ObjectTypes::DeviceElement:
-								case task_controller_object::ObjectTypes::Device:
-								{
-									// Device and device element are allowed
-								}
-								break;
-
-								default:
-								{
-									LOG_ERROR("[DDOP]: Object " +
-									          isobus::to_string(static_cast<int>(currentObject->get_object_id())) +
-									          " has an invalid parent object type. Only device element objects or device objects may be its parent.");
-									retVal = false;
-								}
-								break;
-							}
-						}
-						else
-						{
-							LOG_ERROR("[DDOP]: Object " +
-							          isobus::to_string(static_cast<int>(currentDeviceElement->get_parent_object())) +
-							          " is not found.");
-							retVal = false;
-						}
-					}
-					else
-					{
-						LOG_ERROR("[DDOP]: Object " +
-						          isobus::to_string(static_cast<int>(currentObject->get_object_id())) +
-						          " is an orphan. It's parent is 0xFFFF!");
-						retVal = false;
-					}
-
-					if (retVal)
-					{
-						// Process children now that parent has been validated
-						for (std::uint16_t i = 0; i < currentDeviceElement->get_number_child_objects(); i++)
-						{
-							auto child = get_object_by_id(currentDeviceElement->get_child_object_id(i));
-							if (nullptr == child.get())
-							{
-								LOG_ERROR("[DDOP]: Object " +
-								          isobus::to_string(static_cast<int>(currentDeviceElement->get_child_object_id(i))) +
-								          " is not found.");
-								retVal = false;
-								break;
-							}
-							else if ((task_controller_object::ObjectTypes::DeviceProcessData != child->get_object_type()) &&
-							         (task_controller_object::ObjectTypes::DeviceProperty != child->get_object_type()))
-							{
-								LOG_ERROR("[DDOP]: Object %u has child %u which is an object type that is not allowed.",
-								          currentDeviceElement->get_child_object_id(i),
-								          child->get_object_id());
-								LOG_ERROR("[DDOP]: A DET object may only have DPD and DPT children.");
-								retVal = false;
-								break;
-							}
-						}
-					}
-				}
-				break;
-
-				case task_controller_object::ObjectTypes::DeviceProcessData:
-				{
-					auto currentProcessData = reinterpret_cast<task_controller_object::DeviceProcessDataObject *>(currentObject.get());
-
-					if (NULL_OBJECT_ID != currentProcessData->get_device_value_presentation_object_id())
-					{
-						auto child = get_object_by_id(currentProcessData->get_device_value_presentation_object_id());
-						if (nullptr == child.get())
-						{
-							LOG_ERROR("[DDOP]: Object " +
-							          isobus::to_string(static_cast<int>(currentProcessData->get_device_value_presentation_object_id())) +
-							          " is not found.");
-							retVal = false;
-							break;
-						}
-						else if (task_controller_object::ObjectTypes::DeviceValuePresentation != child->get_object_type())
-						{
-							LOG_ERROR("[DDOP]: Object %u has a child %u with an object type that is not allowed.",
-							          currentProcessData->get_device_value_presentation_object_id(),
-							          child->get_object_id());
-							LOG_ERROR("[DDOP]: A DPD object may only have DVP children.");
-							retVal = false;
-							break;
-						}
-					}
-				}
-				break;
-
-				case task_controller_object::ObjectTypes::DeviceProperty:
-				{
-					auto currentProperty = reinterpret_cast<task_controller_object::DevicePropertyObject *>(currentObject.get());
-
-					if (NULL_OBJECT_ID != currentProperty->get_device_value_presentation_object_id())
-					{
-						auto child = get_object_by_id(currentProperty->get_device_value_presentation_object_id());
-						if (nullptr == child.get())
-						{
-							LOG_ERROR("[DDOP]: Object " +
-							          isobus::to_string(static_cast<int>(currentProperty->get_device_value_presentation_object_id())) +
-							          " is not found.");
-							retVal = false;
-							break;
-						}
-						else if (task_controller_object::ObjectTypes::DeviceValuePresentation != child->get_object_type())
-						{
-							LOG_ERROR("[DDOP]: Object %u has a child %u with an object type that is not allowed.",
-							          currentProperty->get_device_value_presentation_object_id(),
-							          child->get_object_id());
-							LOG_ERROR("[DDOP]: A DPT object may only have DVP children.");
-							retVal = false;
-							break;
-						}
-					}
-				}
-				break;
-
-				default:
-				{
-					// This object has no child/parent to validate
-				}
-				break;
-			}
-
-			if (!retVal)
-			{
-				break;
-			}
-		}
-		return retVal;
 	}
 
 	bool DeviceDescriptorObjectPool::check_object_id_unique(std::uint16_t uniqueID) const

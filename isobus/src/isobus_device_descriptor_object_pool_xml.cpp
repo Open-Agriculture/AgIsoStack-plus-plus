@@ -11,6 +11,7 @@
 //================================================================================================
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 
+#include "isobus/isobus/can_constants.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 
 #include <cstdint>
@@ -170,7 +171,11 @@ namespace isobus
 			LOG_WARNING("[DDOP]: An XML DDOP is being generated for a TC version that is unsupported. This may cause issues.");
 		}
 
-		if (resolve_parent_ids_to_objects())
+		std::uint16_t parentObjectID = NULL_OBJECT_ID;
+		std::uint16_t faultyObjectID = NULL_OBJECT_ID;
+		bool unknownObjectReference = false;
+
+		if (validate(parentObjectID, faultyObjectID, unknownObjectReference))
 		{
 			std::ostringstream xmlOutput;
 			std::ios initialStreamFormat(nullptr);
@@ -332,7 +337,7 @@ namespace isobus
 		}
 		else
 		{
-			LOG_ERROR("[DDOP]: Failed to resolve all object IDs in DDOP. Your DDOP contains invalid object references.");
+			LOG_ERROR("[DDOP]: Your DDOP is not valid. Check the [DDOP] errors above.");
 			retVal = false;
 		}
 		return retVal;
