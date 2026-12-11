@@ -1803,8 +1803,8 @@ namespace isobus
 
 					if (firstTimeInState)
 					{
-						// The result of a transfer from an earlier connection may never have arrived
-						currentObjectPoolState = CurrentObjectPoolUploadState::Uninitialized;
+						// A transfer from an earlier connection may still run
+						waitingForPreviousTransfer = true;
 
 						if (get_any_pool_needs_scaling())
 						{
@@ -1819,15 +1819,12 @@ namespace isobus
 
 					// A reset doesn't end a transfer that is still running. Its data would come from the pool we upload
 					// next and its result would be taken as that pool's, so wait for it to end.
-					if ((waitingForPreviousTransfer || (CurrentObjectPoolUploadState::Uninitialized == currentObjectPoolState)) &&
-					    get_is_transfer_to_vt_in_progress())
-					{
-						waitingForPreviousTransfer = true;
-						currentObjectPoolState = CurrentObjectPoolUploadState::Uninitialized;
-						break;
-					}
 					if (waitingForPreviousTransfer)
 					{
+						if (get_is_transfer_to_vt_in_progress())
+						{
+							break;
+						}
 						// A session reports its result before it ends, so the result is already here
 						waitingForPreviousTransfer = false;
 						currentObjectPoolState = CurrentObjectPoolUploadState::Uninitialized;
@@ -1864,7 +1861,8 @@ namespace isobus
 									}
 									else
 									{
-										// Try this pool again, the next one's transfer would read this one's data
+										// Retry this pool once nothing is in the way, the next one's transfer would read this one's data
+										waitingForPreviousTransfer = true;
 										break;
 									}
 								}
