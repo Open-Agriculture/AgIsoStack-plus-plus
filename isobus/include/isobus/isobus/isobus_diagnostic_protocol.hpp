@@ -46,6 +46,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace isobus
 {
@@ -293,8 +294,8 @@ namespace isobus
 		/// data for all fields. Any additional ECU identification fields defined in the future will be appended at the end.
 		/// @attention Only use HardwareID when not in J1939 mode.
 		/// @param[in] field The field to set
-		/// @param[in] value The string value associated with the ECU ID field. It must not contain the "*" delimiter.
-		/// @returns true if the value was set, false if the field is out of range or the value contains a "*"
+		/// @param[in] value The string value associated with the ECU ID field. It must not contain the "*" delimiter or a control character. HardwareID also excludes "#".
+		/// @returns true if the value was set, false if the field or value is invalid
 		bool set_ecu_id_field(ECUIdentificationFields field, const std::string &value);
 
 		/// @brief Adds a DTC to the active list, or removes one from the active list
@@ -316,21 +317,21 @@ namespace isobus
 		/// type plate of a product. For vehicles, this number can be the same as the VIN. For stand-alone systems, such as VTs,
 		/// this number can be the same as the ECU ID number. The combination of the product identification code and brand shall
 		/// make the product globally unique.
-		/// @param value The ascii product identification code, up to 50 characters long, without a "*"
-		/// @returns true if the value was set, false if the string is too long or contains a "*"
+		/// @param value The ascii product identification code, up to 50 characters long, without a "*" or a control character
+		/// @returns true if the value was set, false if the string is too long or contains a "*" or a control character
 		bool set_product_identification_code(const std::string &value);
 
 		/// @brief Sets the product identification brand used in the diagnostic protocol "Product Identification" message (PGN 0xFC8D)
 		/// @details The product identification brand specifies the brand of a product. The combination of the product ID code and brand
 		/// shall make the product unique in the world.
-		/// @param value The ascii product brand, up to 50 characters long, without a "*"
-		/// @returns true if the value was set, false if the string is too long or contains a "*"
+		/// @param value The ascii product brand, up to 50 characters long, without a "*" or a control character
+		/// @returns true if the value was set, false if the string is too long or contains a "*" or a control character
 		bool set_product_identification_brand(const std::string &value);
 
 		/// @brief Sets the product identification model used in the diagnostic protocol "Product Identification" message (PGN 0xFC8D)
 		/// @details The product identification model specifies a unique product within a brand.
-		/// @param value The ascii model string, up to 50 characters, without a "*"
-		/// @returns true if the value was set, false if the string is too long or contains a "*"
+		/// @param value The ascii model string, up to 50 characters, without a "*" or a control character
+		/// @returns true if the value was set, false if the string is too long or contains a "*" or a control character
 		bool set_product_identification_model(const std::string &value);
 
 		/// @brief Sets the diagnostic protocols that this control function supports in addition to ISO 11783,
@@ -367,9 +368,10 @@ namespace isobus
 		/// field `1` to be "Bootloader v2.00", and it will be transmitted on request as:
 		/// "App v1.00*Bootloader v2.00*" in accordance with ISO 11783-12
 		/// You can clear a field by setting it to "". Cleared fields at the end of the list are removed, so they aren't sent.
-		/// @param[in] index The field index to set, 0 to 249, as the message has at most 250 fields (ISO 11783-12:2019 A.3)
-		/// @param[in] value The software ID string to add. It must not contain the "*" delimiter.
-		/// @returns true if the value was set, false if the index is out of range or the value contains a "*"
+		/// @param[in] index The field index to set, 0 to 124, as the message has at most 125 fields (ISO 11783-12:2019 A.3)
+		/// @param[in] value The software ID string to add. It must not contain the "*" delimiter or a control character.
+		/// @returns true if the value was set, false if the index is out of range, the value contains a "*" or a control character,
+		/// or the software ID would be longer than 200 characters counting the "*" after each field (ISO 11783-12:2019 A.4)
 		bool set_software_id_field(std::uint32_t index, const std::string &value);
 
 		/// @brief Informs the diagnostic protocol that you are going to suspend broadcasts
@@ -383,6 +385,14 @@ namespace isobus
 		bool get_broadcast_state() const;
 
 	private:
+		/// @brief Outcome of processing a batch of pending PGN requests
+		enum class PendingRequestResult
+		{
+			NoRequests, ///< No reply was needed
+			Sent, ///< All replies were accepted for transmission
+			Retry ///< At least one reply still needs to be sent
+		};
+
 		/// @brief Lists the different lamps in J1939-73
 		enum class Lamps
 		{
@@ -474,12 +484,12 @@ namespace isobus
 		void on_address_violation(std::shared_ptr<InternalControlFunction> affectedControlFunction);
 
 		/// @brief Sends a DM1 encoded CAN message
-		/// @returns true if the message was sent, otherwise false
+		/// @returns true if no retry is needed, otherwise false
 		bool send_diagnostic_message_1();
 
 		/// @brief Sends a DM2 encoded CAN message
-		/// @returns true if the message was sent, otherwise false
-		bool send_diagnostic_message_2() const;
+		/// @returns true if no retry is needed, otherwise false
+		bool send_diagnostic_message_2();
 
 		/// @brief Sends a message that identifies which diagnostic protocols are supported
 		/// @returns true if the message was sent, otherwise false
@@ -494,16 +504,28 @@ namespace isobus
 		/// @returns `true` if the message was sent, otherwise `false`
 		bool send_dm13_announce_suspension(std::uint16_t suspendTime_seconds) const;
 
+		/// @brief Remembers who asked for a PGN so the reply can go to them
+		/// @param[in] parameterGroupNumber The requested PGN
+		/// @param[in] destination Who to reply to, or nullptr for the global address
+		void queue_pending_request(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination);
+
+		/// @brief Sends a reply for a PGN to everyone that is waiting for it
+		/// @details A multi-frame reply goes to each requester. Requesters whose send fails stay queued for the retry.
+		/// @param[in] parameterGroupNumber The PGN to send
+		/// @param[in] buffer The message data
+		/// @returns The result of processing the pending requests
+		PendingRequestResult send_to_pending_requesters(std::uint32_t parameterGroupNumber, const std::vector<std::uint8_t> &buffer);
+
 		/// @brief Sends the ECU ID message
-		/// @returns true if the message was sent
+		/// @returns true if no retry is needed, otherwise false
 		bool send_ecu_identification();
 
 		/// @brief Sends the product identification message (PGN 0xFC8D)
-		/// @returns true if the message was sent, otherwise false
+		/// @returns true if no retry is needed, otherwise false
 		bool send_product_identification();
 
 		/// @brief Sends the software ID message
-		/// @returns true if the message was sent, otherwise false
+		/// @returns true if no retry is needed, otherwise false
 		bool send_software_identification();
 
 		/// @brief Processes any DM22 responses from the queue
@@ -540,7 +562,7 @@ namespace isobus
 
 		/// @brief Checks that a value can be used as a field in the identification messages
 		/// @param[in] value The value to check
-		/// @returns true if the value doesn't contain the "*" field delimiter
+		/// @returns true if the value contains neither the "*" field delimiter nor a control character (0x00 to 0x1F, 0x7F to 0x9F)
 		static bool is_valid_identification_field(const std::string &value);
 
 		// @brief Handles PGN requests for the diagnostic protocol
@@ -564,12 +586,13 @@ namespace isobus
 		static void process_flags(std::uint32_t flag, void *parentPointer);
 
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The internal control function that this protocol will send from
-		std::map<std::uint32_t, std::shared_ptr<isobus::ControlFunction>> pendingRequests; ///< Keeps track of pending PGN requests
+		std::map<std::uint32_t, std::vector<std::shared_ptr<isobus::ControlFunction>>> pendingRequests; ///< Keeps track of who is waiting for a reply to each pending PGN request
+		Mutex pendingRequestsMutex; ///< Requests arrive on the network thread and are answered from update()
 		EventCallbackHandle addressViolationEventHandle; ///< Stores the handle from registering for address violation events
 		NetworkType networkType; ///< The diagnostic network type that this protocol will use
 		std::vector<DiagnosticTroubleCode> activeDTCList; ///< Keeps track of all the active DTCs
 		std::vector<DiagnosticTroubleCode> inactiveDTCList; ///< Keeps track of all the previously active DTCs
-		mutable Mutex dtcMutex; ///< mutex to protect DTC data
+		mutable Mutex dtcMutex; ///< Protects the DTC lists, the DM22 response queue and the DM13 broadcast state, which the network thread and the application both use
 		std::vector<DM22Data> dm22ResponseQueue; ///< Maintaining a list of DM22 responses we need to send to allow for retrying in case of Tx failures
 		std::vector<std::string> ecuIdentificationFields; ///< Stores the ECU ID fields so we can transmit them when ECU ID's PGN is requested
 		std::vector<std::string> softwareIdentificationFields; ///< Stores the Software ID fields so we can transmit them when the PGN is requested
