@@ -808,3 +808,234 @@ TEST(DDOP_TESTS, TruncatedDeviceElementIsRejected)
 	DeviceDescriptorObjectPool pool;
 	EXPECT_FALSE(pool.deserialize_binary_object_pool(binaryPool, NAME(0)));
 }
+
+class DDOPConformanceTest : public testing::Test
+{
+protected:
+	static constexpr std::uint16_t ROOT_ELEMENT_ID = 1;
+	static constexpr std::uint16_t FUNCTION_ELEMENT_ID = 2;
+	static constexpr std::uint16_t PROCESS_DATA_ID = 3;
+	static constexpr std::uint16_t PRESENTATION_ID = 4;
+	static constexpr std::array<std::uint8_t, 7> LOCALIZATION_LABEL = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+
+	void add_minimal_pool(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		ASSERT_TRUE(pool.add_device("Dev", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), 0));
+		ASSERT_TRUE(pool.add_device_element("Root", 0, 0, task_controller_object::DeviceElementObject::Type::Device, ROOT_ELEMENT_ID));
+		ASSERT_TRUE(pool.add_device_element("Func", 1, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, FUNCTION_ELEMENT_ID));
+		ASSERT_TRUE(pool.add_device_process_data("PD", 1, PRESENTATION_ID, 1, 1, PROCESS_DATA_ID));
+		ASSERT_TRUE(pool.add_device_value_presentation("", 0, 1.0f, 1, PRESENTATION_ID));
+		element(pool, FUNCTION_ELEMENT_ID)->add_reference_to_child_object(PROCESS_DATA_ID);
+	}
+
+	std::shared_ptr<task_controller_object::DeviceElementObject> element(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t id)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool.get_object_by_id(id));
+	}
+
+	std::shared_ptr<task_controller_object::DeviceValuePresentationObject> presentation(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceValuePresentationObject>(pool.get_object_by_id(PRESENTATION_ID));
+	}
+
+	std::shared_ptr<task_controller_object::DeviceObject> device(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceObject>(pool.get_object_by_id(0));
+	}
+
+	std::vector<std::uint8_t> generate(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		std::vector<std::uint8_t> binary;
+		EXPECT_TRUE(pool.generate_binary_object_pool(binary)) << "generate";
+		return binary;
+	}
+};
+
+TEST_F(DDOPConformanceTest, ObjectIDRepeatedInOneTransferIsRejected)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto binary = generate(pool);
+	auto presentationRecord = pool.get_object_by_id(PRESENTATION_ID)->get_binary_object();
+	binary.insert(binary.end(), presentationRecord.begin(), presentationRecord.end());
+	DeviceDescriptorObjectPool parsedPool;
+	EXPECT_FALSE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+
+	auto deviceRecord = pool.get_object_by_id(0)->get_binary_object();
+	auto twoDevices = deviceRecord;
+	twoDevices.insert(twoDevices.end(), deviceRecord.begin(), deviceRecord.end());
+	DeviceDescriptorObjectPool secondParsedPool;
+	EXPECT_FALSE(secondParsedPool.deserialize_binary_object_pool(twoDevices, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, ObjectInALaterTransferReplacesTheSameID)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	ASSERT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	const auto sizeBefore = parsedPool.size();
+
+	auto replacement = task_controller_object::DeviceValuePresentationObject("", 0, 1.0f, 3, PRESENTATION_ID).get_binary_object();
+	EXPECT_TRUE(parsedPool.deserialize_binary_object_pool(replacement, NAME(0)));
+	EXPECT_EQ(sizeBefore, parsedPool.size());
+	EXPECT_EQ(3, presentation(parsedPool)->get_number_of_decimals());
+}
+
+TEST_F(DDOPConformanceTest, OnlyTheDeviceObjectHasIDZero)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto deviceRecord = pool.get_object_by_id(0)->get_binary_object();
+	deviceRecord[3] = 1;
+	deviceRecord[4] = 0;
+	DeviceDescriptorObjectPool deviceWithNonZeroID;
+	EXPECT_FALSE(deviceWithNonZeroID.deserialize_binary_object_pool(deviceRecord, NAME(0)));
+
+	auto elementRecord = pool.get_object_by_id(ROOT_ELEMENT_ID)->get_binary_object();
+	elementRecord[3] = 0;
+	elementRecord[4] = 0;
+	DeviceDescriptorObjectPool elementWithZeroID;
+	EXPECT_FALSE(elementWithZeroID.deserialize_binary_object_pool(elementRecord, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, DeviceElementWithMoreThan255ChildrenParses)
+{
+	constexpr std::uint16_t MANY_CHILDREN_ELEMENT_ID = 5;
+	constexpr std::uint16_t FIRST_CHILD_ID = 100;
+	constexpr std::uint16_t NUMBER_OF_CHILDREN = 300;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Many", 2, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, MANY_CHILDREN_ELEMENT_ID));
+	for (std::uint16_t i = 0; i < NUMBER_OF_CHILDREN; i++)
+	{
+		ASSERT_TRUE(pool.add_device_process_data("", 1, NULL_OBJECT_ID, 1, 1, FIRST_CHILD_ID + i));
+		element(pool, MANY_CHILDREN_ELEMENT_ID)->add_reference_to_child_object(FIRST_CHILD_ID + i);
+	}
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	ASSERT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	EXPECT_EQ(NUMBER_OF_CHILDREN, element(parsedPool, MANY_CHILDREN_ELEMENT_ID)->get_number_child_objects());
+}
+
+TEST_F(DDOPConformanceTest, DesignatorLimitIs128Bytes)
+{
+	std::string designator;
+	for (std::size_t i = 0; i < task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH; i++)
+	{
+		designator += "\xF0\x9F\x8C\xBE";
+	}
+	ASSERT_EQ(task_controller_object::Object::MAX_DESIGNATOR_LENGTH, designator.size());
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	pool.get_object_by_id(0)->set_designator(designator);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(designator);
+	presentation(pool)->set_designator(designator);
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	ASSERT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	EXPECT_EQ(designator, parsedPool.get_object_by_id(0)->get_designator());
+	EXPECT_EQ(designator, element(parsedPool, FUNCTION_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(designator, presentation(parsedPool)->get_designator());
+
+	auto elementRecord = pool.get_object_by_id(FUNCTION_ELEMENT_ID)->get_binary_object();
+	elementRecord.insert(elementRecord.begin() + 7, 'a');
+	elementRecord[6] = static_cast<std::uint8_t>(task_controller_object::Object::MAX_DESIGNATOR_LENGTH + 1);
+	DeviceDescriptorObjectPool tooLongPool;
+	EXPECT_FALSE(tooLongPool.deserialize_binary_object_pool(elementRecord, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, FailedRedefinitionKeepsOldObject)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	presentation(pool)->set_designator("Unit");
+	presentation(pool)->set_scale(2.5f);
+	const auto sizeBefore = pool.size();
+
+	auto truncatedRecord = task_controller_object::DeviceValuePresentationObject("Other", 0, 1.0f, 3, PRESENTATION_ID).get_binary_object();
+	truncatedRecord.pop_back();
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(truncatedRecord, NAME(0)));
+
+	ASSERT_EQ(sizeBefore, pool.size());
+	ASSERT_NE(nullptr, pool.get_object_by_id(PRESENTATION_ID));
+	EXPECT_EQ("Unit", presentation(pool)->get_designator());
+	EXPECT_FLOAT_EQ(2.5f, presentation(pool)->get_scale());
+}
+
+TEST_F(DDOPConformanceTest, NameMismatchDoesNotReplaceDevice)
+{
+	constexpr std::uint64_t CLIENT_NAME = 0x1234;
+	constexpr std::uint64_t OTHER_NAME = 0x5678;
+
+	DeviceDescriptorObjectPool pool;
+	ASSERT_TRUE(pool.add_device("Dev", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), CLIENT_NAME));
+
+	auto otherDeviceRecord = task_controller_object::DeviceObject("Other", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), OTHER_NAME, true).get_binary_object();
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(otherDeviceRecord, NAME(CLIENT_NAME)));
+	ASSERT_NE(nullptr, pool.get_object_by_id(0));
+	EXPECT_EQ("Dev", device(pool)->get_designator());
+}
+
+TEST_F(DDOPConformanceTest, ParserRejectsLongDesignatorBelowVersion4)
+{
+	DeviceDescriptorObjectPool version4Pool;
+	add_minimal_pool(version4Pool);
+	ASSERT_TRUE(version4Pool.add_device_element(std::string(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH + 1, 'a'), 3, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, 5));
+	auto longElementRecord = version4Pool.get_object_by_id(5)->get_binary_object();
+
+	DeviceDescriptorObjectPool version3Pool(3);
+	EXPECT_FALSE(version3Pool.deserialize_binary_object_pool(longElementRecord, NAME(0)));
+
+	DeviceDescriptorObjectPool secondVersion4Pool;
+	EXPECT_TRUE(secondVersion4Pool.deserialize_binary_object_pool(longElementRecord, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, ReplacedDeviceObjectKeepsItsPosition)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto replacement = task_controller_object::DeviceObject("Other", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), 0, true).get_binary_object();
+	ASSERT_TRUE(pool.deserialize_binary_object_pool(replacement, NAME(0)));
+	EXPECT_EQ("Other", device(pool)->get_designator());
+
+	auto binary = generate(pool);
+	ASSERT_GE(binary.size(), 3U);
+	EXPECT_EQ('D', binary[0]);
+	EXPECT_EQ('V', binary[1]);
+	EXPECT_EQ('C', binary[2]);
+}
+
+TEST_F(DDOPConformanceTest, FailedTransferRestoresTheWholePool)
+{
+	constexpr std::uint16_t ADDED_PRESENTATION_ID = 9;
+	constexpr std::uint16_t TRUNCATED_PRESENTATION_ID = 10;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	const auto sizeBefore = pool.size();
+
+	auto transfer = task_controller_object::DeviceValuePresentationObject("New", 0, 4.0f, 3, PRESENTATION_ID).get_binary_object();
+	auto added = task_controller_object::DeviceValuePresentationObject("", 0, 1.0f, 1, ADDED_PRESENTATION_ID).get_binary_object();
+	auto truncated = task_controller_object::DeviceValuePresentationObject("", 0, 1.0f, 1, TRUNCATED_PRESENTATION_ID).get_binary_object();
+	truncated.pop_back();
+	transfer.insert(transfer.end(), added.begin(), added.end());
+	transfer.insert(transfer.end(), truncated.begin(), truncated.end());
+
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(transfer, NAME(0)));
+	EXPECT_EQ(sizeBefore, pool.size());
+	EXPECT_EQ(nullptr, pool.get_object_by_id(ADDED_PRESENTATION_ID));
+	EXPECT_EQ(nullptr, pool.get_object_by_id(TRUNCATED_PRESENTATION_ID));
+	EXPECT_EQ("", presentation(pool)->get_designator());
+	EXPECT_FLOAT_EQ(1.0f, presentation(pool)->get_scale());
+	EXPECT_EQ(1, presentation(pool)->get_number_of_decimals());
+}
