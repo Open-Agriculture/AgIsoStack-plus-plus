@@ -3523,6 +3523,16 @@ namespace isobus
 		/// @param[in] newValidationType The validation type
 		void set_validation_type(ValidationType newValidationType);
 
+		/// @brief Checks a character against the validation string and the validation type.
+		/// @details The validation string is an 8-bit string, so the character is compared as an 8-bit
+		/// character code in the same encoding as the Input String value (ISO 11783-6 B.14.5).
+		/// If the validation type is "valid characters are listed", a character is valid when it is in
+		/// the validation string. If it is "invalid characters are listed", a character is valid when
+		/// it is not in the validation string.
+		/// @param[in] character The 8-bit character code to check
+		/// @returns `true` if the operator may enter the character into the Input String
+		bool is_character_valid(std::uint8_t character) const;
+
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 6; ///< The fewest bytes of IOP data that can represent this object
 
@@ -3595,6 +3605,8 @@ namespace isobus
 		std::uint8_t get_number_of_code_planes() const;
 
 		/// @brief Sets the number of code planes in this extended input attributes object
+		/// @details Code planes beyond the new number are removed. Added code planes have no character
+		/// ranges and code plane number 0, so prefer add_character_range() to build the list.
 		/// @param[in] value The new number of code planes
 		void set_number_of_code_planes(std::uint8_t value);
 
@@ -3606,15 +3618,51 @@ namespace isobus
 		/// @param[in] value The validation type
 		void set_validation_type(ValidationType value);
 
-		/// @todo Finish ExtendedInputAttributes implementation
+		/// @brief A range of characters in one code plane, from the first to the last character inclusive
+		struct CharacterRange
+		{
+			std::uint16_t firstCharacter; ///< First character of the range (lower 16 bits of the code point)
+			std::uint16_t lastCharacter; ///< Last character of the range (lower 16 bits of the code point)
+		};
+
+		/// @brief Adds a character range to a code plane, creating the code plane if it is not listed yet
+		/// @details If the first character is greater than the last character, the two are swapped.
+		/// @param[in] codePlane The code plane number (0 to 16), the upper bits of the code point
+		/// @param[in] firstCharacter The first character of the range in the code plane
+		/// @param[in] lastCharacter The last character of the range in the code plane
+		void add_character_range(std::uint8_t codePlane, std::uint16_t firstCharacter, std::uint16_t lastCharacter);
+
+		/// @brief Returns the code plane number of a code plane by its position in this object
+		/// @param[in] index The position of the code plane, less than get_number_of_code_planes()
+		/// @returns The code plane number, or 0 if the index is out of range
+		std::uint8_t get_code_plane_number(std::uint8_t index) const;
+
+		/// @brief Returns the character ranges listed for a code plane
+		/// @param[in] codePlane The code plane number (0 to 16)
+		/// @returns The character ranges of that code plane, empty if the code plane is not listed
+		std::vector<CharacterRange> get_character_ranges(std::uint8_t codePlane) const;
+
+		/// @brief Checks a character against the character ranges and the validation type.
+		/// @details If the validation type is "valid characters are listed", a character is valid when it
+		/// lies in one of the ranges of its code plane. If it is "invalid characters are listed", a character
+		/// is valid when it lies in none of them (ISO 11783-6 B.14.6).
+		/// @param[in] codePlane The code plane of the character (0 for characters 0x0000 to 0xFFFF)
+		/// @param[in] character The character within the code plane (lower 16 bits of the code point)
+		/// @returns `true` if the operator may enter the character into the Input String
+		bool is_character_valid(std::uint8_t codePlane, std::uint16_t character) const;
+
+		/// @brief Checks a Unicode code point against the character ranges and the validation type.
+		/// @details The code plane is the code point shifted right by 16 bits.
+		/// @param[in] codePoint The Unicode code point to check (0 to 0x10FFFF)
+		/// @returns `true` if the operator may enter the character into the Input String
+		bool is_code_point_valid(std::uint32_t codePoint) const;
 
 	private:
-		/// @brief Stores data for a code plane (for utf-16 strings)
-		class CodePlane
+		/// @brief Stores the character ranges of one code plane (for UTF-16 strings)
+		struct CodePlane
 		{
-		public:
-			std::vector<std::vector<wchar_t>> characterRanges; ///< A list of character ranges for this code plane
-			std::uint8_t numberOfCharacterRanges; ///< The number of expected character ranges for this code plane
+			std::vector<CharacterRange> characterRanges; ///< The character ranges listed for this code plane
+			std::uint8_t number = 0; ///< The code plane number (0 to 16)
 		};
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
 

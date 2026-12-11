@@ -26,11 +26,16 @@ namespace isobus
 	/// whose `serial` matches. `name` alone can change, for example when adapters are plugged in in
 	/// another order. If a plugin can't tell the channels of a multi-channel adapter apart, they share a
 	/// serial, so match on `serial` together with `name` then.
+	///
+	/// A virtual channel, like Kvaser's, has no serial, and a real channel whose serial can't be read
+	/// has none either. Check `isVirtual` to tell them apart, so that a saved virtual channel is only
+	/// ever matched with a virtual channel and never opens a real bus.
 	struct CANDeviceInfo
 	{
 		std::string name; ///< What to pass to the plugin to open the channel, like "can0" for SocketCAN. Plugin-specific.
 		std::string serial; ///< Identifies the adapter, and if the plugin can tell, the channel, across restarts. Empty if unknown.
 		std::string description; ///< Human readable description, like the USB product name, or empty if unknown
+		bool isVirtual = false; ///< `true` if the plugin knows the channel is virtual, not connected to a real bus
 	};
 
 	//================================================================================================

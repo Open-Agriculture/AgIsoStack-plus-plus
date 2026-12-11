@@ -48,13 +48,15 @@ namespace isobus
 		std::string get_name() const override;
 
 		/// @brief Returns if the connection with the hardware is valid
-		/// @returns `true` if connected, `false` if not connected
+		/// @returns `true` if connected, `false` if not connected or if reading failed since open(), typically because the device was unplugged
 		bool get_is_valid() const override;
 
 		/// @brief Closes the connection to the hardware
 		void close() override;
 
 		/// @brief Connects to the channel you specified in the constructor or with reconfigure()
+		/// @details Does nothing if the channel is already open, unless reading failed since, typically because the
+		/// device was unplugged: then the old handles are closed and the channel is opened again, without close() first.
 		void open() override;
 
 		/// @brief Returns why the last call to open() failed
@@ -91,10 +93,12 @@ namespace isobus
 
 		/// @brief Lists the CAN channels CANlib currently knows about, including Kvaser's virtual channels
 		/// @details `name` is the CANlib channel number as text, like "0". It can change when devices are
-		/// plugged in or removed. `serial` is the EAN and the serial number of the device, like
-		/// "73-30130-01536-8/26840". The channels of a device share them, so for every channel but the
+		/// plugged in or removed, so do not keep it: to open a saved device, look its `serial` up in a fresh
+		/// listing and pass that entry's `name` right before open(). `serial` is the EAN and the serial
+		/// number of the device, like "73-30130-01536-8/26840". The channels of a device share them, so for every channel but the
 		/// first the channel on the device is appended, like "73-30130-01536-8/26840:1" for the second one.
-		/// `serial` is empty for virtual channels. `description` is the name CANlib gives to the channel,
+		/// Virtual channels have `isVirtual` set and an empty `serial`. A real channel whose serial can't be read
+		/// has an empty `serial` too, but never `isVirtual`. `description` is the name CANlib gives to the channel,
 		/// like "Kvaser Leaf Light v2 #0 (Channel 0)".
 		/// CANlib is asked to look for newly connected devices first, so this can be called again after
 		/// plugging in a device. Returns an empty list if CANlib is not available.
@@ -118,7 +122,7 @@ namespace isobus
 		std::atomic_bool isOpen{ false }; ///< `true` while the channel is open and on bus
 		std::uint32_t lastTimestamp = 0; ///< The last 32 bit microsecond timestamp read, to detect when it wraps
 		std::uint64_t timestampWraps = 0; ///< How many times the 32 bit timestamp has wrapped
-		int lastReadStatus = 0; ///< The CANlib status of the last read, so a read error is logged once instead of for every read
+		std::atomic_bool readFailed{ false }; ///< `true` once reading failed, typically because the device was unplugged
 		std::string lastError; ///< Why the last open() failed
 	};
 }

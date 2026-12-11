@@ -3,6 +3,7 @@
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/hardware_integration/vector_asc_logger.hpp"
 #include "isobus/hardware_integration/virtual_can_plugin.hpp"
+#include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/system_timing.hpp"
 
 #ifdef ISOBUS_SOCKETCAN_AVAILABLE
@@ -450,6 +451,59 @@ TEST(HARDWARE_INTERFACE_TESTS, StopSetsStartedFalseInNonThreadingMode)
 	CANHardwareInterface::stop();
 	EXPECT_FALSE(CANHardwareInterface::is_running());
 }
+
+#ifndef DISABLE_CAN_STACK_LOGGER
+namespace
+{
+	class TransmitErrorCounter : public CANStackLogger
+	{
+	public:
+		void sink_CAN_stack_log(LoggingLevel, const std::string &text) override
+		{
+			if (std::string::npos != text.find("Cannot transmit message before interface is started"))
+			{
+				count++;
+			}
+		}
+
+		int count = 0;
+	};
+}
+
+TEST(HARDWARE_INTERFACE_TESTS, TransmitBeforeStartIsLoggedOncePerStop)
+{
+	TransmitErrorCounter logger;
+	CANStackLogger::set_can_stack_logger_sink(&logger);
+	CANStackLogger::set_log_level(CANStackLogger::LoggingLevel::Error);
+
+	auto device = std::make_shared<VirtualCANPlugin>();
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+	CANHardwareInterface::start();
+	CANHardwareInterface::stop();
+
+	CANMessageFrame frame = {};
+	frame.channel = 0;
+
+	// Applications keep sending periodic messages after the interface stopped, for example when the adapter was unplugged
+	for (int i = 0; i < 3; i++)
+	{
+		EXPECT_FALSE(CANHardwareInterface::transmit_can_frame(frame));
+	}
+	EXPECT_EQ(1, logger.count);
+
+	// After the next start and stop, it is logged again
+	CANHardwareInterface::assign_can_channel_frame_handler(0, device);
+	CANHardwareInterface::start();
+	CANHardwareInterface::stop();
+	EXPECT_FALSE(CANHardwareInterface::transmit_can_frame(frame));
+	EXPECT_FALSE(CANHardwareInterface::transmit_can_frame(frame));
+	EXPECT_EQ(2, logger.count);
+
+	CANStackLogger::set_can_stack_logger_sink(nullptr);
+	CANStackLogger::set_log_level(CANStackLogger::LoggingLevel::Info);
+}
+#endif
 
 TEST(HARDWARE_INTERFACE_TESTS, VerifyStartedFlagBehaviorInNonThreadingMode)
 {

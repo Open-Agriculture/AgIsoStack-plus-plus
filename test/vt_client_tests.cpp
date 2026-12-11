@@ -154,6 +154,7 @@ public:
 		VirtualTerminalClient::process_command_queue();
 	}
 
+	using VirtualTerminalClient::commandQueue;
 	using VirtualTerminalClient::connectedVTVersion;
 	using VirtualTerminalClient::pendingExtendedVersionDeletes;
 	using VirtualTerminalClient::state;
@@ -1273,6 +1274,22 @@ TEST_F(VirtualTerminalTest, SendDrawPolygonWritesEveryPoint)
 		0x00
 	};
 	EXPECT_EQ(expected, clientUnderTest.test_wrapper_take_queued_command());
+}
+
+TEST_F(VirtualTerminalTest, QueuedGraphicsContextCommandsAreAllKeptInOrder)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+
+	ASSERT_TRUE(clientUnderTest.send_set_graphics_cursor(1234, 0, 0));
+	ASSERT_TRUE(clientUnderTest.send_draw_line(1234, 10, 0));
+	ASSERT_TRUE(clientUnderTest.send_set_graphics_cursor(1234, 0, 5));
+	ASSERT_TRUE(clientUnderTest.send_draw_line(1234, 10, 0));
+
+	ASSERT_EQ(4u, clientUnderTest.commandQueue.size());
+	EXPECT_EQ(0, clientUnderTest.commandQueue[0].data[6]);
+	EXPECT_EQ(static_cast<std::uint8_t>(VirtualTerminalBase::GraphicsContextSubCommandID::DrawLine), clientUnderTest.commandQueue[1].data[3]);
+	EXPECT_EQ(5, clientUnderTest.commandQueue[2].data[6]);
+	EXPECT_EQ(static_cast<std::uint8_t>(VirtualTerminalBase::GraphicsContextSubCommandID::DrawLine), clientUnderTest.commandQueue[3].data[3]);
 }
 
 TEST_F(VirtualTerminalTest, SendExecuteMacroSendsAOneByteId)

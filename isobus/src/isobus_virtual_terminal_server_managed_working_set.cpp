@@ -194,6 +194,7 @@ namespace isobus
 	{
 		// Merged into the current object tree, so objects added to it while the thread ran stay.
 		// The parsed objects are in ID order, so replacedObjects stays sorted.
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		replacedObjects.clear();
 		for (const auto &object : objectPoolParser->get_object_tree())
 		{
@@ -297,15 +298,30 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::clear_object_pool_data(CANLibBadge<VirtualTerminalServer>)
 	{
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
+		// A new object pool starts with the default colour mapping (ISO 11783-6:2018 B.17)
+		reset_colour_map();
 		workingSetID = NULL_OBJECT_ID;
 		focusedObject.store(NULL_OBJECT_ID);
 		openForInputObject.store(NULL_OBJECT_ID);
 		set_object_pool_faulting_object_id(NULL_OBJECT_ID);
 		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
 		objectPoolTransferDropped = false;
+
+		// A new object pool needs a new Preferred Assignment (ISO 11783-6 J.7.7)
+		{
+			const std::lock_guard<std::mutex> auxiliaryLock(auxiliaryControlMutex);
+			preferredAuxiliaryAssignments.clear();
+			wasPreferredAssignmentReceived = false;
+		}
+	}
+
+	std::unique_lock<std::mutex> VirtualTerminalServerManagedWorkingSet::lock_object_tree()
+	{
+		return std::unique_lock<std::mutex>(objectTreeMutex);
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_transfer_dropped()
@@ -351,6 +367,44 @@ namespace isobus
 	std::uint32_t VirtualTerminalServerManagedWorkingSet::get_auxiliary_input_maintenance_timestamp_ms() const
 	{
 		return auxiliaryInputMaintenanceMessageTimestamp_ms;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::set_auxiliary_input_maintenance_status(std::uint16_t modelIdentificationCode, bool ready)
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		auxiliaryInputModelIdentificationCode = modelIdentificationCode;
+		isAuxiliaryInputReady = ready;
+	}
+
+	std::uint16_t VirtualTerminalServerManagedWorkingSet::get_auxiliary_input_model_identification_code() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return auxiliaryInputModelIdentificationCode;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_is_auxiliary_input_ready() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return isAuxiliaryInputReady;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::set_preferred_auxiliary_assignments(const std::vector<PreferredAuxiliaryAssignment> &assignments, CANLibBadge<VirtualTerminalServer>)
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		preferredAuxiliaryAssignments = assignments;
+		wasPreferredAssignmentReceived = true;
+	}
+
+	std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> VirtualTerminalServerManagedWorkingSet::get_preferred_auxiliary_assignments() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return preferredAuxiliaryAssignments;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_was_preferred_assignment_received() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return wasPreferredAssignmentReceived;
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::request_deletion()
