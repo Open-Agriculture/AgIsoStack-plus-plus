@@ -2162,6 +2162,53 @@ public:
 	bool queuedWhileVirtualRan = false;
 };
 
+TEST_F(TaskControllerServerTest, StatusMessageIsSentOnAFixedTwoSecondGrid)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::stop();
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x92, 0, time_source);
+
+	DerivedTcServer server(internalECU,
+	                       4,
+	                       255,
+	                       16,
+	                       TaskControllerOptions()
+	                         .with_documentation()
+	                         .with_implement_section_control());
+	server.initialize();
+
+	// Runs update() after the given delay and tells whether it sent a TC status message
+	const auto status_sent_after_ms = [this, &server, &testPlugin](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundStatus = false;
+		time_source.simulate_delay_ms(delay_ms);
+		server.update();
+		CANHardwareInterface::update();
+		while (testPlugin.read_frame(frame, 10))
+		{
+			foundStatus |= (0xFE == frame.data[0]);
+		}
+		return foundStatus;
+	};
+
+	// After a long pause, the grid starts at this status message (time S)
+	EXPECT_TRUE(status_sent_after_ms(5000));
+	// update() runs 10 ms late, which must not move the grid: S + 2000 ms
+	EXPECT_TRUE(status_sent_after_ms(2010));
+	// Not yet due at S + 3990 ms
+	EXPECT_FALSE(status_sent_after_ms(1980));
+	// Due at S + 4000 ms, sent 10 ms late
+	EXPECT_TRUE(status_sent_after_ms(20));
+	// The next one is still due at S + 6000 ms, not 2000 ms after the late send
+	EXPECT_TRUE(status_sent_after_ms(1990));
+}
+
 TEST_F(TaskControllerServerTest, MessageCanBeQueuedWhileAVirtualRuns)
 {
 	CANHardwareInterface::set_number_of_can_channels(1);
