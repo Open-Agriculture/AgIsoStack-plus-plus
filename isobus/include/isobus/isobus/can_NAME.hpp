@@ -10,6 +10,7 @@
 #ifndef CAN_NAME_HPP
 #define CAN_NAME_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <tuple>
 
@@ -516,6 +517,31 @@ namespace isobus
 
 	private:
 		std::uint64_t rawName; ///< A raw, 64 bit NAME encoded with all NAMEParameters
+	};
+
+	//================================================================================================
+	/// @class NAMEHexString
+	///
+	/// @brief A raw 64 bit NAME written as 16 lower case hexadecimal digits, for log messages.
+	/// @details Print it with "%s" instead of printing the NAME with "%016llx". Some C libraries,
+	/// such as newlib-nano, have no long long support in printf: they print "%016llx" as text and
+	/// read the arguments after it from the wrong place. The text is kept in the object, so a
+	/// temporary can be passed to a log call: `LOG_INFO("%s", NAMEHexString(name).c_str());`
+	//================================================================================================
+	class NAMEHexString
+	{
+	public:
+		/// @brief Writes a raw NAME as hexadecimal digits
+		/// @param[in] rawNAME The raw, encoded 64 bit NAME
+		explicit NAMEHexString(std::uint64_t rawNAME);
+
+		/// @brief Returns the NAME as a null terminated string of 16 hexadecimal digits
+		/// @returns The NAME as a null terminated string of 16 hexadecimal digits
+		const char *c_str() const;
+
+	private:
+		static constexpr std::size_t NUMBER_OF_DIGITS = 16; ///< A 64 bit NAME has 16 hexadecimal digits
+		char text[NUMBER_OF_DIGITS + 1]; ///< The digits and the null terminator
 	};
 } // namespace isobus
 
