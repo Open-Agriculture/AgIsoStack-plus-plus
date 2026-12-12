@@ -178,6 +178,7 @@ namespace isobus
 
 		// Check if we should send a status message
 		bool shouldSendStatus = false;
+		bool isPeriodicStatus = false;
 		std::uint32_t timeSinceLastStatus_ms = SystemTiming::get_timestamp_ms() - lastStatusMessageTimestamp_ms;
 
 		if (statusUpdatePending)
@@ -195,12 +196,30 @@ namespace isobus
 			if (timeSinceLastStatus_ms >= STATUS_MESSAGE_RATE_MS)
 			{
 				shouldSendStatus = true;
+				isPeriodicStatus = true;
 			}
 		}
 
 		if (shouldSendStatus && send_status_message())
 		{
-			lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			if (isPeriodicStatus)
+			{
+				// Keep a fixed grid, so the period does not grow by the latency of each update() call.
+				// After a pause of more than one period, the grid starts again from now.
+				const std::uint32_t elapsed_ms = SystemTiming::get_time_elapsed_ms(lastStatusMessageTimestamp_ms);
+				if (elapsed_ms < (2 * STATUS_MESSAGE_RATE_MS))
+				{
+					lastStatusMessageTimestamp_ms += STATUS_MESSAGE_RATE_MS;
+				}
+				else
+				{
+					lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+				}
+			}
+			else
+			{
+				lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			}
 		}
 
 		// Remove any clients that have timed out.
