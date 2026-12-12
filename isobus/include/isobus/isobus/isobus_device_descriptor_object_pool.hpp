@@ -126,10 +126,10 @@ namespace isobus
 		/// @brief Attempts to take a binary object pool and convert it back into
 		/// C++ objects. The object's will be added to the list of objects,
 		/// or replaced if an object already exists with the same identifier.
-		/// of a DDOP captured in a CAN log, for example.
 		/// @param binaryPool The binary object pool, as an array of bytes.
 		/// @param clientNAME The ISO NAME of the source ECU for this DDOP, or NAME(0) to ignore checking against actual ECU NAME
 		/// @returns True if the object pool was successfully deserialized, otherwise false.
+		/// @details A replaced object keeps its position. If this returns false, the pool is restored to how it was before the call.
 		/// @note This only means that the pool was deserialized. It does not mean that the
 		/// relationship between objects is valid. You may have to do additional
 		/// checking on the pool before using it.
@@ -144,6 +144,7 @@ namespace isobus
 		/// @param binaryPoolSizeBytes The size of the DDOP to process in bytes.
 		/// @param clientNAME The ISO NAME of the source ECU for this DDOP, or NAME(0) to ignore checking against actual ECU NAME
 		/// @returns True if the object pool was successfully deserialized, otherwise false.
+		/// @details A replaced object keeps its position. If this returns false, the pool is restored to how it was before the call.
 		/// @note This only means that the pool was deserialized. It does not mean that the
 		/// relationship between objects is valid. You may have to do additional
 		/// checking on the pool before using it.
