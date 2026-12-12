@@ -820,6 +820,33 @@ TEST_F(VirtualTerminalTest, AuxiliaryMaintenanceReadinessFollowsPoolStates)
 	EXPECT_EQ(0, failedLoadMaintenance->data[3]);
 }
 
+TEST_F(VirtualTerminalTest, AuxiliaryMaintenanceIsSentOnAFixedGrid)
+{
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	client.set_auxiliary_input_model_identification_code(0x3344);
+	client.add_auxiliary_input_object_id(0x1234);
+	client.initialize(false);
+	// Runs update() after the given delay and tells whether it sent an Auxiliary Input Type 2 Maintenance message
+	const auto maintenance_sent_after_ms = [&](std::uint32_t delay_ms) {
+		time_source.update_for_ms(delay_ms);
+		client.update();
+		const auto frames = auxiliary_frames(can.vt);
+		return std::any_of(frames.begin(), frames.end(), [](const CANMessageFrame &frame) {
+			return (CANIdentifier(frame.identifier).get_parameter_group_number() == 0xE700) && (frame.data[0] == 0x23);
+		});
+	};
+
+	// After a long pause, the grid starts at this message (time S)
+	EXPECT_TRUE(maintenance_sent_after_ms(1000));
+	// update() runs 10 ms late, which must not move the grid: S + 100 ms
+	EXPECT_TRUE(maintenance_sent_after_ms(110));
+	// Not yet due at S + 190 ms
+	EXPECT_FALSE(maintenance_sent_after_ms(80));
+	// Still due at S + 200 ms, not 100 ms after the late message
+	EXPECT_TRUE(maintenance_sent_after_ms(10));
+}
+
 TEST_F(VirtualTerminalTest, EmptyPreferredAssignmentWaitsForCorrectVTResponse)
 {
 	AuxiliaryTestCAN can(time_source);
