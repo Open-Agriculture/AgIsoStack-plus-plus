@@ -685,6 +685,11 @@ namespace isobus
 		return onMaskLockEventDispatcher;
 	}
 
+	EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &VirtualTerminalServer::get_on_user_layout_hide_show_response_event_dispatcher()
+	{
+		return onUserLayoutHideShowResponseEventDispatcher;
+	}
+
 	bool VirtualTerminalServer::get_is_mask_locked(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t maskObjectID) const
 	{
 		return std::any_of(maskLocks.begin(), maskLocks.end(), [&workingSet, maskObjectID](const MaskLock &lock) {
@@ -4257,13 +4262,28 @@ namespace isobus
 			case Function::VTChangeStringValueMessage:
 			case Function::VTControlAudioSignalTerminationMessage:
 			case Function::VTChangeSoftKeyMaskMessage: // The VT Change Soft Key Mask response of the working set (H.17)
-			case Function::VTOnUserLayoutHideShowMessage:
 			case Function::AuxiliaryAssignmentTypeOneCommand:
 			case Function::AuxiliaryAssignmentTypeTwoCommand:
 			case Function::AuxiliaryInputStatusTypeTwoEnableCommand:
 			case Function::AuxiliaryInputTypeTwoStatusMessage:
 			{
 				// Todo, do something with the responses
+			}
+			break;
+
+			case Function::VTOnUserLayoutHideShowMessage: // The response of the working set, with the states it accepts (H.21)
+			{
+				const std::uint16_t objectID = get_little_endian_uint16(data, 1);
+				const std::uint16_t secondObjectID = get_little_endian_uint16(data, 4);
+
+				if (NULL_OBJECT_ID != objectID)
+				{
+					onUserLayoutHideShowResponseEventDispatcher.call(managedWorkingSet, objectID, 0 != (data[3] & 0x01));
+				}
+				if (NULL_OBJECT_ID != secondObjectID)
+				{
+					onUserLayoutHideShowResponseEventDispatcher.call(managedWorkingSet, secondObjectID, 0 != (data[6] & 0x01));
+				}
 			}
 			break;
 
@@ -4972,6 +4992,45 @@ namespace isobus
 			else if (get_version() >= VTVersion::Version4)
 			{
 				buffer[5] = static_cast<std::uint8_t>(touchState);
+			}
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_user_layout_hide_show(std::shared_ptr<ControlFunction> destination,
+	                                                       std::uint16_t objectID,
+	                                                       bool shown,
+	                                                       std::uint16_t secondObjectID,
+	                                                       bool secondShown)
+	{
+		bool retVal = false;
+
+		if ((nullptr != destination) && (get_version() >= VTVersion::Version4))
+		{
+			// The state of a NULL second object is 0 (ISO 11783-6:2018 H.20)
+			const bool isSecondObjectShown = (NULL_OBJECT_ID != secondObjectID) && secondShown;
+			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::VTOnUserLayoutHideShowMessage),
+				get_low_byte(objectID),
+				get_high_byte(objectID),
+				static_cast<std::uint8_t>(shown ? 0x01 : 0x00),
+				get_low_byte(secondObjectID),
+				get_high_byte(secondObjectID),
+				static_cast<std::uint8_t>(isSecondObjectShown ? 0x01 : 0x00),
+				0xFF
+			};
+
+			if (get_version() >= VTVersion::Version6)
+			{
+				buffer[7] = static_cast<std::uint8_t>((userLayoutHideShowTransactionNumber << 4) | 0x0F);
+				userLayoutHideShowTransactionNumber = (userLayoutHideShowTransactionNumber + 1) & 0x0F;
 			}
 
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
