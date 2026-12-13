@@ -249,13 +249,13 @@ TEST(DDOP_TESTS, DeviceTests)
 
 	EXPECT_EQ(true, testDDOPVersion4.add_device("This is an even longer designator that should get truncated ideally to 128 characters in length but in reality not very many TCs will support this kind of long designator", "1.0.0", "198sdbfaysdfafg987egrn9a87werhiyuawn23", "I++1.0", testLanguageInterface.get_localization_raw_data(), veryLongExtendedStructureLabel, 0));
 
-	// Test that the Device Designator was truncated to 128
+	// Test that the Device Designator was truncated to 32 characters
 	tempPD = testDDOPVersion4.get_object_by_id(0);
 	ASSERT_NE(nullptr, tempPD);
-	EXPECT_EQ(128, tempPD->get_designator().size());
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
-	// Test the serial number that is longer than 32 bytes is working
-	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 38);
+	// Test the serial number was truncated to 32 characters
+	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 32);
 
 	// Test structure label is truncated and not empty
 	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_extended_structure_label().size(), 32);
@@ -263,18 +263,18 @@ TEST(DDOP_TESTS, DeviceTests)
 	// Add an extended structure label to this one
 	std::vector<std::uint8_t> testExtendedLabel = { 'T', 'E', 'S', 'T' };
 
-	EXPECT_EQ(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should warn the user but be tolerated", "1.0.0", "1211111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111113", "I++1.0", testLanguageInterface.get_localization_raw_data(), testExtendedLabel, 0));
+	EXPECT_EQ(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should be truncated", "1.0.0", "1211111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111113", "I++1.0", testLanguageInterface.get_localization_raw_data(), testExtendedLabel, 0));
 
-	// Test that the Device Designator allowed
+	// Test that the Device Designator was truncated to 32 characters
 	tempPD = testDDOPVersion4_2.get_object_by_id(0);
 	ASSERT_NE(nullptr, tempPD);
-	EXPECT_EQ(114, tempPD->get_designator().size());
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
-	// Test serial is truncated to 128
-	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 128);
+	// Test serial is truncated to 32 characters
+	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 32);
 
 	// Adding another device should fail
-	EXPECT_NE(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should warn the user but be tolerated", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
+	EXPECT_NE(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should be truncated", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
 
 	EXPECT_EQ(tempPD->get_table_id(), "DVC");
 
@@ -336,14 +336,14 @@ TEST(DDOP_TESTS, DeviceElementDesignatorTests)
 	tempPD = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement));
 	ASSERT_NE(nullptr, tempPD);
 
-	// Version 4 designator should be allowed
-	EXPECT_EQ(76, tempPD->get_designator().size());
+	// Version 4 designator should be truncated to 32 characters
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
 	tempPD = testDDOPVersion4_2.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement));
 	ASSERT_NE(nullptr, tempPD);
 
-	// Version 4 designator should truncate at 128
-	EXPECT_EQ(128, tempPD->get_designator().size());
+	// Version 4 designator should truncate at 32 characters
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
 	EXPECT_EQ(tempPD->get_table_id(), "DET");
 
@@ -408,10 +408,10 @@ TEST(DDOP_TESTS, ProcessDataTests)
 	EXPECT_EQ(true, testDDOPVersion4.add_device_element("Sprayer", static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement), 0, task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
 	EXPECT_EQ(true, testDDOPVersion4.add_device_process_data("This is an even longer designator that should get truncated ideally to 128 characters in length but in reality not very many TCs will support this kind of long designator", static_cast<std::uint16_t>(DataDescriptionIndex::ActualWorkState), NULL_OBJECT_ID, static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet), static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange), static_cast<std::uint16_t>(SprayerDDOPObjectIDs::DeviceActualWorkState)));
 
-	// Version 4+ designators can be 128 long, mostly for utf-8 support, not ascii, but testing it with chars
+	// Version 4 designators are also truncated to 32 characters
 	tempPD = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::DeviceActualWorkState));
 	ASSERT_NE(nullptr, tempPD);
-	EXPECT_EQ(128, tempPD->get_designator().size());
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
 	EXPECT_EQ(tempPD->get_table_id(), "DPD");
 
@@ -461,7 +461,7 @@ TEST(DDOP_TESTS, PropertyTests)
 
 	tempProperty = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::ConnectorType));
 	ASSERT_NE(nullptr, tempProperty);
-	EXPECT_EQ(tempProperty->get_designator().size(), 43);
+	EXPECT_EQ(tempProperty->get_designator().size(), 32);
 
 	EXPECT_EQ(true, testDDOPVersion4_2.add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
 	EXPECT_EQ(true, testDDOPVersion4_2.add_device_element("Sprayer", 1, 0, isobus::task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
@@ -473,7 +473,7 @@ TEST(DDOP_TESTS, PropertyTests)
 
 	tempProperty = testDDOPVersion4_2.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::ConnectorType));
 	ASSERT_NE(nullptr, tempProperty);
-	EXPECT_EQ(tempProperty->get_designator().size(), 128);
+	EXPECT_EQ(tempProperty->get_designator().size(), 32);
 
 	// Test Setters
 	auto objectUnderTest = std::static_pointer_cast<task_controller_object::DevicePropertyObject>(tempProperty);
@@ -512,11 +512,11 @@ TEST(DDOP_TESTS, PresentationTests)
 
 	tempPresentation = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::ShortWidthPresentation));
 	ASSERT_NE(nullptr, tempPresentation);
-	EXPECT_EQ(tempPresentation->get_designator().size(), 128);
+	EXPECT_EQ(tempPresentation->get_designator().size(), 32);
 
 	tempPresentation = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::LongWidthPresentation));
 	ASSERT_NE(nullptr, tempPresentation);
-	EXPECT_EQ(tempPresentation->get_designator().size(), 80);
+	EXPECT_EQ(tempPresentation->get_designator().size(), 32);
 
 	// Test Setters
 	auto objectUnderTest = std::static_pointer_cast<task_controller_object::DeviceValuePresentationObject>(tempPresentation);
@@ -952,6 +952,21 @@ TEST_F(DDOPConformanceTest, ValidateReportsTheFaultyObjectAndItsParent)
 	expect_fault(deviceElementUnderElement, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "Device element under another element");
 }
 
+TEST_F(DDOPConformanceTest, ParentLoopIsRejected)
+{
+	constexpr std::uint16_t FIRST_LOOP_ELEMENT_ID = 5;
+	constexpr std::uint16_t SECOND_LOOP_ELEMENT_ID = 6;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Loop1", 2, SECOND_LOOP_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, FIRST_LOOP_ELEMENT_ID));
+	ASSERT_TRUE(pool.add_device_element("Loop2", 3, FIRST_LOOP_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, SECOND_LOOP_ELEMENT_ID));
+	expect_fault(pool, FIRST_LOOP_ELEMENT_ID, SECOND_LOOP_ELEMENT_ID, false, "elements that are each other's parent");
+
+	element(pool, SECOND_LOOP_ELEMENT_ID)->set_parent_object(ROOT_ELEMENT_ID);
+	EXPECT_TRUE(is_valid(pool));
+}
+
 TEST_F(DDOPConformanceTest, ValidateRejectsValuesOutOfRange)
 {
 	constexpr std::uint16_t BEYOND_MAX_ELEMENT_NUMBER = 4096;
@@ -998,7 +1013,12 @@ TEST_F(DDOPConformanceTest, ValidateRejectsValuesOutOfRange)
 	DeviceDescriptorObjectPool noDeviceElement;
 	add_minimal_pool(noDeviceElement);
 	element(noDeviceElement, ROOT_ELEMENT_ID)->set_type(task_controller_object::DeviceElementObject::Type::Function);
-	expect_fault(noDeviceElement, NULL_OBJECT_ID, NULL_OBJECT_ID, false, "no Device element");
+	expect_fault(noDeviceElement, 0, NULL_OBJECT_ID, false, "no Device element");
+
+	DeviceDescriptorObjectPool structureLabelWithFF;
+	add_minimal_pool(structureLabelWithFF);
+	device(structureLabelWithFF)->set_structure_label("AB\xFF");
+	expect_fault(structureLabelWithFF, 0, NULL_OBJECT_ID, false, "0xFF in the structure label");
 
 	DeviceDescriptorObjectPool settableAndControlSource;
 	add_minimal_pool(settableAndControlSource);
@@ -1039,6 +1059,59 @@ TEST_F(DDOPConformanceTest, ValidateRejectsLengthsOutOfRange)
 	expect_fault(longElementDesignator, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "33 characters at version 4");
 }
 
+TEST_F(DDOPConformanceTest, AddingTextLongerThan32CharactersTruncatesIt)
+{
+	constexpr std::uint16_t PROPERTY_ID = 5;
+	const std::string longText(40, 'a');
+	const std::string expectedText(32, 'a');
+
+	DeviceDescriptorObjectPool pool(4);
+	ASSERT_TRUE(pool.add_device(longText, longText, longText, "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), 0));
+	ASSERT_TRUE(pool.add_device_element(longText, 0, 0, task_controller_object::DeviceElementObject::Type::Device, ROOT_ELEMENT_ID));
+	ASSERT_TRUE(pool.add_device_process_data(longText, 1, NULL_OBJECT_ID, 1, 1, PROCESS_DATA_ID));
+	ASSERT_TRUE(pool.add_device_property(longText, 0, 1, NULL_OBJECT_ID, PROPERTY_ID));
+	ASSERT_TRUE(pool.add_device_value_presentation(longText, 0, 1.0f, 1, PRESENTATION_ID));
+	element(pool, ROOT_ELEMENT_ID)->add_reference_to_child_object(PROCESS_DATA_ID);
+	element(pool, ROOT_ELEMENT_ID)->add_reference_to_child_object(PROPERTY_ID);
+
+	EXPECT_EQ(expectedText, device(pool)->get_designator());
+	EXPECT_EQ(expectedText, device(pool)->get_software_version());
+	EXPECT_EQ(expectedText, device(pool)->get_serial_number());
+	EXPECT_EQ(expectedText, element(pool, ROOT_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(expectedText, process_data(pool)->get_designator());
+	EXPECT_EQ(expectedText, pool.get_object_by_id(PROPERTY_ID)->get_designator());
+	EXPECT_EQ(expectedText, presentation(pool)->get_designator());
+	generate(pool);
+}
+
+TEST_F(DDOPConformanceTest, TruncatingTextKeepsWholeUtf8Characters)
+{
+	constexpr std::uint16_t TWO_BYTE_ELEMENT_ID = 5;
+	constexpr std::uint16_t FOUR_BYTE_ELEMENT_ID = 6;
+	std::string tooManyTwoByteCharacters;
+	std::string fittingFourByteCharacters;
+
+	for (std::size_t i = 0; i < 40; i++)
+	{
+		tooManyTwoByteCharacters += "\xC3\xA9";
+	}
+	for (std::size_t i = 0; i < 32; i++)
+	{
+		fittingFourByteCharacters += "\xF0\x9F\x9A\x9C";
+	}
+
+	DeviceDescriptorObjectPool pool(4);
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element(tooManyTwoByteCharacters, 2, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, TWO_BYTE_ELEMENT_ID));
+	ASSERT_TRUE(pool.add_device_element(fittingFourByteCharacters, 3, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, FOUR_BYTE_ELEMENT_ID));
+
+	EXPECT_EQ(64U, element(pool, TWO_BYTE_ELEMENT_ID)->get_designator().size());
+	EXPECT_EQ(tooManyTwoByteCharacters.substr(0, 64), element(pool, TWO_BYTE_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(fittingFourByteCharacters, element(pool, FOUR_BYTE_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(128U, element(pool, FOUR_BYTE_ELEMENT_ID)->get_designator().size());
+	generate(pool);
+}
+
 TEST_F(DDOPConformanceTest, LocalizationLabelByte7IsAlwaysFF)
 {
 	constexpr std::uint8_t RESERVED_BYTE = 0xFF;
@@ -1054,6 +1127,14 @@ TEST_F(DDOPConformanceTest, LocalizationLabelByte7IsAlwaysFF)
 	auto deviceRecord = device(pool)->get_binary_object();
 	ASSERT_GE(deviceRecord.size(), 2U);
 	EXPECT_EQ(RESERVED_BYTE, deviceRecord[deviceRecord.size() - 2]);
+}
+
+TEST_F(DDOPConformanceTest, LocalizationLabelMayHoldFFForUnavailableUnits)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_localization_label({ 'e', 'n', 0x50, 0x00, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(is_valid(pool));
 }
 
 TEST_F(DDOPConformanceTest, DowngradingToVersion3TruncatesVersion4Fields)

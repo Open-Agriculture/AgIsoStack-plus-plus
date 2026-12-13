@@ -166,11 +166,6 @@ namespace isobus
 
 		resultantString.clear();
 
-		if (taskControllerCompatibilityLevel > MAX_TC_VERSION_SUPPORTED)
-		{
-			LOG_WARNING("[DDOP]: An XML DDOP is being generated for a TC version that is unsupported. This may cause issues.");
-		}
-
 		std::uint16_t parentObjectID = NULL_OBJECT_ID;
 		std::uint16_t faultyObjectID = NULL_OBJECT_ID;
 		bool unknownObjectReference = false;

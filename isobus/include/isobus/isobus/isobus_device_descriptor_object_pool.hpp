@@ -55,7 +55,7 @@ namespace isobus
 		                std::uint64_t clientIsoNAME);
 
 		/// @brief Adds a device element object to the DDOP
-		/// @param[in] deviceElementDesignator Descriptive text for the object, UTF-8, 32-128 chars max depending on TC version
+		/// @param[in] deviceElementDesignator Descriptive text for the object, UTF-8, 32 chars max
 		/// @param[in] deviceElementNumber The Element number for process data variable	addressing
 		/// @param[in] parentObjectID Object ID of parent DeviceElementObject or DeviceObject in order to establish a hierarchical order of DeviceElements
 		/// @param[in] deviceElementType The type of element, such as "device" or "bin"
@@ -68,7 +68,7 @@ namespace isobus
 		                        std::uint16_t uniqueID);
 
 		/// @brief Adds a device process data object to the DDOP
-		/// @param[in] processDataDesignator Descriptive text for the object, UTF-8, 32-128 chars max
+		/// @param[in] processDataDesignator Descriptive text for the object, UTF-8, 32 chars max
 		/// @param[in] processDataDDI Identifier of process data variable (DDI) according to definitions in Annex B and ISO 11783 - 11
 		/// @param[in] deviceValuePresentationObjectID Object identifier of a DeviceValuePresentationObject, or the null ID
 		/// @param[in] processDataProperties A bitset of properties associated to this object. Some combination of `PropertiesBit`
@@ -83,7 +83,7 @@ namespace isobus
 		                             std::uint16_t uniqueID);
 
 		/// @brief Adds a device property object to the DDOP
-		/// @param[in] propertyDesignator Descriptive text for the object, UTF-8, 32-128 chars max
+		/// @param[in] propertyDesignator Descriptive text for the object, UTF-8, 32 chars max
 		/// @param[in] propertyValue The value of the property
 		/// @param[in] propertyDDI Identifier of property (DDI) according to definitions in Annex B and ISO 11783 - 11.
 		/// @param[in] valuePresentationObject Object identifier of DeviceValuePresentationObject, or NULL object ID
@@ -216,6 +216,11 @@ namespace isobus
 		/// @param[in] uniqueID The ID to check against in the DDOP for uniqueness
 		/// @returns true if the object ID parameter is unique in the DDOP, otherwise false
 		bool check_object_id_unique(std::uint16_t uniqueID) const;
+
+		/// @brief Truncates a text, with a warning, if it is longer than the TC version allows
+		/// @param[in,out] text The text to check
+		/// @param[in] description What the text is, for the warning
+		void limit_text_length(std::string &text, const std::string &description) const;
 
 		static constexpr std::uint8_t MAX_TC_VERSION_SUPPORTED = 4; ///< The max TC version a DDOP object can support as of today
 
