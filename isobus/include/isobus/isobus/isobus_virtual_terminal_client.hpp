@@ -1327,17 +1327,25 @@ namespace isobus
 		                     const std::string &version = "");
 
 		/// @brief Configures an object pool to be automatically scaled to match the target VT server
+		/// @details The original designator is assumed to be square. A single dimension cannot describe
+		/// a rectangular design. The target size is the shorter reported side, or the only nonzero side.
+		/// If neither side is reported, designators keep their original size.
+		/// @warning Change the pool version label when upgrading from width-only scaling or changing the
+		/// scaling parameters. Otherwise the VT may load a stored pool whose sizes differ from the
+		/// ones used by auto-scaled commands.
 		/// @param[in] poolIndex The index of the pool you want to auto-scale
 		/// @param[in] originalDataMaskDimensions_px The data mask width that your object pool was originally designed for
-		/// @param[in] originalSoftKyeDesignatorHeight_px The soft key designator width that your object pool was originally designed for
+		/// @param[in] originalSoftKyeDesignatorHeight_px The side length of the square soft key designator the pool was designed for
 		void set_object_pool_scaling(std::uint8_t poolIndex,
 		                             std::uint32_t originalDataMaskDimensions_px,
 		                             std::uint32_t originalSoftKyeDesignatorHeight_px);
 
 		/// @brief Returns the factor autoscaling applies to an object on the VT the client is connecting or connected to
-		/// @details Objects shown on soft keys are scaled with the soft key factor, all others with
-		/// the data mask factor of their pool. Working Set objects, and other objects autoscaling leaves
-		/// alone, have a factor of 1. The factors are set when the client starts uploading the pools,
+		/// @details Keys, the Working Set, Auxiliary Functions and Auxiliary Inputs use the soft key
+		/// factor, as do the objects they show and Object Label graphics, even if shared with a mask.
+		/// Other objects, including fonts shared with separate mask fields, use their pool's data mask
+		/// factor. Objects left unscaled have a factor of 1.
+		/// The factors are set when the client starts uploading the pools,
 		/// or starts loading them from the VT's memory, and are cleared when it disconnects.
 		/// Use it to scale values in commands that take pixels, or pass `autoScale` to the commands
 		/// that support it. Those are scaled when they are sent, with the factors of the VT they go to,
@@ -1738,16 +1746,16 @@ namespace isobus
 		struct CommandScalingPool
 		{
 			std::vector<std::uint16_t> objectIDs; ///< The sorted IDs of every object in the pool
-			std::vector<std::uint16_t> unscaledObjectIDs; ///< The sorted IDs of the pool's objects that autoscaling leaves alone, such as the Working Set
-			float dataMaskScaleFactor = 1.0f; ///< The factor for the objects outside the soft keys
-			float softKeyScaleFactor = 1.0f; ///< The factor for the soft keys and the objects they show
+			std::vector<std::uint16_t> unscaledObjectIDs; ///< The sorted IDs of the pool's objects that autoscaling leaves alone
+			float dataMaskScaleFactor = 1.0f; ///< The factor for objects outside the designators
+			float softKeyScaleFactor = 1.0f; ///< The factor for Key, Working Set and Auxiliary designators
 		};
 
 		/// @brief What the commands with `autoScale` need to know about the scaled pools
 		struct CommandScaling
 		{
 			std::vector<CommandScalingPool> pools; ///< One entry per object pool, in pool order
-			std::vector<std::uint16_t> softKeyObjectIDs; ///< The sorted IDs of the keys and the objects they show
+			std::vector<std::uint16_t> softKeyObjectIDs; ///< The sorted IDs of designators and the objects they show
 		};
 
 		/// @brief Makes a read/write copy of every object pool in its scaledObjectPool
@@ -1772,13 +1780,11 @@ namespace isobus
 		/// @returns The command with its values scaled, or as given if it is not one of those commands
 		std::vector<std::uint8_t> scale_command(const std::vector<std::uint8_t> &command) const;
 
-		/// @brief Finds the objects drawn on soft keys, so they can be scaled with the soft key factor
-		/// @details Starts from the children of every Key and follows Containers, Animations and Object Pointers,
-		/// but not Output Lists or Working Set objects. Fonts also used outside the keys
-		/// are left out, so data mask text keeps its size. Other objects shown both on and off the keys,
-		/// such as a Picture Graphic, get the soft key factor everywhere.
+		/// @brief Finds the objects drawn in Key, Working Set and Auxiliary designators, or as Object Label graphics
+		/// @details Follows their children through Containers, Animations and Object Pointers, but not
+		/// Output Lists. Fonts also used outside the designators keep the data mask factor.
 		/// @param[in] pools Every pool of the working set, including the ones that are not auto-scaled
-		/// @returns The sorted IDs of the objects shown on keys, and of the fonts only those objects use
+		/// @returns The sorted IDs of the objects shown in designators and the fonts only those objects use
 		static std::vector<std::uint16_t> get_soft_key_scaled_object_ids(const std::vector<std::vector<std::uint8_t> *> &pools);
 
 		/// @brief Returns if the specified object type can be scaled
