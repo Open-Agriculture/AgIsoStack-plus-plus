@@ -807,6 +807,7 @@ namespace isobus
 				}
 				else
 				{
+					LOG_ERROR("[DDOP]: Only %u bytes are left in the binary DDOP, which is too few for an object.", static_cast<unsigned>(binaryPoolSizeBytes));
 					retVal = false;
 				}
 
