@@ -135,16 +135,16 @@ if("SILKit" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "sil_kit_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "sil_kit_plugin.hpp")
 endif()
-if("proemion" IN_LIST CAN_DRIVER)
-  list(APPEND HARDWARE_INTEGRATION_SRC "proemion_canlink_interface.cpp")
-  list(APPEND HARDWARE_INTEGRATION_INCLUDE "proemion_canlink_interface.hpp")
-endif()
 if("CANsub" IN_LIST CAN_DRIVER)
   if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "CANsub requires Windows or Linux")
   endif()
   list(APPEND HARDWARE_INTEGRATION_SRC "cansub_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "cansub_plugin.hpp")
+endif()
+if("proemion" IN_LIST CAN_DRIVER)
+  list(APPEND HARDWARE_INTEGRATION_SRC "proemion_canlink_interface.cpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "proemion_canlink_interface.hpp")
 endif()
 
 # Prepend the source directory path to all the source files
@@ -262,10 +262,6 @@ if("MacCANPCAN" IN_LIST CAN_DRIVER)
   target_link_libraries(
     HardwareIntegration
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/lib/Mac/libPCBUSB.0.12.dylib)
-endif()
-
-if("proemion" IN_LIST CAN_DRIVER AND WIN32)
-  target_link_libraries(HardwareIntegration PRIVATE ws2_32)
 endif()
 
 if("TouCAN" IN_LIST CAN_DRIVER)
@@ -420,6 +416,10 @@ if("CANsub" IN_LIST CAN_DRIVER)
     GIT_TAG 2026-12-11)
   FetchContent_MakeAvailable(cansub)
   target_link_libraries(HardwareIntegration PRIVATE cansub::cansub_socket_glue)
+endif()
+
+if("proemion" IN_LIST CAN_DRIVER AND WIN32)
+  target_link_libraries(HardwareIntegration PRIVATE ws2_32)
 endif()
 
 # Mark the compiled CAN drivers available to other modules. In the form:

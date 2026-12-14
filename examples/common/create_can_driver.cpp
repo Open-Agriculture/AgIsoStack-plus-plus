@@ -168,13 +168,13 @@ void CANDriverFactory::printAvailableDriverList()
 	std::cout << " * socketcan - SocketCAN driver" << std::endl;
 #endif
 #endif
-#if defined(ISOBUS_PROEMION_AVAILABLE)
-	std::cout << " * proemion  - driver for Proemion CanLink Wifi-CAN devices over TCP" << std::endl;
-#endif
 #if defined(ISOBUS_VIRTUALCAN_AVAILABLE)
 	std::cout << " * virtual   - virtual CAN driver for testing purposes" << std::endl;
 #endif
 #if defined(ISOBUS_CANSUB_AVAILABLE)
 	std::cout << " * cansub    - driver for CSS Electronics CANsub devices, --interface <host>[@<channel>]" << std::endl;
+#endif
+#if defined(ISOBUS_PROEMION_AVAILABLE)
+	std::cout << " * proemion  - driver for Proemion CanLink Wifi-CAN devices over TCP" << std::endl;
 #endif
 }
