@@ -138,8 +138,8 @@ namespace
 
 namespace isobus
 {
-	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interface) :
-	  interfaceString(interface)
+	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interfaceName) :
+	  interfaceString(interfaceName)
 	{
 #ifdef _WIN32
 		// Winsock counts these, so every instance can start and clean up its own use of it
@@ -170,9 +170,9 @@ namespace isobus
 		lastError = error;
 	}
 
-	void ProemionCANLinkInterface::set_interface(const std::string &interface)
+	void ProemionCANLinkInterface::set_interface(const std::string &interfaceName)
 	{
-		interfaceString = interface;
+		interfaceString = interfaceName;
 		parse_interface();
 	}
 

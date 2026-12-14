@@ -66,8 +66,8 @@ namespace isobus
 			Bitrate_Custom = 0xFF,
 		};
 		/// @brief Constructor
-		/// @param[in] interface Interface specification in the form IP or IP:port
-		explicit ProemionCANLinkInterface(const std::string &interface);
+		/// @param[in] interfaceName Interface specification in the form IP or IP:port
+		explicit ProemionCANLinkInterface(const std::string &interfaceName);
 
 		/// @brief Destructor
 		~ProemionCANLinkInterface() override;
@@ -101,8 +101,8 @@ namespace isobus
 		std::string get_last_error() const override;
 
 		/// @brief Changes the device address. Only takes effect the next time the interface is opened.
-		/// @param[in] interface Interface specification in the form IP or IP:port
-		void set_interface(const std::string &interface);
+		/// @param[in] interfaceName Interface specification in the form IP or IP:port
+		void set_interface(const std::string &interfaceName);
 
 		/// @brief Returns the device address as it was given
 		/// @returns The interface specification in the form IP or IP:port
