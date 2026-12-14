@@ -4,7 +4,7 @@
 /// @brief AgIsoStack++ CAN hardware interface for Proemion CANlink Wifi-CAN devices
 ///
 /// The interface uses the Proemion Byte Command Protocol over TCP.
-/// https://docs.proemion.com/docs/Byte_Command-Manual.html#process-data-messages
+/// https://docs.proemion.com/docs/byte_command/
 /// @author Miklos Marton
 ///
 /// @copyright 2026 The Open-Agriculture Developers
