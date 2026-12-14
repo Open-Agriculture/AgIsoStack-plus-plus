@@ -66,7 +66,7 @@
 #include "isobus/hardware_integration/cansub_plugin.hpp"
 #endif
 
-#ifdef ISOBUS_PROEMION_AVAILABLE
+#ifdef ISOBUS_PROEMIONCANLINK_AVAILABLE
 #include "isobus/hardware_integration/proemion_canlink_interface.hpp"
 #endif
 
