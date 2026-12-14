@@ -191,8 +191,8 @@ namespace isobus
 
 	void ProemionCANLinkInterface::set_interface(const std::string &interfaceName)
 	{
+		// open() parses it, so a reconnect still goes to the address which was opened
 		interfaceString = interfaceName;
-		parse_interface();
 	}
 
 	std::string ProemionCANLinkInterface::get_interface() const
