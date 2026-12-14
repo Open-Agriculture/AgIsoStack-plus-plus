@@ -62,4 +62,8 @@
 #include "isobus/hardware_integration/sil_kit_plugin.hpp"
 #endif
 
+#ifdef ISOBUS_CANSUB_AVAILABLE
+#include "isobus/hardware_integration/cansub_plugin.hpp"
+#endif
+
 #endif // AVAILABLE_CAN_DRIVERS_HPP

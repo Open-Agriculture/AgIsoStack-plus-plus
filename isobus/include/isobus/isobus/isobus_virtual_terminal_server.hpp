@@ -547,7 +547,11 @@ namespace isobus
 		/// The server sends exactly one Preferred Assignment response (J.7.8) built from the returned values, right after this function returns,
 		/// so the application must not send its own response. A command with any error has to be ignored as a whole. If the command is accepted,
 		/// the application starts its assignment process only after the response, for example once update() has returned.
-		/// The default implementation accepts every command.
+		/// When this function returns 0, the server stores the assignments of the command in the working set,
+		/// see VirtualTerminalServerManagedWorkingSet::get_preferred_auxiliary_assignments().
+		/// The default implementation checks the command against the object pools of the managed working sets:
+		/// the input units, their Model Identification Codes and Ready status from the Auxiliary Input Type 2 Maintenance message,
+		/// the Auxiliary Function and Auxiliary Input Type 2 objects, duplicate functions and a command that ends too early.
 		/// @param[in] workingSet The working set that sent the command
 		/// @param[in] data The complete command, starting with the VT function byte. It can carry padding after the announced assignments.
 		/// @param[out] faultyFunctionObjectID The Auxiliary Function object ID of the first faulty assignment. It is NULL_OBJECT_ID when called,
@@ -1513,6 +1517,40 @@ namespace isobus
 		/// @param[in] controlFunction The control function to look for
 		/// @returns The managed working set, or nullptr if this server does not manage one for that control function
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_managed_working_set(std::shared_ptr<ControlFunction> controlFunction) const;
+
+		/// @brief Returns the managed working set whose master has the given NAME
+		/// @param[in] name The 64-bit NAME to look for
+		/// @returns The managed working set, or nullptr if none has that NAME
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_managed_working_set(std::uint64_t name) const;
+
+		/// @brief One input unit of a Preferred Assignment command, with its assignments
+		struct PreferredAssignmentInputUnit
+		{
+			std::uint64_t name = 0; ///< The NAME of the input unit
+			std::uint16_t modelIdentificationCode = 0; ///< The expected Model Identification Code of the input unit
+			std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> assignments; ///< The assignments to the inputs of this unit
+		};
+
+		/// @brief Reads the input units and assignments of a Preferred Assignment command, without checking them
+		/// @details Only what the counts announce is read, so the padding to the 8 byte boundary is ignored (ISO 11783-6 4.6.26).
+		/// @param[in] data The complete command, starting with the VT function byte
+		/// @param[out] inputUnits The input units read, the last one possibly with fewer assignments than announced if the command ends too early
+		/// @returns True if the command holds everything its counts announce, false if it ends too early
+		static bool parse_preferred_assignment_command(const std::vector<std::uint8_t> &data, std::vector<PreferredAssignmentInputUnit> &inputUnits);
+
+		/// @brief Checks the assignments of a Preferred Assignment command against the managed object pools (ISO 11783-6 J.5, J.7.7)
+		/// @param[in] inputUnits The input units of the command, as parse_preferred_assignment_command() read them
+		/// @param[in] workingSet The working set that sent the command
+		/// @param[out] faultyFunctionObjectID The first faulty function, or NULL_OBJECT_ID
+		/// @returns The PreferredAssignmentErrorBit flags, 0 if valid
+		std::uint8_t validate_preferred_assignment(const std::vector<PreferredAssignmentInputUnit> &inputUnits,
+		                                           VirtualTerminalServerManagedWorkingSet &workingSet,
+		                                           std::uint16_t &faultyFunctionObjectID) const;
+
+		/// @brief Stores the assignments of an accepted Preferred Assignment command in the working set that sent it
+		/// @param[in] data The complete command, starting with the VT function byte
+		/// @param[in] workingSet The working set that sent the command
+		void store_preferred_assignment(const std::vector<std::uint8_t> &data, VirtualTerminalServerManagedWorkingSet &workingSet) const;
 
 		/// @brief Starts, maintains or restarts a managed working set from a Working Set Maintenance message
 		/// @param[in] message The Working Set Maintenance message
