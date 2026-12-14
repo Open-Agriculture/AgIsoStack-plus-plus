@@ -719,9 +719,9 @@ namespace isobus
 				// Need to evict them from the table and move them to the inactive list
 				targetControlFunction->address = NULL_CAN_ADDRESS;
 				inactiveControlFunctions.push_back(targetControlFunction);
-				LOG_INFO("[NM]: %s CF '%016llx' is evicted from address '%d' on channel '%d', as their address is probably stolen.",
+				LOG_INFO("[NM]: %s CF '%s' is evicted from address '%d' on channel '%d', as their address is probably stolen.",
 				         targetControlFunction->get_type_string().c_str(),
-				         targetControlFunction->get_NAME().get_full_name(),
+				         NAMEHexString(targetControlFunction->get_NAME().get_full_name()).c_str(),
 				         claimedAddress,
 				         channelIndex);
 				targetControlFunction = nullptr;
@@ -751,9 +751,9 @@ namespace isobus
 					targetControlFunction->claimedAddressSinceLastAddressClaimRequest = true;
 					targetControlFunction->missedAddressClaimRequests = 0;
 
-					LOG_DEBUG("[NM]: %s CF '%016llx' is now active at address '%d' on channel '%d'.",
+					LOG_DEBUG("[NM]: %s CF '%s' is now active at address '%d' on channel '%d'.",
 					          targetControlFunction->get_type_string().c_str(),
-					          targetControlFunction->get_NAME().get_full_name(),
+					          NAMEHexString(targetControlFunction->get_NAME().get_full_name()).c_str(),
 					          claimedAddress,
 					          channelIndex);
 					onlineControlFunction = targetControlFunction;
@@ -992,9 +992,9 @@ namespace isobus
 						}
 						if (0 != partner->get_NAME().get_full_name())
 						{
-							LOG_INFO("[NM]: Offline partner %016llx replaced by %016llx on channel %u.",
-							         partner->get_NAME().get_full_name(),
-							         claimedNAME,
+							LOG_INFO("[NM]: Offline partner %s replaced by %s on channel %u.",
+							         NAMEHexString(partner->get_NAME().get_full_name()).c_str(),
+							         NAMEHexString(claimedNAME).c_str(),
 							         rxFrame.channel);
 						}
 						partner->controlFunctionNAME = NAME(claimedNAME);
@@ -1033,19 +1033,19 @@ namespace isobus
 								              // re-arbitrate our address.
 								              if ((claimedNAME > cf->get_NAME().get_full_name()) && std::static_pointer_cast<InternalControlFunction>(cf)->holds_address())
 								              {
-									              LOG_DEBUG("[AC]: Internal control function %016llx on channel %u won address contention against an ECU with NAME %016llx.",
-									                        cf->get_NAME().get_full_name(),
+									              LOG_DEBUG("[AC]: Internal control function %s on channel %u won address contention against an ECU with NAME %s.",
+									                        NAMEHexString(cf->get_NAME().get_full_name()).c_str(),
 									                        cf->get_can_port(),
-									                        claimedNAME);
+									                        NAMEHexString(claimedNAME).c_str());
 									              std::static_pointer_cast<InternalControlFunction>(cf)->set_current_state(InternalControlFunction::State::SendReclaimAddressOnRequest);
 									              wonContention = true;
 								              }
 								              else
 								              {
-									              LOG_WARNING("[AC]: Internal control function %016llx on channel %u must re-arbitrate its address because it was stolen by another ECU with NAME %016llx.",
-									                          cf->get_NAME().get_full_name(),
+									              LOG_WARNING("[AC]: Internal control function %s on channel %u must re-arbitrate its address because it was stolen by another ECU with NAME %s.",
+									                          NAMEHexString(cf->get_NAME().get_full_name()).c_str(),
 									                          cf->get_can_port(),
-									                          claimedNAME);
+									                          NAMEHexString(claimedNAME).c_str());
 
 									              // This check is not strictly needed, but sanity check the state of the address claim state machine
 									              // to ensure we're not advancing it. We don't want to go from an unclaimed state to the contention state.
@@ -1095,9 +1095,9 @@ namespace isobus
 				}
 				else
 				{
-					LOG_INFO("[NM]: %s control function with name %016llx has claimed address %u on channel %u.",
+					LOG_INFO("[NM]: %s control function with name %s has claimed address %u on channel %u.",
 					         foundControlFunction->get_type_string().c_str(),
-					         foundControlFunction->get_NAME().get_full_name(),
+					         NAMEHexString(foundControlFunction->get_NAME().get_full_name()).c_str(),
 					         claimedAddress,
 					         foundControlFunction->get_can_port());
 					foundControlFunction->address = claimedAddress;
@@ -1133,9 +1133,9 @@ namespace isobus
 				    (tableEntry->get_NAME().get_full_name() == cannotClaimNAME))
 				{
 					offlineControlFunction = tableEntry;
-					LOG_INFO("[NM]: Control function with address %u and NAME %016llx could not claim an address and is now offline on channel %u.",
+					LOG_INFO("[NM]: Control function with address %u and NAME %s could not claim an address and is now offline on channel %u.",
 					         offlineControlFunction->get_address(),
-					         cannotClaimNAME,
+					         NAMEHexString(cannotClaimNAME).c_str(),
 					         rxFrame.channel);
 					inactiveControlFunctions.push_back(offlineControlFunction);
 					tableEntry = nullptr;
@@ -1192,8 +1192,8 @@ namespace isobus
 						controlFunctionTable[partner->get_can_port()][partner->address] = std::shared_ptr<ControlFunction>(partner);
 						partnersComingOnline.push_back(partner);
 
-						LOG_INFO("[NM]: A partner with name %016llx has claimed address %u on channel %u.",
-						         partner->get_NAME().get_full_name(),
+						LOG_INFO("[NM]: A partner with name %s has claimed address %u on channel %u.",
+						         NAMEHexString(partner->get_NAME().get_full_name()).c_str(),
 						         partner->get_address(),
 						         partner->get_can_port());
 						break;
@@ -1500,7 +1500,7 @@ namespace isobus
 						if ((tableEntry->missedAddressClaimRequests + 1) < MISSED_REQUESTS_BEFORE_OFFLINE)
 						{
 							tableEntry->missedAddressClaimRequests++;
-							LOG_DEBUG("[NM]: Control function with address %u and NAME %016llx did not answer a request for address claim on channel %u.", tableEntry->get_address(), tableEntry->get_NAME().get_full_name(), channelIndex);
+							LOG_DEBUG("[NM]: Control function with address %u and NAME %s did not answer a request for address claim on channel %u.", tableEntry->get_address(), NAMEHexString(tableEntry->get_NAME().get_full_name()).c_str(), channelIndex);
 							continue;
 						}
 						tableEntry->missedAddressClaimRequests = MISSED_REQUESTS_BEFORE_OFFLINE;
@@ -1509,7 +1509,7 @@ namespace isobus
 						if (ControlFunction::Type::Internal != controlFunction->get_type())
 						{
 							inactiveControlFunctions.push_back(controlFunction);
-							LOG_INFO("[NM]: Control function with address %u and NAME %016llx is now offline on channel %u.", controlFunction->get_address(), controlFunction->get_NAME(), channelIndex);
+							LOG_INFO("[NM]: Control function with address %u and NAME %s is now offline on channel %u.", controlFunction->get_address(), NAMEHexString(controlFunction->get_NAME().get_full_name()).c_str(), channelIndex);
 							tableEntry = nullptr;
 							controlFunction->address = NULL_CAN_ADDRESS;
 
@@ -1554,9 +1554,9 @@ namespace isobus
 			    (ControlFunction::Type::External == tableEntry->get_type()) &&
 			    (partner->check_matches_name(tableEntry->get_NAME())))
 			{
-				LOG_INFO("[NM]: Offline partner %016llx replaced by %016llx at address %u on channel %u.",
-				         partner->get_NAME().get_full_name(),
-				         tableEntry->get_NAME().get_full_name(),
+				LOG_INFO("[NM]: Offline partner %s replaced by %s at address %u on channel %u.",
+				         NAMEHexString(partner->get_NAME().get_full_name()).c_str(),
+				         NAMEHexString(tableEntry->get_NAME().get_full_name()).c_str(),
 				         tableEntry->get_address(),
 				         channelIndex);
 				inactiveControlFunctions.remove(partner);
