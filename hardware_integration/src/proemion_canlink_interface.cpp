@@ -632,68 +632,68 @@ namespace isobus
 
 	bool ProemionCANLinkInterface::receive_pdu(std::vector<std::uint8_t> &pdu, int timeoutMs)
 	{
+		bool retVal = false;
+
 		if (socketFd < 0)
 		{
-			return false;
+			// Not connected, so there is nothing to receive
 		}
-
-		if (extract_pdu_from_receive_buffer(pdu))
+		else if (extract_pdu_from_receive_buffer(pdu))
 		{
-			return true;
+			retVal = true;
 		}
-
-		pollfd descriptor = {};
-		descriptor.fd = static_cast<NativeSocket>(socketFd);
-		descriptor.events = POLLIN;
-
-		const auto pollResult = poll_socket(&descriptor, timeoutMs);
-
-		if (pollResult < 0)
+		else
 		{
-			const auto reason = get_socket_error();
-			report_lost_connection(reason);
-			return false;
+			pollfd descriptor = {};
+			descriptor.fd = static_cast<NativeSocket>(socketFd);
+			descriptor.events = POLLIN;
+
+			const auto pollResult = poll_socket(&descriptor, timeoutMs);
+
+			if (pollResult < 0)
+			{
+				report_lost_connection(get_socket_error());
+			}
+			else if (pollResult == 0)
+			{
+				// Nothing arrived within the timeout
+			}
+			else if ((descriptor.revents & POLLIN) == 0)
+			{
+				// Only an error or hang up is pending, which poll would report straight away from now on
+				int socketError = 0;
+				socklen_t socketErrorLength = sizeof(socketError);
+				getsockopt(static_cast<NativeSocket>(socketFd), SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&socketError), &socketErrorLength);
+				const std::string reason = (0 != socketError) ? describe_socket_error(socketError) : ((descriptor.revents & POLLHUP) ? "the device hung up" : "poll flags " + std::to_string(descriptor.revents));
+				report_lost_connection(reason);
+			}
+			else
+			{
+				char buffer[1024];
+				const auto received = recv(static_cast<NativeSocket>(socketFd), buffer, sizeof(buffer), 0);
+
+				if (received <= 0)
+				{
+					// Zero means the device closed the connection, which recv would keep reporting from now on
+					const std::string reason = (0 == received) ? "the device closed the connection" : get_socket_error();
+					report_lost_connection(reason);
+				}
+				else
+				{
+					const auto receivedAt = std::chrono::steady_clock::now();
+					const auto silenceMs = std::chrono::duration_cast<std::chrono::milliseconds>(receivedAt - lastDataReceivedAt).count();
+
+					if (silenceMs >= DATA_GAP_WARNING_MS)
+					{
+						LOG_WARNING("[ProemionCANLink] Nothing arrived from the device for " + std::to_string(silenceMs) + " ms");
+					}
+					lastDataReceivedAt = receivedAt;
+					receiveBuffer.insert(receiveBuffer.end(), buffer, buffer + received);
+					retVal = extract_pdu_from_receive_buffer(pdu);
+				}
+			}
 		}
-
-		if (pollResult == 0)
-		{
-			return false;
-		}
-
-		if ((descriptor.revents & POLLIN) == 0)
-		{
-			// Only an error or hang up is pending, which poll would report straight away from now on
-			int socketError = 0;
-			socklen_t socketErrorLength = sizeof(socketError);
-			getsockopt(static_cast<NativeSocket>(socketFd), SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&socketError), &socketErrorLength);
-			const std::string reason = (0 != socketError) ? describe_socket_error(socketError) : ((descriptor.revents & POLLHUP) ? "the device hung up" : "poll flags " + std::to_string(descriptor.revents));
-			report_lost_connection(reason);
-			return false;
-		}
-
-		char buffer[1024];
-
-		const auto received = recv(static_cast<NativeSocket>(socketFd), buffer, sizeof(buffer), 0);
-
-		if (received <= 0)
-		{
-			// Zero means the device closed the connection, which recv would keep reporting from now on
-			const std::string reason = (0 == received) ? "the device closed the connection" : get_socket_error();
-			report_lost_connection(reason);
-			return false;
-		}
-
-		const auto receivedAt = std::chrono::steady_clock::now();
-		const auto silenceMs = std::chrono::duration_cast<std::chrono::milliseconds>(receivedAt - lastDataReceivedAt).count();
-
-		if (silenceMs >= DATA_GAP_WARNING_MS)
-		{
-			LOG_WARNING("[ProemionCANLink] Nothing arrived from the device for " + std::to_string(silenceMs) + " ms");
-		}
-		lastDataReceivedAt = receivedAt;
-		receiveBuffer.insert(receiveBuffer.end(), buffer, buffer + received);
-
-		return extract_pdu_from_receive_buffer(pdu);
+		return retVal;
 	}
 
 	bool ProemionCANLinkInterface::request_current_bitrate(BitrateKeys &bitrate)
