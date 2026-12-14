@@ -10,6 +10,7 @@
 #ifndef CAN_NAME_HPP
 #define CAN_NAME_HPP
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <tuple>
@@ -541,7 +542,7 @@ namespace isobus
 
 	private:
 		static constexpr std::size_t NUMBER_OF_DIGITS = 16; ///< A 64 bit NAME has 16 hexadecimal digits
-		char text[NUMBER_OF_DIGITS + 1]; ///< The digits and the null terminator
+		std::array<char, NUMBER_OF_DIGITS + 1> text; ///< The digits and the null terminator
 	};
 } // namespace isobus
 

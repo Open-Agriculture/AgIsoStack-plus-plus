@@ -124,7 +124,7 @@ namespace isobus
 	{
 		if (nullptr != associatedControlFunction)
 		{
-			LOG_INFO("[WS]: New VT Server Object Created for CF " + to_string(static_cast<int>(associatedControlFunction->get_NAME().get_full_name())));
+			LOG_INFO("[WS]: New VT Server Object Created for CF " + std::string(NAMEHexString(associatedControlFunction->get_NAME().get_full_name()).c_str()));
 		}
 		else
 		{

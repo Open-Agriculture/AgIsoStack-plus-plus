@@ -171,7 +171,7 @@ namespace isobus
 
 	const char *NAMEHexString::c_str() const
 	{
-		return text;
+		return text.data();
 	}
 
 } // namespace isobus
