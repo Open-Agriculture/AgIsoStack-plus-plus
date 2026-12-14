@@ -138,6 +138,25 @@ namespace
 
 namespace isobus
 {
+#if __cplusplus < 201703L
+	// Before C++17 a static constexpr member that is bound to a reference, as push_back(), std::find(),
+	// std::min() and the std::chrono constructors do, needs a definition outside the class
+	constexpr std::uint16_t ProemionCANLinkInterface::DEFAULT_TCP_PORT;
+	constexpr std::uint8_t ProemionCANLinkInterface::SOF_BYTE;
+	constexpr std::uint8_t ProemionCANLinkInterface::EOF_BYTE;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_11_BIT;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_11_BIT_TIMESTAMP;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_29_BIT;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_29_BIT_TIMESTAMP;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_GET_BITRATE;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_SET_BITRATE;
+	constexpr int ProemionCANLinkInterface::CONNECT_TIMEOUT_MS;
+	constexpr int ProemionCANLinkInterface::BITRATE_REPLY_TIMEOUT_MS;
+	constexpr int ProemionCANLinkInterface::FIRST_RECONNECT_DELAY_MS;
+	constexpr int ProemionCANLinkInterface::MAX_RECONNECT_DELAY_MS;
+	constexpr int ProemionCANLinkInterface::DATA_GAP_WARNING_MS;
+#endif
+
 	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interfaceName) :
 	  interfaceString(interfaceName)
 	{
