@@ -811,6 +811,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	// Set up device
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
 	ASSERT_EQ(true, testDDOP->add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", { 0x01 }, std::vector<std::uint8_t>(), 0));
+	ASSERT_EQ(true, testDDOP->add_device_element("Device", 0, 0, task_controller_object::DeviceElementObject::Type::Device, 1));
 	interfaceUnderTest.configure(testDDOP, 6, 64, 32, false, false, false, false, false);
 
 	// Now try it with a valid structure label
@@ -980,7 +981,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[4] = 0x00;
 	testFrame.data[5] = 0x00;
 	testFrame.data[6] = 0x00;
-	testFrame.data[7] = 0x00;
+	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendObjectPoolActivate);

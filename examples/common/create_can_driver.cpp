@@ -19,6 +19,8 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 		driverToOpen = "systec";
 #elif defined(ISOBUS_TOUCAN_AVAILABLE)
 		driverToOpen = "toucan";
+#elif defined(ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE)
+		driverToOpen = "kvaser";
 #endif
 	}
 
@@ -49,6 +51,13 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 		canDriver = std::make_shared<isobus::TouCANPlugin>();
 #endif
 	}
+	else if ("kvaser" == driverToOpen)
+	{
+#if defined(ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE)
+		const int channel = interfaceName.empty() ? 0 : std::stoi(interfaceName);
+		canDriver = std::make_shared<isobus::KvaserCANlibWindowsPlugin>(channel);
+#endif
+	}
 #elif defined(__APPLE__)
 	// OSX
 #ifdef ISOBUS_MACCANPCAN_AVAILABLE
@@ -74,6 +83,19 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 	{
 #if defined(ISOBUS_VIRTUALCAN_AVAILABLE)
 		canDriver = std::make_shared<isobus::VirtualCANPlugin>(interfaceName);
+#endif
+	}
+	else if (driver == "cansub")
+	{
+#if defined(ISOBUS_CANSUB_AVAILABLE)
+		// The device's host name or IPv4 address, optionally followed by @<channel> (1 to 4)
+		const std::size_t separator = interfaceName.rfind('@');
+		const std::string host = interfaceName.substr(0, separator);
+		const std::string channel = (std::string::npos == separator) ? "1" : interfaceName.substr(separator + 1);
+		if (!host.empty() && (1 == channel.size()) && (channel[0] >= '1') && (channel[0] <= '4'))
+		{
+			canDriver = std::make_shared<isobus::CANsubPlugin>(host, static_cast<std::uint8_t>(channel[0] - '0'));
+		}
 #endif
 	}
 
@@ -133,6 +155,10 @@ void CANDriverFactory::printAvailableDriverList()
 #ifdef ISOBUS_TOUCAN_AVAILABLE
 	std::cout << " * toucan    - driver for Rusoku TouCAN device via the VSCP CANAL api" << std::endl;
 #endif
+
+#ifdef ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE
+	std::cout << " * kvaser    - driver for Kvaser CAN devices via Kvaser's CANlib" << std::endl;
+#endif
 #elif defined(__APPLE__)
 #ifdef ISOBUS_MACCANPCAN_AVAILABLE
 	std::cout << " * peak      - driver based on the MacCAN library" << std::endl;
@@ -147,5 +173,8 @@ void CANDriverFactory::printAvailableDriverList()
 #endif
 #if defined(ISOBUS_VIRTUALCAN_AVAILABLE)
 	std::cout << " * virtual   - virtual CAN driver for testing purposes" << std::endl;
+#endif
+#if defined(ISOBUS_CANSUB_AVAILABLE)
+	std::cout << " * cansub    - driver for CSS Electronics CANsub devices, --interface <host>[@<channel>]" << std::endl;
 #endif
 }

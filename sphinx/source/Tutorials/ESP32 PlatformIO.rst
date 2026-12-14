@@ -140,6 +140,7 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
         extern "C" void app_main()
         {
             twai_general_config_t twaiConfig = TWAI_GENERAL_CONFIG_DEFAULT(GPIO_NUM_21, GPIO_NUM_22, TWAI_MODE_NORMAL);
+            twaiConfig.rx_queue_len = 32; // The default of 5 frames can overflow during a burst
             twai_timing_config_t twaiTiming = TWAI_TIMING_CONFIG_250KBITS();
             twai_filter_config_t twaiFilter = TWAI_FILTER_CONFIG_ACCEPT_ALL();
             std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::TWAIPlugin>(&twaiConfig, &twaiTiming, &twaiFilter);
@@ -147,6 +148,8 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
 
     This code sets GPIO 21 and GPIO 22 to the be the TWAI transmit and receive pins respectively, and configures the default ISO11783/J1939 baud rate of 250k bits.
     It also ensures that all messages on the bus are passed through to the stack, and none are filtered out by the hardware.
+    The receive queue of the driver is enlarged from the default of 5 frames, which is less than a fully loaded bus delivers in one FreeRTOS tick.
+    During a long burst, such as an object pool upload, the stack gives up a tick now and then so lower priority tasks like the idle task can run, and the driver has to buffer the frames that arrive meanwhile.
     Lastly, it creates an instance of the AgIsoStack TWAI driver class, which will manage the TWAI for you.
 
     You do not need to choose these same GPIO pins, but these are known to work well.
@@ -176,6 +179,7 @@ Also, Since the ESP-IDF framework expects app_main to have C-linkage and we have
         extern "C" void app_main()
         {
             twai_general_config_t twaiConfig = TWAI_GENERAL_CONFIG_DEFAULT(GPIO_NUM_21, GPIO_NUM_22, TWAI_MODE_NORMAL);
+            twaiConfig.rx_queue_len = 32; // The default of 5 frames can overflow during a burst
             twai_timing_config_t twaiTiming = TWAI_TIMING_CONFIG_250KBITS();
             twai_filter_config_t twaiFilter = TWAI_FILTER_CONFIG_ACCEPT_ALL();
             std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::TWAIPlugin>(&twaiConfig, &twaiTiming, &twaiFilter);

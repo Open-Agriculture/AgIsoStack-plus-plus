@@ -49,6 +49,8 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=TouCAN` for the Rusoku TouCAN (Windows)
 - :code:`-DCAN_DRIVER=SYS_TEC` for a SYS TEC sysWORXX USB CAN adapter (Windows)
 - :code:`-DCAN_DRIVER=NTCAN` for the NTCAN driver (Windows)
+- :code:`-DCAN_DRIVER=WindowsKvaserCANlib` for Kvaser devices using Kvaser's CANlib, which is installed with the Kvaser driver (Windows)
+- :code:`-DCAN_DRIVER=CANsub` for the CSS Electronics CANsub over USB or Ethernet (Windows and Linux)
 
 Or specify multiple using a semicolon separated list: :code:`-DCAN_DRIVER="<driver1>;<driver2>"`
 
@@ -88,6 +90,67 @@ Receive polling leaves one overlapped USB read pending across idle timeouts.
 The read is cancelled and reaped when the plugin is closed, before its buffer
 and event are released. The CAN channel is reset before initialization so a
 previous process leaving it started does not prevent bit-timing configuration.
+
+CSS Electronics CANsub
+----------------------
+
+Select :code:`-DCAN_DRIVER=CANsub` and construct
+:code:`isobus::CANsubPlugin("1a2b3c4d-eth.local", 1, 250000)` for CAN channel 1
+of the CANsub with device ID 1a2b3c4d at 250 kbit/s. The host can also be the
+device's :code:`-usb.local` name or its IPv4 address. With an IPv4 address,
+pass the device ID as the fourth argument so the device certificate is checked
+against it. In the examples, use :code:`--driver cansub --interface <host>@<channel>`.
+
+CMake downloads the `CANsub C/C++ SDK <https://github.com/CSS-Electronics/c-cpp-sdk-cansub>`_
+for this driver, which needs CMake 3.28 or newer. The SDK is MIT licensed and
+bundles Mbed TLS (Apache-2.0) and other third-party code, see its
+:code:`THIRD_PARTY_NOTICES.md`. When the plugin
+opens a channel, it sets the bit rate and leaves the channel's receive filters
+and periodic transmit entries as they are on the device (by default, all IDs
+are received). Only classic CAN frames are passed to the stack.
+
+Listing the Attached CAN Adapters
+---------------------------------
+
+Plugins that can find the CAN adapters attached to the system list them with a static
+:code:`get_available_devices()` function, so an application can let the user pick an adapter
+before creating the plugin. Each entry is a :code:`isobus::CANDeviceInfo` with:
+
+- :code:`name`: what to pass to the plugin to open the channel, like :code:`"can0"` for SocketCAN
+- :code:`serial`: identifies the adapter, and if the plugin can tell, the channel, across restarts; empty if unknown
+- :code:`description`: a human readable description, like the USB product name, or empty
+
+The format of :code:`name` and :code:`serial` is plugin-specific, and each plugin's
+:code:`get_available_devices()` documents it. To find the same adapter again after a restart, save
+:code:`serial` and :code:`name` and look up the entry whose :code:`serial` matches, since :code:`name`
+can change when adapters are plugged in in another order. If a plugin can't tell the channels of a
+multi-channel adapter apart, they share a serial, so match on :code:`serial` together with :code:`name` then.
+
+Plugins that can't list adapters don't provide the function. Currently it is provided by:
+
+- :code:`SocketCANInterface`: lists the interfaces in :code:`/sys/class/net` whose type is CAN
+  (:code:`ARPHRD_CAN`), physical and virtual, whether they are up or not. :code:`name` is the interface
+  name. For USB adapters, :code:`serial` and :code:`description` are the serial number and product name
+  of the USB device; for every channel but the first of a multi-channel adapter, the channel number the
+  driver reports (:code:`dev_port`, or :code:`dev_id` for older drivers) is appended, like
+  :code:`"0042003A:1"`. Otherwise :code:`description` is the kernel driver name, if any.
+- :code:`CANsubPlugin`: finds CSS Electronics CANsub devices on the local networks with mDNS and lists
+  each of their CAN channels. :code:`name` is :code:`<host>@<channel>`, like :code:`"1a2b3c4d-eth.local@1"`,
+  and :code:`serial` is the device ID, with the channel appended for every channel but the first, like
+  :code:`"1a2b3c4d:2"`. Takes about one second.
+
+.. code-block:: c++
+
+	const std::vector<isobus::CANDeviceInfo> devices = isobus::SocketCANInterface::get_available_devices();
+	for (const isobus::CANDeviceInfo &device : devices)
+	{
+		std::cout << device.name << ": " << device.description << " (serial " << device.serial << ")" << std::endl;
+	}
+
+	if (!devices.empty())
+	{
+		std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::SocketCANInterface>(devices.front().name);
+	}
 
 Using the Hardware Interface
 ----------------------------

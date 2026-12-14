@@ -81,6 +81,11 @@ namespace isobus
 		static bool start(bool start_thread = true);
 
 		/// @brief Stops all CAN management threads and discards all remaining messages in the Tx and Rx queues.
+		/// @attention This also removes every listener of get_can_frame_received_event_dispatcher(),
+		/// get_can_frame_transmitted_event_dispatcher() and get_periodic_update_event_dispatcher(), including listeners
+		/// that application code or a VectorASCLogger registered. Their handles no longer refer to a listener, and removing
+		/// them later does nothing. To keep receiving events after a later start(), register the listeners again, for example
+		/// by creating a new VectorASCLogger.
 		/// @returns `true` if the threads were stopped, otherwise `false`
 		static bool stop();
 
@@ -94,20 +99,25 @@ namespace isobus
 		static bool transmit_can_frame(const CANMessageFrame &frame);
 
 		/// @brief Get the event dispatcher for when a CAN message frame is received from hardware event
+		/// @note stop() removes all of its listeners, so register them again after a later start()
 		/// @returns The event dispatcher which can be used to register callbacks/listeners to
 		static EventDispatcher<const CANMessageFrame &> &get_can_frame_received_event_dispatcher();
 
 		/// @brief Get the event dispatcher for when a CAN message frame will be send to hardware event
+		/// @note stop() removes all of its listeners, so register them again after a later start()
 		/// @returns The event dispatcher which can be used to register callbacks/listeners to
 		static EventDispatcher<const CANMessageFrame &> &get_can_frame_transmitted_event_dispatcher();
 
 		/// @brief Get the event dispatcher for when a periodic update is called
+		/// @note stop() removes all of its listeners, so register them again after a later start()
 		/// @returns The event dispatcher which can be used to register callbacks/listeners to
 		static EventDispatcher<> &get_periodic_update_event_dispatcher();
 
 		/// @brief Call this periodically if you have threads disabled.
 		/// @note Try to call this very often, say at least every millisecond to ensure CAN messages are retrieved from the hardware
-		static void update();
+		/// @details Hands on at most one receive queue's worth of frames per channel, so a burst can't hold off the stack update and transmitting.
+		/// @returns True if received frames are still queued because that limit was reached, so call it again soon
+		static bool update();
 
 		/// @brief Set the interval between periodic updates to the network manager
 		/// @param[in] value The interval between update calls in milliseconds
@@ -162,9 +172,9 @@ namespace isobus
 
 			std::shared_ptr<CANHardwarePlugin> frameHandler; ///< The CAN driver to use for a CAN channel
 
-			LockFreeQueue<CANMessageFrame> messagesToBeTransmittedQueue; ///< Transmit message queue for a CAN channel
-			LockFreeQueue<CANMessageFrame> receivedMessagesQueue; ///< Receive message queue for a CAN channel
-			const std::size_t maxFramesReceivedPerUpdate; ///< Most frames update() takes from the driver in one call when there are no threads
+			MPSCQueue<CANMessageFrame> messagesToBeTransmittedQueue; ///< Transmit message queue for a CAN channel, filled from any thread
+			SPSCQueue<CANMessageFrame> receivedMessagesQueue; ///< Receive message queue for a CAN channel
+			const std::size_t maxFramesReceivedPerUpdate; ///< Most frames update() takes from the driver, and hands on to the stack, in one call
 		};
 
 		/// @brief Singleton instance of the CANHardwareInterface class
@@ -191,7 +201,7 @@ namespace isobus
 		static std::condition_variable updateThreadWakeupCondition; ///< A condition variable to allow for signaling the `updateThread` to wakeup
 #endif
 		static std::uint32_t lastUpdateTimestamp; ///< The last time the network manager was updated
-		static std::uint32_t periodicUpdateInterval; ///< The period between calls to the network manager update function in milliseconds
+		static std::atomic<std::uint32_t> periodicUpdateInterval; ///< The period between calls to the network manager update function in milliseconds
 		static EventDispatcher<const CANMessageFrame &> frameReceivedEventDispatcher; ///< The event dispatcher for when a CAN message frame is received from hardware event
 		static EventDispatcher<const CANMessageFrame &> frameTransmittedEventDispatcher; ///< The event dispatcher for when a CAN message has been transmitted via hardware
 		static EventDispatcher<> periodicUpdateEventDispatcher; ///< The event dispatcher for when a periodic update is called
@@ -200,6 +210,7 @@ namespace isobus
 		static Mutex hardwareChannelsMutex; ///< Mutex to protect `hardwareChannels`
 		static Mutex updateMutex; ///< A mutex for the main thread
 		static std::atomic_bool started; ///< Stores if the threads have been started
+		static std::atomic_bool transmitBeforeStartLogged; ///< Stores if a transmit before start() was logged since the last start, so it is logged once
 	};
 }
 #endif // CAN_HARDWARE_INTERFACE_HPP
