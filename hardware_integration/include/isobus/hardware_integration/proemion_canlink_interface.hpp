@@ -93,7 +93,7 @@ namespace isobus
 
 		/// @brief Writes one CAN frame through the CANlink device
 		/// @param[in] canFrame CAN frame to transmit
-		/// @returns true if the frame was accepted by the TCP socket
+		/// @returns true if the frame was accepted by the TCP socket, or dropped because a connection which worked was lost
 		bool write_frame(const CANMessageFrame &canFrame) override;
 
 		/// @brief Returns why the connection last failed, suitable to show to the user
@@ -312,6 +312,7 @@ namespace isobus
 
 		std::atomic<bool> keepConnected{ false }; ///< Whether the connection was opened successfully and not closed since, so a loss should be recovered from
 		std::atomic<bool> reconnecting{ false }; ///< Whether a working connection was lost and is being made again
+		std::atomic<bool> connectionWorked{ false }; ///< Whether a connection was made and set up since the interface was opened, after which frames are dropped while it is lost
 		int reconnectDelayMs = FIRST_RECONNECT_DELAY_MS; ///< How long to wait after the next failed attempt to reconnect
 		std::chrono::steady_clock::time_point nextReconnectAt; ///< When to try reconnecting next
 		bool lastConnectMayBeTemporary = false; ///< Whether the last connection attempt failed because the device could not be found or did not answer

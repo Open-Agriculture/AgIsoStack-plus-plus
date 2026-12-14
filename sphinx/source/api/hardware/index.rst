@@ -126,7 +126,9 @@ device restarts, also when the device is used with other software later.
 A lost connection is made again in the background, and :code:`get_is_valid()` stays true
 meanwhile. When nothing arrives from the device for a second, the driver asks it for its
 bitrate, and treats no answer as a lost connection, so a WiFi link that goes away is noticed
-even on a quiet bus. Frames not sent yet when the connection is lost are dropped.
+even on a quiet bus. Frames not sent yet when the connection is lost are dropped, and so are
+the frames the stack sends until it is back, so none reach the bus late. Before the first
+connection is made, the stack keeps its frames until they can be sent.
 
 Listing the Attached CAN Adapters
 ---------------------------------
