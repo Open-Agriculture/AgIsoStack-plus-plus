@@ -154,7 +154,6 @@ namespace isobus
 	constexpr int ProemionCANLinkInterface::BITRATE_REPLY_TIMEOUT_MS;
 	constexpr int ProemionCANLinkInterface::FIRST_RECONNECT_DELAY_MS;
 	constexpr int ProemionCANLinkInterface::MAX_RECONNECT_DELAY_MS;
-	constexpr int ProemionCANLinkInterface::DATA_GAP_WARNING_MS;
 #endif
 
 	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interfaceName) :
@@ -699,14 +698,7 @@ namespace isobus
 				}
 				else
 				{
-					const auto receivedAt = std::chrono::steady_clock::now();
-					const auto silenceMs = std::chrono::duration_cast<std::chrono::milliseconds>(receivedAt - lastDataReceivedAt).count();
-
-					if (silenceMs >= DATA_GAP_WARNING_MS)
-					{
-						LOG_WARNING("[ProemionCANLink] Nothing arrived from the device for " + std::to_string(silenceMs) + " ms");
-					}
-					lastDataReceivedAt = receivedAt;
+					lastDataReceivedAt = std::chrono::steady_clock::now();
 					receiveBuffer.insert(receiveBuffer.end(), buffer, buffer + received);
 					retVal = extract_pdu_from_receive_buffer(pdu);
 				}
