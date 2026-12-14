@@ -154,6 +154,7 @@ namespace isobus
 	constexpr int ProemionCANLinkInterface::BITRATE_REPLY_TIMEOUT_MS;
 	constexpr int ProemionCANLinkInterface::FIRST_RECONNECT_DELAY_MS;
 	constexpr int ProemionCANLinkInterface::MAX_RECONNECT_DELAY_MS;
+	constexpr int ProemionCANLinkInterface::CHECK_DEVICE_AFTER_MS;
 #endif
 
 	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interfaceName) :
@@ -235,6 +236,7 @@ namespace isobus
 	{
 		connectedAt = std::chrono::steady_clock::now();
 		lastDataReceivedAt = connectedAt;
+		deviceCheckSentAt = {};
 		lastReadCallAt = {};
 		longestReadPauseMs = 0;
 		framesReceived = 0;
@@ -269,6 +271,27 @@ namespace isobus
 			reconnectDelayMs = std::min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS);
 			nextReconnectAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(reconnectDelayMs);
 			LOG_WARNING("[ProemionCANLink] Reconnecting failed, trying again in " + std::to_string(reconnectDelayMs / 1000) + " s");
+		}
+	}
+
+	void ProemionCANLinkInterface::check_device_answers()
+	{
+		const auto now = std::chrono::steady_clock::now();
+		const auto silenceMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastDataReceivedAt).count();
+
+		if (silenceMs < CHECK_DEVICE_AFTER_MS)
+		{
+			// Data arrived recently, so the device is there
+		}
+		else if (deviceCheckSentAt <= lastDataReceivedAt)
+		{
+			// Any data counts as an answer, so the reply itself needs no handling
+			deviceCheckSentAt = now;
+			send_pdu(create_pdu(COMMAND_GET_BITRATE, nullptr, 0));
+		}
+		else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - deviceCheckSentAt).count() >= BITRATE_REPLY_TIMEOUT_MS)
+		{
+			report_lost_connection("the device did not answer for " + std::to_string(silenceMs) + " ms");
 		}
 	}
 
@@ -413,6 +436,13 @@ namespace isobus
 			if (connected)
 			{
 				set_socket_blocking(candidate, true);
+
+				// Closing the socket drops the data not sent yet, so frames queued while the link was down never
+				// reach the bus late, all at once, when it comes back
+				linger dropUnsent = {};
+				dropUnsent.l_onoff = 1;
+				dropUnsent.l_linger = 0;
+				setsockopt(candidate, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char *>(&dropUnsent), sizeof(dropUnsent));
 				break;
 			}
 
@@ -1000,7 +1030,7 @@ namespace isobus
 			      pdu,
 			      static_cast<int>(remaining)))
 			{
-				return false;
+				break;
 			}
 
 			if (decode_can_frame(pdu, canFrame))
@@ -1010,6 +1040,11 @@ namespace isobus
 			}
 		}
 
+		// Checked only after reading, so data which waited in the socket while the reader was behind counts
+		if (socketFd >= 0)
+		{
+			check_device_answers();
+		}
 		return false;
 	}
 

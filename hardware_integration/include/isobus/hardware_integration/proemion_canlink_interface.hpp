@@ -139,6 +139,9 @@ namespace isobus
 		static constexpr int FIRST_RECONNECT_DELAY_MS = 1000;
 		/// @brief The longest wait between attempts to reconnect. Short, since an attempt only costs a name lookup and a TCP connect.
 		static constexpr int MAX_RECONNECT_DELAY_MS = 3000;
+		/// @brief After this long without data from the device, it is asked for its bitrate to check that it is still there.
+		/// The device answers even when the bus is quiet, so no answer within BITRATE_REPLY_TIMEOUT_MS means the connection is lost.
+		static constexpr int CHECK_DEVICE_AFTER_MS = 1000;
 
 		/**
 		 * @brief parse_interface Parse the hostname:port supplied by the user
@@ -201,6 +204,12 @@ namespace isobus
 		 * @brief try_reconnect Reconnects once the backoff delay has passed, otherwise waits a little so the caller does not spin
 		 */
 		void try_reconnect();
+
+		/**
+		 * @brief check_device_answers Asks a device which sent nothing for a while for its bitrate, and reports the
+		 * connection as lost when it does not answer. A WiFi link which goes away is not noticed by the socket otherwise.
+		 */
+		void check_device_answers();
 
 		/**
 		 * @brief create_pdu Creates a valid PDU from the data provided (adds message boundaries, checksum)
@@ -295,6 +304,7 @@ namespace isobus
 
 		std::chrono::steady_clock::time_point connectedAt; ///< When the current connection was made
 		std::chrono::steady_clock::time_point lastDataReceivedAt; ///< When data last arrived from the device
+		std::chrono::steady_clock::time_point deviceCheckSentAt; ///< When the device was last asked for its bitrate to see that it still answers
 		std::chrono::steady_clock::time_point lastReadCallAt; ///< When read_frame was last called, to spot the reader falling behind
 		std::int64_t longestReadPauseMs = 0; ///< Longest gap between read_frame calls on the current connection
 		std::uint64_t framesReceived = 0; ///< CAN frames received on the current connection
