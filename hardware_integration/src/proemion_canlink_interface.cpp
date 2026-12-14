@@ -724,7 +724,8 @@ namespace isobus
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(BITRATE_REPLY_TIMEOUT_MS);
 		int otherMessagesLogged = 0;
 
-		while (get_is_valid() && (std::chrono::steady_clock::now() < deadline))
+		// The socket is checked rather than get_is_valid(), which stays true while reconnecting
+		while ((socketFd >= 0) && (std::chrono::steady_clock::now() < deadline))
 		{
 			std::vector<std::uint8_t> response;
 
@@ -810,7 +811,7 @@ namespace isobus
 
 		// A CAN controller only receives valid frames at the bus's own bitrate, so if they arrive the device is
 		// usable as it is, even though it did not confirm the setting
-		if (get_is_valid() && (canFramesSeenWhileConfiguring > 0))
+		if ((socketFd >= 0) && (canFramesSeenWhileConfiguring > 0))
 		{
 			LOG_WARNING("[ProemionCANLink] The device did not confirm the bitrate, but " + std::to_string(canFramesSeenWhileConfiguring) + " CAN frames arrived meanwhile, so it is listening at the bus's bitrate. Continuing.");
 			return true;
