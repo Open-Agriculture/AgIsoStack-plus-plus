@@ -1491,6 +1491,44 @@ TEST_F(TaskControllerServerTest, ClientVersionNotRequestedForAnotherServer)
 	CANHardwareInterface::stop();
 }
 
+TEST_F(TaskControllerServerTest, FollowsTheLanguageCommandOfTheVT)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0xA5, 0, time_source);
+
+	NAME vtNAME(0);
+	vtNAME.set_industry_group(2);
+	vtNAME.set_function_code(static_cast<std::uint8_t>(NAME::Function::VirtualTerminal));
+	vtNAME.set_identity_number(1);
+	CANMessageFrame addressClaim = {};
+	addressClaim.identifier = 0x18EEFF26;
+	addressClaim.isExtendedFrame = true;
+	addressClaim.channel = 0;
+	addressClaim.dataLength = 8;
+	for (std::uint8_t byteIndex = 0; byteIndex < addressClaim.dataLength; byteIndex++)
+	{
+		addressClaim.data[byteIndex] = static_cast<std::uint8_t>(vtNAME.get_full_name() >> (8 * byteIndex));
+	}
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(addressClaim);
+	CANNetworkManager::CANNetwork.update();
+	const auto virtualTerminal = CANNetworkManager::CANNetwork.get_control_function(0, 0x26);
+	ASSERT_NE(nullptr, virtualTerminal);
+
+	DerivedTcServer server(internalECU, 4, 255, 16, TaskControllerOptions());
+	server.initialize();
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(6, static_cast<std::uint32_t>(CANLibParameterGroupNumber::LanguageCommand), virtualTerminal, { 'd', 'e', 0x00, 0x00, 0x12, 0x00, 'D', 'E' }));
+	CANNetworkManager::CANNetwork.update();
+
+	const auto &languageCommandInterface = server.get_language_command_interface();
+	EXPECT_EQ("de", languageCommandInterface.get_language_code());
+	EXPECT_EQ(LanguageCommandInterface::AreaUnits::ImperialUS, languageCommandInterface.get_commanded_area_units());
+	EXPECT_EQ(LanguageCommandInterface::MassUnits::US, languageCommandInterface.get_commanded_mass_units());
+}
+
 TEST_F(TaskControllerServerTest, DDOPHelper_SeederExample)
 {
 	DeviceDescriptorObjectPool ddop(3);
