@@ -101,7 +101,7 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 
 	if (driver == "proemion")
 	{
-#if defined(ISOBUS_PROEMION_AVAILABLE)
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
 		canDriver = std::make_shared<isobus::ProemionCANLinkInterface>(interfaceName);
 #endif
 	}
@@ -167,14 +167,14 @@ void CANDriverFactory::printAvailableDriverList()
 #ifdef ISOBUS_SOCKETCAN_AVAILABLE
 	std::cout << " * socketcan - SocketCAN driver" << std::endl;
 #endif
-#ifdef ISOBUS_PROEMION_AVAILABLE
-	std::cout << " * proemion  - driver for Proemion CanLink Wifi-CAN devices over TCP" << std::endl;
-#endif
 #endif
 #if defined(ISOBUS_VIRTUALCAN_AVAILABLE)
 	std::cout << " * virtual   - virtual CAN driver for testing purposes" << std::endl;
 #endif
 #if defined(ISOBUS_CANSUB_AVAILABLE)
 	std::cout << " * cansub    - driver for CSS Electronics CANsub devices, --interface <host>[@<channel>]" << std::endl;
+#endif
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
+	std::cout << " * proemion  - driver for Proemion CANlink WiFi-CAN devices over TCP, --interface <IP>[:<port>]" << std::endl;
 #endif
 }

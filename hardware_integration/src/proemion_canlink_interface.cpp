@@ -138,8 +138,27 @@ namespace
 
 namespace isobus
 {
-	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interface) :
-	  interfaceString(interface)
+#if __cplusplus < 201703L
+	// Before C++17 a static constexpr member that is bound to a reference, as push_back(), std::find(),
+	// std::min() and the std::chrono constructors do, needs a definition outside the class
+	constexpr std::uint16_t ProemionCANLinkInterface::DEFAULT_TCP_PORT;
+	constexpr std::uint8_t ProemionCANLinkInterface::SOF_BYTE;
+	constexpr std::uint8_t ProemionCANLinkInterface::EOF_BYTE;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_11_BIT;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_11_BIT_TIMESTAMP;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_29_BIT;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_CAN_29_BIT_TIMESTAMP;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_GET_BITRATE;
+	constexpr std::uint8_t ProemionCANLinkInterface::COMMAND_SET_BITRATE;
+	constexpr int ProemionCANLinkInterface::CONNECT_TIMEOUT_MS;
+	constexpr int ProemionCANLinkInterface::BITRATE_REPLY_TIMEOUT_MS;
+	constexpr int ProemionCANLinkInterface::FIRST_RECONNECT_DELAY_MS;
+	constexpr int ProemionCANLinkInterface::MAX_RECONNECT_DELAY_MS;
+	constexpr int ProemionCANLinkInterface::CHECK_DEVICE_AFTER_MS;
+#endif
+
+	ProemionCANLinkInterface::ProemionCANLinkInterface(const std::string &interfaceName) :
+	  interfaceString(interfaceName)
 	{
 #ifdef _WIN32
 		// Winsock counts these, so every instance can start and clean up its own use of it
@@ -170,10 +189,10 @@ namespace isobus
 		lastError = error;
 	}
 
-	void ProemionCANLinkInterface::set_interface(const std::string &interface)
+	void ProemionCANLinkInterface::set_interface(const std::string &interfaceName)
 	{
-		interfaceString = interface;
-		parse_interface();
+		// open() parses it, so a reconnect still goes to the address which was opened
+		interfaceString = interfaceName;
 	}
 
 	std::string ProemionCANLinkInterface::get_interface() const
@@ -217,6 +236,7 @@ namespace isobus
 	{
 		connectedAt = std::chrono::steady_clock::now();
 		lastDataReceivedAt = connectedAt;
+		deviceCheckSentAt = {};
 		lastReadCallAt = {};
 		longestReadPauseMs = 0;
 		framesReceived = 0;
@@ -239,6 +259,7 @@ namespace isobus
 			if (configure_isobus_bitrate())
 			{
 				reconnecting = false;
+				connectionWorked = true;
 				LOG_INFO("[ProemionCANLink] Reconnected to " + ipAddress + ":" + std::to_string(tcpPort));
 				return;
 			}
@@ -251,6 +272,27 @@ namespace isobus
 			reconnectDelayMs = std::min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS);
 			nextReconnectAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(reconnectDelayMs);
 			LOG_WARNING("[ProemionCANLink] Reconnecting failed, trying again in " + std::to_string(reconnectDelayMs / 1000) + " s");
+		}
+	}
+
+	void ProemionCANLinkInterface::check_device_answers()
+	{
+		const auto now = std::chrono::steady_clock::now();
+		const auto silenceMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastDataReceivedAt).count();
+
+		if (silenceMs < CHECK_DEVICE_AFTER_MS)
+		{
+			// Data arrived recently, so the device is there
+		}
+		else if (deviceCheckSentAt <= lastDataReceivedAt)
+		{
+			// Any data counts as an answer, so the reply itself needs no handling
+			deviceCheckSentAt = now;
+			send_pdu(create_pdu(COMMAND_GET_BITRATE, nullptr, 0));
+		}
+		else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - deviceCheckSentAt).count() >= BITRATE_REPLY_TIMEOUT_MS)
+		{
+			report_lost_connection("the device did not answer for " + std::to_string(silenceMs) + " ms");
 		}
 	}
 
@@ -395,6 +437,13 @@ namespace isobus
 			if (connected)
 			{
 				set_socket_blocking(candidate, true);
+
+				// Closing the socket drops the data not sent yet, so frames queued while the link was down never
+				// reach the bus late, all at once, when it comes back
+				linger dropUnsent = {};
+				dropUnsent.l_onoff = 1;
+				dropUnsent.l_linger = 0;
+				setsockopt(candidate, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char *>(&dropUnsent), sizeof(dropUnsent));
 				break;
 			}
 
@@ -453,6 +502,7 @@ namespace isobus
 		}
 
 		keepConnected = true;
+		connectionWorked = true;
 		LOG_INFO("[ProemionCANLink] Connected to " + ipAddress + ":" + std::to_string(tcpPort));
 	}
 
@@ -460,6 +510,7 @@ namespace isobus
 	{
 		keepConnected = false;
 		reconnecting = false;
+		connectionWorked = false;
 		disconnect();
 	}
 
@@ -632,61 +683,61 @@ namespace isobus
 
 	bool ProemionCANLinkInterface::receive_pdu(std::vector<std::uint8_t> &pdu, int timeoutMs)
 	{
+		bool retVal = false;
+
 		if (socketFd < 0)
 		{
-			return false;
+			// Not connected, so there is nothing to receive
 		}
-
-		if (extract_pdu_from_receive_buffer(pdu))
+		else if (extract_pdu_from_receive_buffer(pdu))
 		{
-			return true;
+			retVal = true;
 		}
-
-		pollfd descriptor = {};
-		descriptor.fd = static_cast<NativeSocket>(socketFd);
-		descriptor.events = POLLIN;
-
-		const auto pollResult = poll_socket(&descriptor, timeoutMs);
-
-		if (pollResult < 0)
+		else
 		{
-			const auto reason = get_socket_error();
-			report_lost_connection(reason);
-			return false;
+			pollfd descriptor = {};
+			descriptor.fd = static_cast<NativeSocket>(socketFd);
+			descriptor.events = POLLIN;
+
+			const auto pollResult = poll_socket(&descriptor, timeoutMs);
+
+			if (pollResult < 0)
+			{
+				report_lost_connection(get_socket_error());
+			}
+			else if (pollResult == 0)
+			{
+				// Nothing arrived within the timeout
+			}
+			else if ((descriptor.revents & POLLIN) == 0)
+			{
+				// Only an error or hang up is pending, which poll would report straight away from now on
+				int socketError = 0;
+				socklen_t socketErrorLength = sizeof(socketError);
+				getsockopt(static_cast<NativeSocket>(socketFd), SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&socketError), &socketErrorLength);
+				const std::string reason = (0 != socketError) ? describe_socket_error(socketError) : ((descriptor.revents & POLLHUP) ? "the device hung up" : "poll flags " + std::to_string(descriptor.revents));
+				report_lost_connection(reason);
+			}
+			else
+			{
+				char buffer[1024];
+				const auto received = recv(static_cast<NativeSocket>(socketFd), buffer, sizeof(buffer), 0);
+
+				if (received <= 0)
+				{
+					// Zero means the device closed the connection, which recv would keep reporting from now on
+					const std::string reason = (0 == received) ? "the device closed the connection" : get_socket_error();
+					report_lost_connection(reason);
+				}
+				else
+				{
+					lastDataReceivedAt = std::chrono::steady_clock::now();
+					receiveBuffer.insert(receiveBuffer.end(), buffer, buffer + received);
+					retVal = extract_pdu_from_receive_buffer(pdu);
+				}
+			}
 		}
-
-		if (pollResult == 0)
-		{
-			return false;
-		}
-
-		if ((descriptor.revents & POLLIN) == 0)
-		{
-			// Only an error or hang up is pending, which poll would report straight away from now on
-			int socketError = 0;
-			socklen_t socketErrorLength = sizeof(socketError);
-			getsockopt(static_cast<NativeSocket>(socketFd), SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&socketError), &socketErrorLength);
-			const std::string reason = (0 != socketError) ? describe_socket_error(socketError) : ((descriptor.revents & POLLHUP) ? "the device hung up" : "poll flags " + std::to_string(descriptor.revents));
-			report_lost_connection(reason);
-			return false;
-		}
-
-		char buffer[1024];
-
-		const auto received = recv(static_cast<NativeSocket>(socketFd), buffer, sizeof(buffer), 0);
-
-		if (received <= 0)
-		{
-			// Zero means the device closed the connection, which recv would keep reporting from now on
-			const std::string reason = (0 == received) ? "the device closed the connection" : get_socket_error();
-			report_lost_connection(reason);
-			return false;
-		}
-
-		lastDataReceivedAt = std::chrono::steady_clock::now();
-		receiveBuffer.insert(receiveBuffer.end(), buffer, buffer + received);
-
-		return extract_pdu_from_receive_buffer(pdu);
+		return retVal;
 	}
 
 	bool ProemionCANLinkInterface::request_current_bitrate(BitrateKeys &bitrate)
@@ -706,7 +757,8 @@ namespace isobus
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(BITRATE_REPLY_TIMEOUT_MS);
 		int otherMessagesLogged = 0;
 
-		while (get_is_valid() && (std::chrono::steady_clock::now() < deadline))
+		// The socket is checked rather than get_is_valid(), which stays true while reconnecting
+		while ((socketFd >= 0) && (std::chrono::steady_clock::now() < deadline))
 		{
 			std::vector<std::uint8_t> response;
 
@@ -792,7 +844,7 @@ namespace isobus
 
 		// A CAN controller only receives valid frames at the bus's own bitrate, so if they arrive the device is
 		// usable as it is, even though it did not confirm the setting
-		if (get_is_valid() && (canFramesSeenWhileConfiguring > 0))
+		if ((socketFd >= 0) && (canFramesSeenWhileConfiguring > 0))
 		{
 			LOG_WARNING("[ProemionCANLink] The device did not confirm the bitrate, but " + std::to_string(canFramesSeenWhileConfiguring) + " CAN frames arrived meanwhile, so it is listening at the bus's bitrate. Continuing.");
 			return true;
@@ -981,7 +1033,7 @@ namespace isobus
 			      pdu,
 			      static_cast<int>(remaining)))
 			{
-				return false;
+				break;
 			}
 
 			if (decode_can_frame(pdu, canFrame))
@@ -991,6 +1043,11 @@ namespace isobus
 			}
 		}
 
+		// Checked only after reading, so data which waited in the socket while the reader was behind counts
+		if (socketFd >= 0)
+		{
+			check_device_answers();
+		}
 		return false;
 	}
 
@@ -1000,6 +1057,13 @@ namespace isobus
 		if (!get_is_valid())
 		{
 			return false;
+		}
+
+		if (socketFd < 0)
+		{
+			// Once a connection which worked is lost, frames are dropped until it is back, so they do not reach the bus
+			// late when it is. Before the first connection they are kept, so the address claim is still sent.
+			return connectionWorked;
 		}
 
 		if (canFrame.dataLength > 8)

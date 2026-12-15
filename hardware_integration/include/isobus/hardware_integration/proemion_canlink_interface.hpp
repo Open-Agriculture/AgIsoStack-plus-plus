@@ -4,7 +4,7 @@
 /// @brief AgIsoStack++ CAN hardware interface for Proemion CANlink Wifi-CAN devices
 ///
 /// The interface uses the Proemion Byte Command Protocol over TCP.
-/// https://docs.proemion.com/docs/Byte_Command-Manual.html#process-data-messages
+/// https://docs.proemion.com/docs/byte_command/
 /// @author Miklos Marton
 ///
 /// @copyright 2026 The Open-Agriculture Developers
@@ -66,8 +66,8 @@ namespace isobus
 			Bitrate_Custom = 0xFF,
 		};
 		/// @brief Constructor
-		/// @param[in] interface Interface specification in the form IP or IP:port
-		explicit ProemionCANLinkInterface(const std::string &interface);
+		/// @param[in] interfaceName Interface specification in the form IP or IP:port
+		explicit ProemionCANLinkInterface(const std::string &interfaceName);
 
 		/// @brief Destructor
 		~ProemionCANLinkInterface() override;
@@ -93,7 +93,7 @@ namespace isobus
 
 		/// @brief Writes one CAN frame through the CANlink device
 		/// @param[in] canFrame CAN frame to transmit
-		/// @returns true if the frame was accepted by the TCP socket
+		/// @returns true if the frame was accepted by the TCP socket, or dropped because a connection which worked was lost
 		bool write_frame(const CANMessageFrame &canFrame) override;
 
 		/// @brief Returns why the connection last failed, suitable to show to the user
@@ -101,8 +101,8 @@ namespace isobus
 		std::string get_last_error() const override;
 
 		/// @brief Changes the device address. Only takes effect the next time the interface is opened.
-		/// @param[in] interface Interface specification in the form IP or IP:port
-		void set_interface(const std::string &interface);
+		/// @param[in] interfaceName Interface specification in the form IP or IP:port
+		void set_interface(const std::string &interfaceName);
 
 		/// @brief Returns the device address as it was given
 		/// @returns The interface specification in the form IP or IP:port
@@ -139,6 +139,9 @@ namespace isobus
 		static constexpr int FIRST_RECONNECT_DELAY_MS = 1000;
 		/// @brief The longest wait between attempts to reconnect. Short, since an attempt only costs a name lookup and a TCP connect.
 		static constexpr int MAX_RECONNECT_DELAY_MS = 3000;
+		/// @brief After this long without data from the device, it is asked for its bitrate to check that it is still there.
+		/// The device answers even when the bus is quiet, so no answer within BITRATE_REPLY_TIMEOUT_MS means the connection is lost.
+		static constexpr int CHECK_DEVICE_AFTER_MS = 1000;
 
 		/**
 		 * @brief parse_interface Parse the hostname:port supplied by the user
@@ -201,6 +204,12 @@ namespace isobus
 		 * @brief try_reconnect Reconnects once the backoff delay has passed, otherwise waits a little so the caller does not spin
 		 */
 		void try_reconnect();
+
+		/**
+		 * @brief check_device_answers Asks a device which sent nothing for a while for its bitrate, and reports the
+		 * connection as lost when it does not answer. A WiFi link which goes away is not noticed by the socket otherwise.
+		 */
+		void check_device_answers();
 
 		/**
 		 * @brief create_pdu Creates a valid PDU from the data provided (adds message boundaries, checksum)
@@ -295,6 +304,7 @@ namespace isobus
 
 		std::chrono::steady_clock::time_point connectedAt; ///< When the current connection was made
 		std::chrono::steady_clock::time_point lastDataReceivedAt; ///< When data last arrived from the device
+		std::chrono::steady_clock::time_point deviceCheckSentAt; ///< When the device was last asked for its bitrate to see that it still answers
 		std::chrono::steady_clock::time_point lastReadCallAt; ///< When read_frame was last called, to spot the reader falling behind
 		std::int64_t longestReadPauseMs = 0; ///< Longest gap between read_frame calls on the current connection
 		std::uint64_t framesReceived = 0; ///< CAN frames received on the current connection
@@ -302,6 +312,7 @@ namespace isobus
 
 		std::atomic<bool> keepConnected{ false }; ///< Whether the connection was opened successfully and not closed since, so a loss should be recovered from
 		std::atomic<bool> reconnecting{ false }; ///< Whether a working connection was lost and is being made again
+		std::atomic<bool> connectionWorked{ false }; ///< Whether a connection was made and set up since the interface was opened, after which frames are dropped while it is lost
 		int reconnectDelayMs = FIRST_RECONNECT_DELAY_MS; ///< How long to wait after the next failed attempt to reconnect
 		std::chrono::steady_clock::time_point nextReconnectAt; ///< When to try reconnecting next
 		bool lastConnectMayBeTemporary = false; ///< Whether the last connection attempt failed because the device could not be found or did not answer

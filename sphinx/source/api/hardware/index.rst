@@ -51,6 +51,7 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=NTCAN` for the NTCAN driver (Windows)
 - :code:`-DCAN_DRIVER=WindowsKvaserCANlib` for Kvaser devices using Kvaser's CANlib, which is installed with the Kvaser driver (Windows)
 - :code:`-DCAN_DRIVER=CANsub` for the CSS Electronics CANsub over USB or Ethernet (Windows and Linux)
+- :code:`-DCAN_DRIVER=ProemionCANlink` for Proemion CANlink WiFi-CAN devices over TCP (Windows and Linux)
 
 Or specify multiple using a semicolon separated list: :code:`-DCAN_DRIVER="<driver1>;<driver2>"`
 
@@ -108,6 +109,26 @@ bundles Mbed TLS (Apache-2.0) and other third-party code, see its
 opens a channel, it sets the bit rate and leaves the channel's receive filters
 and periodic transmit entries as they are on the device (by default, all IDs
 are received). Only classic CAN frames are passed to the stack.
+
+Proemion CANlink
+----------------
+
+Select :code:`-DCAN_DRIVER=ProemionCANlink` and construct
+:code:`isobus::ProemionCANLinkInterface("192.168.1.10")` with the device's IP address or
+host name, optionally followed by :code:`:<port>`. The port defaults to 30000. In the
+examples, use :code:`--driver proemion --interface <IP>[:<port>]`. The driver talks to the
+device with the `Proemion Byte Command protocol <https://docs.proemion.com/docs/byte_command/>`_.
+
+When the interface is opened, the driver sets the device's CAN bitrate to 250 kbit/s if it is
+not set to that already. The device stores this setting permanently, so it is kept after the
+device restarts, also when the device is used with other software later.
+
+A lost connection is made again in the background, and :code:`get_is_valid()` stays true
+meanwhile. When nothing arrives from the device for a second, the driver asks it for its
+bitrate, and treats no answer as a lost connection, so a WiFi link that goes away is noticed
+even on a quiet bus. Frames not sent yet when the connection is lost are dropped, and so are
+the frames the stack sends until it is back, so none reach the bus late. Before the first
+connection is made, the stack keeps its frames until they can be sent.
 
 Listing the Attached CAN Adapters
 ---------------------------------
