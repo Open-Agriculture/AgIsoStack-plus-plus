@@ -1617,6 +1617,17 @@ namespace isobus
 		/// @param[in] workingSet The working set that sent the command
 		void process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Validates and selects a Colour Map object for a working set, NULL_OBJECT_ID selects the default mapping
+		/// @param[in] objectID The Colour Map object to select
+		/// @param[in] workingSet The working set to select it for
+		/// @returns The error bits of the Select Colour Map response, 0 if the colour map was selected
+		std::uint8_t select_colour_map(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
+		/// @brief Selects the Colour Map object that the working set's Working Set Special Controls object names,
+		/// so that the first rendering of the object pool already uses it. Only from VT version 6 on.
+		/// @param[in] workingSet The working set whose object pool was parsed
+		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
 		/// @param[in] workingSet The working set to stop managing

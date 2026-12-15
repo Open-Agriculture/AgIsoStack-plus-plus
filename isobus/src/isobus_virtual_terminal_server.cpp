@@ -1253,15 +1253,42 @@ namespace isobus
 	void VirtualTerminalServer::process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint16_t objectID = get_little_endian_uint16(message.get_data(), 1);
+		const std::uint8_t errorBitfield = select_colour_map(objectID, *workingSet);
+
+		if (0 == errorBitfield)
+		{
+			// From VT version 6 on, the Working Set Special Controls object follows the selected Colour Map (ISO 11783-6:2018 F.60)
+			if (VTVersion::Version6 == get_version())
+			{
+				for (const auto &object : workingSet->get_object_tree())
+				{
+					if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
+					{
+						std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->set_colour_map_object_id(objectID);
+					}
+				}
+			}
+			LOG_DEBUG("[VT Server]: Client %u selected colour map %u", workingSet->get_control_function()->get_address(), objectID);
+			onRepaintEventDispatcher.call(workingSet);
+		}
+		else
+		{
+			LOG_WARNING("[VT Server]: Client %u select colour map %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), objectID, errorBitfield);
+		}
+		send_select_colour_map_response(objectID, errorBitfield, message.get_source_control_function());
+	}
+
+	std::uint8_t VirtualTerminalServer::select_colour_map(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const
+	{
 		std::uint8_t errorBitfield = 0;
 
 		if (NULL_OBJECT_ID == objectID)
 		{
-			workingSet->reset_colour_map();
+			workingSet.reset_colour_map();
 		}
 		else
 		{
-			const auto object = workingSet->get_object_by_id(objectID);
+			const auto object = workingSet.get_object_by_id(objectID);
 
 			if ((nullptr == object) || (VirtualTerminalObjectType::ColourMap != object->get_object_type()))
 			{
@@ -1290,7 +1317,7 @@ namespace isobus
 
 				if (isValid)
 				{
-					workingSet->select_colour_map(*colourMap);
+					workingSet.select_colour_map(*colourMap);
 				}
 				else
 				{
@@ -1299,27 +1326,26 @@ namespace isobus
 			}
 		}
 
-		if (0 == errorBitfield)
+		return errorBitfield;
+	}
+
+	void VirtualTerminalServer::select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const
+	{
+		if (VTVersion::Version6 == get_version())
 		{
-			// From VT version 6 on, the Working Set Special Controls object follows the selected Colour Map (ISO 11783-6:2018 F.60)
-			if (VTVersion::Version6 == get_version())
+			for (const auto &object : workingSet.get_object_tree())
 			{
-				for (const auto &object : workingSet->get_object_tree())
+				if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
 				{
-					if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
+					const std::uint16_t colourMapID = std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->get_colour_map_object_id();
+
+					if (0 != select_colour_map(colourMapID, workingSet))
 					{
-						std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->set_colour_map_object_id(objectID);
+						LOG_WARNING("[VT Server]: The initial colour map %u of client %u is not usable. The previous colour mapping stays.", colourMapID, workingSet.get_control_function()->get_address());
 					}
 				}
 			}
-			LOG_DEBUG("[VT Server]: Client %u selected colour map %u", workingSet->get_control_function()->get_address(), objectID);
-			onRepaintEventDispatcher.call(workingSet);
 		}
-		else
-		{
-			LOG_WARNING("[VT Server]: Client %u select colour map %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), objectID, errorBitfield);
-		}
-		send_select_colour_map_response(objectID, errorBitfield, message.get_source_control_function());
 	}
 
 	void VirtualTerminalServer::shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason)
@@ -6555,6 +6581,7 @@ namespace isobus
 				else
 				{
 					success = true;
+					select_initial_colour_map(*ws);
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
 						send_restored_object_pool_response(*ws, 0);

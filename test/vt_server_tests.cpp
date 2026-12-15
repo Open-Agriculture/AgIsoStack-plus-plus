@@ -5689,9 +5689,9 @@ public:
 	GraphicMode graphicMode = GraphicMode::TwoHundredFiftySixColour;
 };
 
-// Working Set 0 (active mask 1000), Data Mask 1000, Macro 5 that selects Colour Map 10, Working Set Special Controls 20,
+// The pool of create_pool() has Working Set 0 (active mask 1000), Data Mask 1000, Macro 5 that selects Colour Map 10, Working Set Special Controls 20,
 // and the Colour Maps 10 (256 entries, swaps colours 0 and 1), 11 (16 entries, maps 15 to 20), 12 (16 entries, swaps 0 and 1) and 13 (2 entries, swaps 0 and 1)
-class VirtualTerminalServerSelectColourMapTest : public VirtualTerminalServerBusTest
+class VirtualTerminalServerColourMapTest : public VirtualTerminalServerBusTest
 {
 protected:
 	void SetUp() override
@@ -5703,21 +5703,24 @@ protected:
 		server->initialize();
 		serverToDrain = server.get();
 		server->version = VirtualTerminalBase::VTVersion::Version4;
+	}
 
+	// Special Controls 20 names initialColourMapID, or the pool has no Special Controls object
+	std::vector<std::uint8_t> create_pool(std::uint16_t initialColourMapID, bool withSpecialControls = true) const
+	{
 		std::vector<std::uint8_t> pool = { 0x11 };
 		pool.insert(pool.end(), { 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 }); // Working Set 0
 		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00 }); // Data Mask 1000
 		pool.insert(pool.end(), { 0x05, 0x00, 0x1C, 0x08, 0x00, 0xBA, 0x0A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Macro 5
-		pool.insert(pool.end(), { 0x14, 0x00, 0x2F, 0x05, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 }); // Working Set Special Controls 20
+		if (withSpecialControls)
+		{
+			pool.insert(pool.end(), { 0x14, 0x00, 0x2F, 0x05, 0x00, static_cast<std::uint8_t>(initialColourMapID & 0xFF), static_cast<std::uint8_t>(initialColourMapID >> 8), 0xFF, 0xFF, 0x00 }); // Working Set Special Controls 20
+		}
 		add_colour_map(pool, 10, 256, { 1, 0 });
 		add_colour_map(pool, 11, 16, { 0, 1 }, 20);
 		add_colour_map(pool, 12, 16, { 1, 0 });
 		add_colour_map(pool, 13, 2, { 1, 0 });
-		ASSERT_TRUE(upload_pool(pool));
-		workingSet = server->get_active_working_set();
-		ASSERT_NE(nullptr, workingSet);
-		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
-		testPlugin.clear_queue();
+		return pool;
 	}
 
 	// Maps each index to itself, except the first ones and, if lastIndexValue is not 15, index 15
@@ -5775,6 +5778,21 @@ protected:
 
 	GraphicModeTestVTServer *graphicModeServer = nullptr;
 	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet;
+};
+
+class VirtualTerminalServerSelectColourMapTest : public VirtualTerminalServerColourMapTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerColourMapTest::SetUp();
+		ASSERT_TRUE(upload_pool(create_pool(NULL_OBJECT_ID)));
+		workingSet = server->get_active_working_set();
+		ASSERT_NE(nullptr, workingSet);
+		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+		testPlugin.clear_queue();
+	}
+
 	std::uint32_t repaints = 0;
 };
 
@@ -5877,6 +5895,124 @@ TEST_F(VirtualTerminalServerSelectColourMapTest, DeletingTheObjectPoolRestoresTh
 	select(10);
 
 	send({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+}
+
+class VirtualTerminalServerInitialColourMapTest : public VirtualTerminalServerColourMapTest
+{
+protected:
+	// Uploads the pool and records the colour map the working set had when object_pool_parse_finished() ran
+	bool upload_pool_and_record_parse_time_colour_map(const std::vector<std::uint8_t> &pool)
+	{
+		server->onObjectPoolParseFinished = [this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> parsed) { colourMapWhenParsed = parsed->get_selected_colour_map(); };
+		const bool accepted = upload_pool(pool);
+		workingSet = server->get_active_working_set();
+		return accepted && (nullptr != workingSet);
+	}
+
+	// Stores the object pool as a version, deletes it, and loads the stored version
+	bool store_and_load_the_object_pool()
+	{
+		CANMessageFrame response = {};
+
+		if (!send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, response) || (0x00 != response.data[5]) || server->storedVersion.empty())
+		{
+			return false;
+		}
+		server->versionToLoad = server->storedVersion.back();
+
+		if (!send_and_poll({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response) ||
+		    !send_and_poll({ 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, response) ||
+		    (0x00 != response.data[5]))
+		{
+			return false;
+		}
+		server->run_update();
+		workingSet = server->get_active_working_set();
+		return nullptr != workingSet;
+	}
+
+	std::uint16_t colourMapWhenParsed = NULL_OBJECT_ID;
+};
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, AVersion6VTShowsTheFirstRenderingThroughTheSpecialControlsColourMap)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(10)));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(1));
+	EXPECT_EQ(10, colourMapWhenParsed);
+}
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, AVersion4VTIgnoresTheSpecialControlsColourMap)
+{
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(10)));
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+}
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, AnInitialColourMapThatIsNotUsableKeepsTheDefaultMappingAndTheObjectPoolIsAccepted)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(12))); // Fewer entries than the VT has colours
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+	EXPECT_EQ(NULL_OBJECT_ID, colourMapWhenParsed);
+}
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, AnInitialColourMapThatIsNoColourMapObjectKeepsTheDefaultMapping)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(1000))); // Data Mask 1000
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
+}
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, ARuntimeUpdateWithoutSpecialControlsKeepsTheColourMapSelectedWithTheCommand)
+{
+	CANMessageFrame endOfPoolResponse = {};
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(NULL_OBJECT_ID, false)));
+	ASSERT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
+	EXPECT_EQ(response(10, 0x00), select(10));
+
+	receive_from_client(internalECU, client, { 0x11, 0x00, 0xF0, 0x15, 0x00, 0x00, 0x00, 0x00 }); // A Number Variable added at runtime
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, endOfPoolResponse));
+	EXPECT_EQ(0x00, endOfPoolResponse.data[1]);
+	server->run_update();
+
+	EXPECT_NE(nullptr, workingSet->get_object_by_id(0xF000));
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+}
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, AStoredVersionKeepsTheColourMapSelectedWithTheCommand)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(NULL_OBJECT_ID)));
+	ASSERT_EQ(response(10, 0x00), select(10));
+
+	ASSERT_TRUE(store_and_load_the_object_pool());
+	EXPECT_EQ(10, special_controls_colour_map());
+	EXPECT_EQ(10, workingSet->get_selected_colour_map());
+	EXPECT_EQ(1, workingSet->get_mapped_colour_index(0));
+}
+
+TEST_F(VirtualTerminalServerInitialColourMapTest, AStoredVersionKeepsTheDefaultMappingSelectedWithTheCommand)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_pool(10)));
+	ASSERT_EQ(response(NULL_OBJECT_ID, 0x00), select(NULL_OBJECT_ID));
+
+	ASSERT_TRUE(store_and_load_the_object_pool());
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map());
 	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_map());
 	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
 }
