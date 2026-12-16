@@ -68,7 +68,8 @@ namespace isobus
 				    (SystemTiming::get_time_elapsed_ms(keyOffTimestamp) < maintainPowerTime_ms) &&
 				    (nullptr != maintainPowerTransmitData.get_sender_control_function()))
 				{
-					maintainPowerTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+					// On a fixed grid from the key switch transition, so the period does not grow by the latency of each update() call
+					maintainPowerTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(maintainPowerTransmitTimestamp_ms, MAINTAIN_POWER_TIMEOUT_MS / 2);
 					sendMaintainPower = true;
 				}
 			}
