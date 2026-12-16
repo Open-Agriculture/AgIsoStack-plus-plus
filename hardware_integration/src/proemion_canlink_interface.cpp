@@ -258,6 +258,11 @@ namespace isobus
 			on_connected();
 			if (configure_isobus_bitrate())
 			{
+				{
+					// The error of the lost connection is not true anymore
+					std::lock_guard<std::mutex> lock(lastErrorMutex);
+					lastError.clear();
+				}
 				reconnecting = false;
 				connectionWorked = true;
 				LOG_INFO("[ProemionCANLink] Reconnected to " + ipAddress + ":" + std::to_string(tcpPort));
@@ -372,13 +377,10 @@ namespace isobus
 
 		const auto portString = std::to_string(tcpPort);
 
-		lastConnectMayBeTemporary = false;
 		const auto status = getaddrinfo(ipAddress.c_str(), portString.c_str(), &hints, &result);
 
 		if (status != 0)
 		{
-			// A name like device.local only resolves once the device has joined the network
-			lastConnectMayBeTemporary = true;
 			set_last_error("Unable to resolve " + ipAddress + ": " + get_resolve_error(status));
 			return false;
 		}
@@ -422,7 +424,6 @@ namespace isobus
 				else if (0 == pollResult)
 				{
 					connectError = "no answer within " + std::to_string(CONNECT_TIMEOUT_MS / 1000) + " s";
-					lastConnectMayBeTemporary = true;
 				}
 				else
 				{
@@ -477,16 +478,8 @@ namespace isobus
 
 		if (!connect_tcp())
 		{
-			// An unresolved name or no answer usually means the device is not on the network yet, like when it or the
-			// computer's WiFi is still starting, so keep trying. A refused connection is reported straight away.
-			if (lastConnectMayBeTemporary)
-			{
-				keepConnected = true;
-				reconnecting = true;
-				reconnectDelayMs = FIRST_RECONNECT_DELAY_MS;
-				nextReconnectAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(reconnectDelayMs);
-				LOG_WARNING("[ProemionCANLink] " + ipAddress + ":" + std::to_string(tcpPort) + " could not be reached, it may not be on the network yet. Retrying in the background.");
-			}
+			// Not valid until a connection has worked, so the application can tell why with get_last_error().
+			// Only a connection which worked is made again in the background, like an adapter which is plugged back in.
 			return;
 		}
 

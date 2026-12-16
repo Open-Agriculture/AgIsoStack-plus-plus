@@ -97,6 +97,15 @@ target_link_libraries(
   PRIVATE GTest::gtest_main ${PROJECT_NAME}::Isobus
           ${PROJECT_NAME}::HardwareIntegration ${PROJECT_NAME}::Utility)
 
+# The CANlink driver is only built when it is selected, and its tests need a
+# local TCP server
+if("ProemionCANlink" IN_LIST CAN_DRIVER AND NOT CAN_STACK_DISABLE_THREADS)
+  target_sources(unit_tests PRIVATE proemion_canlink_tests.cpp)
+  if(WIN32)
+    target_link_libraries(unit_tests PRIVATE ws2_32)
+  endif()
+endif()
+
 # Read the test object pool from the source tree, so the tests work from any
 # working directory and without building the examples
 target_compile_definitions(
