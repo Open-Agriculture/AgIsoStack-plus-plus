@@ -240,6 +240,11 @@ namespace isobus
 		return (!iopFilesRawData.empty());
 	}
 
+	std::size_t VirtualTerminalServerManagedWorkingSet::get_number_parsed_iop_files() const
+	{
+		return static_cast<std::size_t>(std::count_if(iopFilesRawData.begin(), iopFilesRawData.end(), [](const IopDataComponent &transfer) { return transfer.processed; }));
+	}
+
 	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state() const
 	{
 		return processingState;

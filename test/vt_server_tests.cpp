@@ -867,6 +867,7 @@ protected:
 	std::shared_ptr<InternalControlFunction> internalECU;
 	std::shared_ptr<PartneredControlFunction> client;
 	std::unique_ptr<DerivedTestVTServer> server;
+	const std::vector<std::uint8_t> selectablePoolObjects = { SELECTABLE_OBJECT_POOL.begin() + 1, SELECTABLE_OBJECT_POOL.end() }; ///< The selectable pool as it is stored, without the function code
 };
 
 TEST_F(VirtualTerminalServerBusTest, NackForUnmanagedWorkingSetIsSentToTheWorkingSetMasterNotGlobally)
@@ -1745,21 +1746,33 @@ TEST_F(VirtualTerminalServerBusTest, DeleteObjectPoolIsRejectedUntilThePoolIsAns
 	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
 }
 
-TEST_F(VirtualTerminalServerBusTest, StoreVersionIsRejectedUntilThePoolIsAnswered)
+TEST_F(VirtualTerminalServerBusTest, StoreVersionIsRejectedUntilTheFirstPoolIsAnswered)
 {
-	CANMessageFrame storeResponse = {};
-
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	receive_tp_from_client(internalECU, client, { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1B, 0xFF, 0xFF });
+	receive_tp_from_client(internalECU, client, SELECTABLE_OBJECT_POOL);
+	CANMessageFrame responseBeforeEnd = {};
+	const bool foundResponseBeforeEnd = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, responseBeforeEnd);
+
 	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	server->wait_for_object_pool_to_parse();
-	testPlugin.clear_queue();
-	const bool foundStoreResponse = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, storeResponse);
+	// The store is processed before update() joins the parsing thread
+	CANMessageFrame responseWhileParsing = {};
+	const bool foundResponseWhileParsing = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, responseWhileParsing);
+	const bool storedBeforeAnswer = !server->storedVersion.empty();
+	const bool deletedBeforeAnswer = !server->deletedVersionLabels.empty();
 
-	ASSERT_TRUE(foundStoreResponse);
-	EXPECT_EQ(0x08, storeResponse.data[5]); // Any other error
-	EXPECT_TRUE(server->storedVersion.empty());
-	EXPECT_TRUE(server->deletedVersionLabels.empty());
+	CANMessageFrame responseAfterAnswer = {};
+	const bool foundResponseAfterAnswer = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, responseAfterAnswer);
+
+	ASSERT_TRUE(foundResponseBeforeEnd);
+	EXPECT_EQ(0x08, responseBeforeEnd.data[5]); // Any other error
+	ASSERT_TRUE(foundResponseWhileParsing);
+	EXPECT_EQ(0x08, responseWhileParsing.data[5]);
+	EXPECT_FALSE(storedBeforeAnswer);
+	EXPECT_FALSE(deletedBeforeAnswer);
+	ASSERT_TRUE(foundResponseAfterAnswer);
+	EXPECT_EQ(0x00, responseAfterAnswer.data[5]);
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ selectablePoolObjects }), server->storedVersion);
 }
 
 TEST_F(VirtualTerminalServerBusTest, ChangeActiveMaskRejectsObjectsOfTheWrongType)
@@ -3140,9 +3153,7 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionResponseReportsAnyOtherErrorWhe
 {
 	server->saveSucceeds = false;
 
-	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	receive_from_client(internalECU, client, { 0x11, 0x00, 0xF0, 0x15, 0x00, 0x00, 0x00, 0x00 });
-	testPlugin.clear_queue();
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
 	receive_from_client(internalECU, client, { 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
 
 	CANMessageFrame responseFrame = {};
@@ -3154,10 +3165,11 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionResponseReportsAnyOtherErrorWhe
 
 TEST_F(VirtualTerminalServerBusTest, StoreVersionReplacesTheVersionStoredUnderTheSameLabel)
 {
-	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	receive_from_client(internalECU, client, { 0x11, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 });
-	receive_from_client(internalECU, client, { 0x11, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E });
-	testPlugin.clear_queue();
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	receive_from_client(internalECU, client, { 0x11, 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	CANMessageFrame endResponse = {};
+	ASSERT_TRUE(send_and_poll({ 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, endResponse));
+	ASSERT_EQ(0x00, endResponse.data[1]);
 
 	CANMessageFrame firstResponse = {};
 	CANMessageFrame secondResponse = {};
@@ -3171,8 +3183,8 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionReplacesTheVersionStoredUnderTh
 	ASSERT_EQ(2U, server->deletedVersionLabels.size());
 	EXPECT_EQ((std::vector<std::uint8_t>{ 'V', 'E', 'R', 'S', 'I', 'O', 'N' }), server->deletedVersionLabels.back());
 	ASSERT_EQ(2U, server->storedVersion.size());
-	EXPECT_EQ((std::vector<std::uint8_t>{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 }), server->storedVersion.at(0));
-	EXPECT_EQ((std::vector<std::uint8_t>{ 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E }), server->storedVersion.at(1));
+	EXPECT_EQ(selectablePoolObjects, server->storedVersion.at(0));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 }), server->storedVersion.at(1));
 }
 
 TEST_F(VirtualTerminalServerBusTest, LoadVersionRestoresTheValuesTheObjectsHadWhenTheVersionWasStored)
@@ -3207,9 +3219,7 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionSucceedsWhenNothingIsStoredUnde
 {
 	server->deleteSucceeds = false;
 
-	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	receive_from_client(internalECU, client, { 0x11, 0x00, 0xF0, 0x15, 0x00, 0x00, 0x00, 0x00 });
-	testPlugin.clear_queue();
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
 	receive_from_client(internalECU, client, { 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
 
 	CANMessageFrame responseFrame = {};
@@ -3219,6 +3229,92 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionSucceedsWhenNothingIsStoredUnde
 	EXPECT_EQ(0x00, responseFrame.data[5]);
 	EXPECT_EQ(1U, server->deletedVersionLabels.size());
 	EXPECT_EQ(1U, server->storedVersion.size());
+}
+
+TEST_F(VirtualTerminalServerBusTest, StoreVersionWithoutAnObjectPoolIsAnsweredWithAnError)
+{
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	CANMessageFrame storeResponse = {};
+	const bool foundStoreResponse = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, storeResponse);
+	CANMessageFrame extendedStoreResponse = {};
+	receive_tp_from_client(internalECU, client, extended_version_command(0xD4, "VERSION"));
+	const bool foundExtendedStoreResponse = poll_for_response(*server, testPlugin, 0xD4, extendedStoreResponse);
+
+	ASSERT_TRUE(foundStoreResponse);
+	EXPECT_EQ(0x08, storeResponse.data[5]); // Any other error
+	ASSERT_TRUE(foundExtendedStoreResponse);
+	EXPECT_EQ(0x08, extendedStoreResponse.data[5]);
+	EXPECT_TRUE(server->storedVersion.empty());
+	EXPECT_TRUE(server->deletedVersionLabels.empty());
+}
+
+TEST_F(VirtualTerminalServerBusTest, StoreVersionDuringARuntimeUpdateStoresThePoolInUse)
+{
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	const std::vector<std::vector<std::uint8_t>> poolInUse = { selectablePoolObjects };
+
+	receive_from_client(internalECU, client, { 0x11, 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	CANMessageFrame responseBeforeEnd = {};
+	const bool foundResponseBeforeEnd = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, responseBeforeEnd);
+	const auto storedBeforeEnd = server->storedVersion;
+
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	server->wait_for_object_pool_to_parse();
+	// The store is processed before update() joins the parsing thread
+	CANMessageFrame responseWhileParsing = {};
+	const bool foundResponseWhileParsing = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, responseWhileParsing);
+	const auto storedWhileParsing = server->storedVersion;
+
+	CANMessageFrame responseAfterUpdate = {};
+	const bool foundResponseAfterUpdate = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, responseAfterUpdate);
+
+	ASSERT_TRUE(foundResponseBeforeEnd);
+	EXPECT_EQ(0x00, responseBeforeEnd.data[5]);
+	EXPECT_EQ(poolInUse, storedBeforeEnd);
+	ASSERT_TRUE(foundResponseWhileParsing);
+	EXPECT_EQ(0x00, responseWhileParsing.data[5]);
+	EXPECT_EQ(poolInUse, storedWhileParsing);
+	ASSERT_TRUE(foundResponseAfterUpdate);
+	EXPECT_EQ(0x00, responseAfterUpdate.data[5]);
+	ASSERT_EQ(2U, server->storedVersion.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 }), server->storedVersion.at(1));
+}
+
+TEST_F(VirtualTerminalServerBusTest, StoreVersionAfterADroppedRuntimeUpdateTransferStoresThePoolInUse)
+{
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	server->set_max_rx_queue_size(1);
+	receive_from_client_without_processing(internalECU, client, { 0xC0, 0xFF, 0x00, 0x10, 0x00, 0x00, 0xFF, 0xFF });
+	receive_from_client_without_processing(internalECU, client, { 0x11, 0x06, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 });
+	server->process_rx_messages();
+	server->set_max_rx_queue_size(DerivedTestVTServer::DEFAULT_MAX_RX_QUEUE_SIZE_BYTES);
+	ASSERT_TRUE(server->managedWorkingSetList.front()->get_object_pool_transfer_dropped());
+
+	CANMessageFrame response = {};
+	const bool foundResponse = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, response);
+
+	ASSERT_TRUE(foundResponse);
+	EXPECT_EQ(0x00, response.data[5]);
+	EXPECT_EQ((std::vector<std::vector<std::uint8_t>>{ selectablePoolObjects }), server->storedVersion);
+}
+
+TEST_F(VirtualTerminalServerBusTest, StoreVersionAfterAFailedLoadVersionStoresNothing)
+{
+	server->versionToLoad = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	CANMessageFrame loadResponse = {};
+	const bool foundLoadResponse = send_and_poll({ 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, loadResponse);
+	CANMessageFrame storeResponse = {};
+	const bool foundStoreResponse = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, storeResponse);
+
+	ASSERT_TRUE(foundLoadResponse);
+	EXPECT_EQ(0x08, loadResponse.data[5]); // Any other error
+	ASSERT_TRUE(foundStoreResponse);
+	EXPECT_EQ(0x08, storeResponse.data[5]);
+	EXPECT_TRUE(server->storedVersion.empty());
+	EXPECT_TRUE(server->deletedVersionLabels.empty());
 }
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedGetVersionsResponseWithNoVersionsIsPaddedToOneFrame)
@@ -3336,9 +3432,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedVersionCommandTooShortForItsLabelIs
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedStoreVersionStoresThePoolUnderThe32ByteLabel)
 {
-	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	receive_from_client(internalECU, client, { 0x11, 0x00, 0xF0, 0x15, 0x00, 0x00, 0x00, 0x00 });
-	testPlugin.clear_queue();
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
 	receive_tp_from_client(internalECU, client, extended_version_command(0xD4, "EXTENDED VERSION"));
 
 	CANMessageFrame responseFrame = {};
@@ -3522,11 +3616,11 @@ TEST_F(VirtualTerminalServerBusTest, RepeatedInitiatingMessageRestartsTheWorking
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	const bool foundStatusAfterRestart = read_status_message(*server, testPlugin, statusAfterRestart);
 	const bool managedAfterRestart = is_managed(internalECU, client, testPlugin);
-	// Store Version is NACKed when there is no object pool, so this shows the old pool was discarded
-	const bool storeVersionNacked = is_nacked(internalECU, client, testPlugin, { 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
 	// The application is told from update(), not from the thread that received the message
 	const std::size_t shutdownsBeforeUpdate = server->shutdownReasons.size();
-	server->run_update();
+	// Store Version reports an error when there is no object pool, so this shows the old pool was discarded
+	CANMessageFrame storeVersionResponse = {};
+	const bool foundStoreVersionResponse = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, storeVersionResponse);
 
 	ASSERT_TRUE(poolLoaded);
 	EXPECT_EQ(0U, shutdownsBeforeUpdate);
@@ -3535,7 +3629,8 @@ TEST_F(VirtualTerminalServerBusTest, RepeatedInitiatingMessageRestartsTheWorking
 	ASSERT_TRUE(foundStatusAfterRestart);
 	EXPECT_EQ(0xFF, statusAfterRestart.data[1]);
 	EXPECT_TRUE(managedAfterRestart);
-	EXPECT_TRUE(storeVersionNacked);
+	ASSERT_TRUE(foundStoreVersionResponse);
+	EXPECT_EQ(0x08, storeVersionResponse.data[5]); // Any other error
 }
 
 TEST_F(VirtualTerminalServerBusTest, WorkingSetThatShutsDownWhileParsingIsReportedOnceParsingFinishes)
@@ -3643,12 +3738,14 @@ TEST_F(VirtualTerminalServerBusTest, NotAvailableInitiatingByteDoesNotRestartAVe
 	const bool poolLoaded = upload_pool(SELECTABLE_OBJECT_POOL);
 	receive_from_client(internalECU, client, { 0xFF, 0xFF, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	server->run_update();
-	// Store Version is NACKed when there is no object pool, so no NACK shows the pool was kept
-	const bool storeVersionNacked = is_nacked(internalECU, client, testPlugin, { 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	// Store Version reports an error when there is no object pool, so no error shows the pool was kept
+	CANMessageFrame storeVersionResponse = {};
+	const bool foundStoreVersionResponse = send_and_poll({ 0xD0, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, storeVersionResponse);
 
 	ASSERT_TRUE(poolLoaded);
 	EXPECT_EQ(0U, server->shutdownReasons.size());
-	EXPECT_FALSE(storeVersionNacked);
+	ASSERT_TRUE(foundStoreVersionResponse);
+	EXPECT_EQ(0x00, storeVersionResponse.data[5]);
 }
 
 TEST_F(VirtualTerminalServerBusTest, Version2ClientIsManagedWithoutBit0InTheReservedByte)
@@ -5622,9 +5719,7 @@ TEST_F(VirtualTerminalServerMaskLockTest, AVersion3VTDoesNotAnswer)
 
 TEST_F(VirtualTerminalServerBusTest, VersionCommandsCheckTheLabelAndUseTheLastStoredVersionForABlankLabel)
 {
-	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
-	receive_from_client(internalECU, client, { 0x11, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 });
-	testPlugin.clear_queue();
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
 
 	const std::vector<std::uint8_t> storedLabel = { 'A', 'B', '-', '1', '2', '_', '3' };
 	CANMessageFrame response = {};
