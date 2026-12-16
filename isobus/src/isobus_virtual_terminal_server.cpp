@@ -2354,7 +2354,7 @@ namespace isobus
 				const NAME clientNAME = message.get_source_control_function()->get_NAME();
 				auto versionLabel = get_version_label(data, versionLabelLength);
 
-				if ((!versionLabel.empty()) && managedWorkingSet->get_any_object_pools())
+				if (!versionLabel.empty())
 				{
 					std::uint8_t errorBitfield = 0;
 
@@ -2394,11 +2394,6 @@ namespace isobus
 					                                               serverInternalControlFunction,
 					                                               message.get_source_control_function(),
 					                                               get_priority());
-				}
-				else if (!versionLabel.empty())
-				{
-					// Whomever this is appears to be behaving badly, send them a NACK
-					send_acknowledgement(AcknowledgementType::Negative, static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal), serverInternalControlFunction, managedWorkingSet->get_control_function());
 				}
 			}
 			break;
@@ -5999,10 +5994,12 @@ namespace isobus
 		std::ostringstream nameString;
 		nameString << std::hex << std::setfill('0') << std::setw(16) << clientNAME.get_full_name();
 
-		// The transfers are only complete once the parsing thread has been joined, which trims their padding
-		if (is_object_pool_parse_unanswered(workingSet))
+		// The transfers of an unfinished update are not part of the pool yet
+		const std::size_t numberOfTransfers = workingSet.get_number_parsed_iop_files();
+
+		if (0 == numberOfTransfers)
 		{
-			LOG_WARNING("[VT Server]: Object pool for NAME " + nameString.str() + " can not be stored while it is being parsed.");
+			LOG_WARNING("[VT Server]: Object pool for NAME " + nameString.str() + " can not be stored, as none has been parsed.");
 			return false;
 		}
 
@@ -6011,7 +6008,7 @@ namespace isobus
 		delete_version(versionLabel, clientNAME);
 
 		// The objects are stored as they are, with their current attributes and values (ISO 11783-6:2018 E.4, E.12)
-		for (std::size_t i = 0; i < workingSet.get_number_iop_files(); i++)
+		for (std::size_t i = 0; i < numberOfTransfers; i++)
 		{
 			if (!save_version(workingSet.get_iop_raw_data_with_current_state(i), versionLabel, clientNAME))
 			{
