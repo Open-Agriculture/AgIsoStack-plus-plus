@@ -483,7 +483,8 @@ namespace isobus
 	}
 
 	VirtualTerminalServer::VirtualTerminalServer(std::shared_ptr<InternalControlFunction> controlFunctionToUse) :
-	  languageCommandInterface(controlFunctionToUse, true),
+	  // The operator selects the VT's language and units, so other control functions can't change them
+	  languageCommandInterface(controlFunctionToUse, true, false),
 	  serverInternalControlFunction(controlFunctionToUse)
 	{
 	}

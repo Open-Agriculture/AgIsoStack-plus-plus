@@ -613,6 +613,7 @@ namespace isobus
 
 		/// @brief Returns the language command interface for the server, which
 		/// can be used to inform clients of the current unit systems, language, and country code
+		/// @note Language commands from other control functions are ignored, because the operator selects these settings on the VT
 		/// @returns The language command interface for the server
 		LanguageCommandInterface &get_language_command_interface();
 

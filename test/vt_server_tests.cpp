@@ -915,6 +915,33 @@ TEST_F(VirtualTerminalServerBusTest, BroadcastFromUnmanagedClientIsNotNacked)
 	EXPECT_TRUE(is_nacked(internalECU, client, testPlugin, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
 }
 
+TEST_F(VirtualTerminalServerBusTest, LanguageCommandFromAnotherControlFunctionKeepsTheOperatorsSettings)
+{
+	const auto languageCommandPGN = static_cast<std::uint32_t>(CANLibParameterGroupNumber::LanguageCommand);
+	auto &languageCommandInterface = server->get_language_command_interface();
+	languageCommandInterface.set_language_code("en");
+	languageCommandInterface.set_country_code("US");
+	languageCommandInterface.set_commanded_area_units(LanguageCommandInterface::AreaUnits::ImperialUS);
+	languageCommandInterface.set_commanded_mass_units(LanguageCommandInterface::MassUnits::US);
+	languageCommandInterface.initialize();
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(6, languageCommandPGN, client, { 'd', 'e', 0x00, 0x00, 0x00, 0x00, 'D', 'E' }));
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(5);
+	testPlugin.clear_queue();
+
+	// The VT still answers a request, with the settings the operator selected
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(languageCommandPGN, client, internalECU));
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(5);
+
+	CANMessageFrame frame = {};
+	ASSERT_TRUE(testPlugin.read_frame(frame));
+	EXPECT_EQ(languageCommandPGN, CANIdentifier(frame.identifier).get_parameter_group_number());
+	const std::vector<std::uint8_t> expected = { 'e', 'n', 0x50, 0x03, 0x12, 0x00, 'U', 'S' };
+	EXPECT_EQ(expected, std::vector<std::uint8_t>(frame.data, frame.data + frame.dataLength));
+}
+
 TEST_F(VirtualTerminalServerBusTest, ShortWorkingSetMemberFrameStartingWithChangeStringValueIsIgnored)
 {
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
