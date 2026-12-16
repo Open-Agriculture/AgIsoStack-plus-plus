@@ -2663,3 +2663,32 @@ TEST_F(CoreTest, ReceivedMessagesPerUpdateCanBeLimited)
 	CANNetworkManager::CANNetwork.update();
 	EXPECT_EQ(50u, receivedCount);
 }
+
+TEST_F(CoreTest, MessagesToAnUnclaimedAddressAreNotGlobal)
+{
+	constexpr std::uint32_t PROPRIETARY_A_PGN = 0xEF00;
+	constexpr std::uint8_t EXTERNAL_ADDRESS = 0xB0;
+	std::uint32_t globalCount = 0;
+	std::uint32_t anyControlFunctionCount = 0;
+	CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &globalCount);
+	CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &anyControlFunctionCount);
+	CANNetworkManager::CANNetwork.update();
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, EXTERNAL_ADDRESS, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_NE(nullptr, CANNetworkManager::CANNetwork.get_control_function(0, EXTERNAL_ADDRESS));
+	ASSERT_EQ(nullptr, CANNetworkManager::CANNetwork.get_control_function(0, 0xB1));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFB1B0, { 0x01 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(0u, globalCount);
+	EXPECT_EQ(0u, anyControlFunctionCount);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFB0, { 0x01 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(1u, globalCount);
+	EXPECT_EQ(1u, anyControlFunctionCount);
+
+	CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &globalCount);
+	CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &anyControlFunctionCount);
+}
