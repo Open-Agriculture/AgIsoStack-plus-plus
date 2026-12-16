@@ -6,6 +6,7 @@
 #include "helpers/messaging_helpers.hpp"
 #include "helpers/test_fixture.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <map>
@@ -548,4 +549,209 @@ TEST_F(ExtendedTransportProtocolTransmitTest, NoAbortWhenClearToSendNeverArrives
 
 	EXPECT_FALSE(manager.has_session(originator, receiver));
 	EXPECT_TRUE(abortReasons.empty());
+}
+
+class ExtendedTransportProtocolReceiveTest : public AgIsoStackTestFixture
+{
+public:
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		for (std::size_t i = 0; i < message.size(); i++)
+		{
+			message[i] = static_cast<std::uint8_t>(i & 0xFF);
+		}
+		receive_request_to_send();
+		manager.update();
+		ASSERT_EQ(clearToSends.size(), 1u);
+	}
+
+	void receive_request_to_send()
+	{
+		// 1792 bytes: 0x00000700
+		manager.process_message(test_helpers::create_message(7, 0xC800, receiver, originator, { 20, 0x00, 0x07, 0x00, 0x00, 0xEB, 0xFE, 0x00 }));
+	}
+
+	bool record_frame(std::uint32_t parameterGroupNumber, CANDataSpan data)
+	{
+		if (!canSend)
+		{
+			return false;
+		}
+		if (0xC800 == parameterGroupNumber)
+		{
+			if (21 == data[0])
+			{
+				clearToSends.push_back({ data[1], static_cast<std::uint32_t>(data[2]) | (static_cast<std::uint32_t>(data[3]) << 8) | (static_cast<std::uint32_t>(data[4]) << 16) });
+			}
+			else if (23 == data[0])
+			{
+				endOfMessageAcknowledges.push_back({ data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7] });
+			}
+			else if (255 == data[0])
+			{
+				abortReasons.push_back(data[1]);
+			}
+		}
+		return true;
+	}
+
+	void receive_message(const CANMessage &received)
+	{
+		receivedMessages.push_back(received.get_data());
+		time_source.simulate_delay_ms(deliveryTime_ms);
+	}
+
+	void receive_segment()
+	{
+		const std::uint8_t packets = static_cast<std::uint8_t>(clearToSends.back()[0]);
+		const std::uint32_t offset = clearToSends.back()[1] - 1;
+		manager.process_message(test_helpers::create_message(7,
+		                                                     0xC800,
+		                                                     receiver,
+		                                                     originator,
+		                                                     { 22,
+		                                                       packets,
+		                                                       static_cast<std::uint8_t>(offset & 0xFF),
+		                                                       static_cast<std::uint8_t>((offset >> 8) & 0xFF),
+		                                                       static_cast<std::uint8_t>((offset >> 16) & 0xFF),
+		                                                       0xEB,
+		                                                       0xFE,
+		                                                       0x00 }));
+		for (std::uint8_t sequenceNumber = 1; sequenceNumber <= packets; sequenceNumber++)
+		{
+			std::array<std::uint8_t, 8> frame;
+			frame[0] = sequenceNumber;
+			std::copy_n(message.begin() + (static_cast<std::size_t>(offset + sequenceNumber - 1) * 7), 7, frame.begin() + 1);
+			manager.process_message(test_helpers::create_message(7, 0xC700, receiver, originator, frame.data(), static_cast<std::uint32_t>(frame.size())));
+		}
+	}
+
+	bool canSend = true;
+	std::uint32_t deliveryTime_ms = 0;
+	std::vector<std::array<std::uint32_t, 2>> clearToSends; // packets, next packet
+	std::vector<std::array<std::uint8_t, 8>> endOfMessageAcknowledges;
+	std::vector<std::vector<std::uint8_t>> receivedMessages;
+	std::vector<std::uint8_t> abortReasons;
+	std::array<std::uint8_t, 1792> message{}; // 256 packets
+	std::shared_ptr<ControlFunction> originator = test_helpers::create_mock_control_function(0x01);
+	std::shared_ptr<InternalControlFunction> receiver = test_helpers::create_mock_internal_control_function(0x02);
+	CANNetworkConfiguration configuration;
+	ExtendedTransportProtocolManager manager{
+		[this](std::uint32_t parameterGroupNumber,
+		       CANDataSpan data,
+		       std::shared_ptr<InternalControlFunction>,
+		       std::shared_ptr<ControlFunction>,
+		       CANIdentifier::CANPriority) { return record_frame(parameterGroupNumber, data); },
+		[this](const CANMessage &received) { receive_message(received); },
+		&configuration
+	};
+};
+
+TEST_F(ExtendedTransportProtocolReceiveTest, FailedEndOfMessageAcknowledgeIsSentAgain)
+{
+	for (std::size_t segment = 0; segment < 15; segment++)
+	{
+		receive_segment();
+	}
+	ASSERT_EQ(clearToSends.size(), 16u);
+	EXPECT_EQ(clearToSends.back(), (std::array<std::uint32_t, 2>{ 16, 241 }));
+
+	canSend = false;
+	receive_segment();
+	EXPECT_EQ(receivedMessages.size(), 1u);
+	EXPECT_TRUE(manager.has_session(originator, receiver));
+	EXPECT_TRUE(endOfMessageAcknowledges.empty());
+
+	manager.update();
+	EXPECT_EQ(receivedMessages.size(), 1u);
+	EXPECT_TRUE(endOfMessageAcknowledges.empty());
+
+	canSend = true;
+	manager.update();
+	ASSERT_EQ(endOfMessageAcknowledges.size(), 1u);
+	EXPECT_EQ(endOfMessageAcknowledges[0], (std::array<std::uint8_t, 8>{ 23, 0x00, 0x07, 0x00, 0x00, 0xEB, 0xFE, 0x00 }));
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	ASSERT_EQ(receivedMessages.size(), 1u);
+	EXPECT_EQ(receivedMessages[0], std::vector<std::uint8_t>(message.begin(), message.end()));
+
+	manager.update();
+	EXPECT_EQ(endOfMessageAcknowledges.size(), 1u);
+}
+
+TEST_F(ExtendedTransportProtocolReceiveTest, ClearToSendThatCannotBeSentTimesOut)
+{
+	canSend = false;
+	receive_segment();
+	time_source.simulate_delay_ms(1250);
+	manager.update();
+	EXPECT_TRUE(manager.has_session(originator, receiver));
+
+	canSend = true;
+	time_source.simulate_delay_ms(1);
+	manager.update();
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	EXPECT_EQ(clearToSends.size(), 1u);
+	EXPECT_EQ(abortReasons, (std::vector<std::uint8_t>{ 3 })); // Timeout
+	EXPECT_TRUE(receivedMessages.empty());
+}
+
+TEST_F(ExtendedTransportProtocolReceiveTest, EndOfMessageAcknowledgeThatCannotBeSentTimesOut)
+{
+	for (std::size_t segment = 0; segment < 15; segment++)
+	{
+		receive_segment();
+	}
+	canSend = false;
+	receive_segment();
+	time_source.simulate_delay_ms(1250);
+	manager.update();
+	EXPECT_TRUE(manager.has_session(originator, receiver));
+
+	canSend = true;
+	time_source.simulate_delay_ms(1);
+	manager.update();
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	EXPECT_TRUE(endOfMessageAcknowledges.empty());
+	EXPECT_EQ(abortReasons, (std::vector<std::uint8_t>{ 3 })); // Timeout
+	EXPECT_EQ(receivedMessages.size(), 1u);
+}
+
+TEST_F(ExtendedTransportProtocolReceiveTest, DeliveryTimeCountsTowardsTheAcknowledgeTimeout)
+{
+	for (std::size_t segment = 0; segment < 15; segment++)
+	{
+		receive_segment();
+	}
+	canSend = false;
+	deliveryTime_ms = 1251;
+	receive_segment();
+
+	canSend = true;
+	manager.update();
+	EXPECT_FALSE(manager.has_session(originator, receiver));
+	EXPECT_TRUE(endOfMessageAcknowledges.empty());
+	EXPECT_EQ(abortReasons, (std::vector<std::uint8_t>{ 3 })); // Timeout
+	EXPECT_EQ(receivedMessages.size(), 1u);
+}
+
+TEST_F(ExtendedTransportProtocolReceiveTest, RepeatedRequestToSendReplacesItsSessionAtTheSessionLimit)
+{
+	configuration.set_max_number_transport_protocol_sessions(1);
+	for (std::size_t segment = 0; segment < 15; segment++)
+	{
+		receive_segment();
+	}
+	canSend = false;
+	receive_segment();
+	ASSERT_TRUE(manager.has_session(originator, receiver));
+
+	canSend = true;
+	clearToSends.clear();
+	receive_request_to_send();
+	manager.update();
+	EXPECT_EQ(clearToSends.size(), 1u);
+	EXPECT_TRUE(abortReasons.empty());
+	EXPECT_TRUE(endOfMessageAcknowledges.empty());
+	EXPECT_TRUE(manager.has_session(originator, receiver));
 }
