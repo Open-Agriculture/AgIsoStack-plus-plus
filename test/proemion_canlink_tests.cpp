@@ -111,6 +111,12 @@ namespace
 			dropRequested = true;
 		}
 
+		/// While false, a new connection is closed straight away, like a device that is still starting
+		void set_answering(bool answer)
+		{
+			answering = answer;
+		}
+
 		std::uint16_t port = 0;
 		std::atomic<int> connectionsAccepted{ 0 };
 
@@ -131,6 +137,12 @@ namespace
 					{
 						client = accept(listener, nullptr, nullptr);
 						received.clear();
+						if (!answering)
+						{
+							close_test_socket(client);
+							client = NO_SOCKET;
+							continue;
+						}
 						connectionsAccepted++;
 					}
 					continue;
@@ -189,6 +201,7 @@ namespace
 		std::thread worker;
 		std::atomic<bool> stopping{ false };
 		std::atomic<bool> dropRequested{ false };
+		std::atomic<bool> answering{ true };
 	};
 
 	/// Calls read_frame() like the receive thread does, until the condition holds or the time runs out
@@ -260,4 +273,26 @@ TEST(PROEMION_CANLINK_TESTS, ALostConnectionIsMadeAgainAndItsErrorIsCleared)
 
 	driver.close();
 	EXPECT_FALSE(driver.get_is_valid());
+}
+
+TEST(PROEMION_CANLINK_TESTS, ADeviceThatRestartsIsConnectedAgainWithoutOpeningTheDriverAgain)
+{
+	FakeCANlink device;
+	ProemionCANLinkInterface driver(device.get_interface());
+	driver.open();
+	ASSERT_TRUE(driver.get_is_valid());
+
+	// The device restarts: the connection is lost, and for a while new connections fail
+	device.set_answering(false);
+	device.drop_connection();
+	ASSERT_TRUE(read_until(driver, [&driver]() { return !driver.get_last_error().empty(); }, 2000));
+
+	// Each failed attempt keeps the driver valid, so the application does not have to stop and start it
+	EXPECT_FALSE(read_until(driver, [&driver]() { return !driver.get_is_valid(); }, 2500));
+	EXPECT_EQ(1, device.connectionsAccepted);
+
+	device.set_answering(true);
+	ASSERT_TRUE(read_until(driver, [&device]() { return device.connectionsAccepted >= 2; }, 5000));
+	EXPECT_TRUE(read_until(driver, [&driver]() { return driver.get_last_error().empty(); }, 3000));
+	EXPECT_TRUE(driver.get_is_valid());
 }
