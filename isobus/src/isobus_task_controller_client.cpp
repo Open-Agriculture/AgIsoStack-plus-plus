@@ -673,6 +673,7 @@ namespace isobus
 				{
 					enableStatusMessage = true;
 					statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+					statusMessageSentTimestamp_ms = statusMessageTimestamp_ms;
 					set_state(StateMachineState::RequestVersion);
 				}
 				else if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, TWO_SECOND_TIMEOUT_MS))
@@ -1093,10 +1094,13 @@ namespace isobus
 			break;
 		}
 
+		// At least 200 ms between two status messages, also when the last one was sent late (ISO 11783-10:2015 B.8.2)
 		if ((enableStatusMessage) &&
 		    (SystemTiming::time_expired_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS)) &&
+		    (SystemTiming::time_expired_ms(statusMessageSentTimestamp_ms, MIN_STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status()))
 		{
+			statusMessageSentTimestamp_ms = SystemTiming::get_timestamp_ms();
 			// On a fixed grid, so the period does not grow by the latency of each update() call
 			statusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS);
 		}
