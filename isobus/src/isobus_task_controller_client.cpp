@@ -1097,17 +1097,8 @@ namespace isobus
 		    (SystemTiming::time_expired_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS)) &&
 		    (send_status()))
 		{
-			// Keep a fixed grid, so the period does not grow by the latency of each update() call.
-			// After a pause of more than one period, the grid starts again from now.
-			const std::uint32_t elapsed_ms = SystemTiming::get_time_elapsed_ms(statusMessageTimestamp_ms);
-			if (elapsed_ms < (2 * TWO_SECOND_TIMEOUT_MS))
-			{
-				statusMessageTimestamp_ms += TWO_SECOND_TIMEOUT_MS;
-			}
-			else
-			{
-				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-			}
+			// On a fixed grid, so the period does not grow by the latency of each update() call
+			statusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS);
 		}
 	}
 
@@ -1608,18 +1599,11 @@ namespace isobus
 				}
 				if (send_value_command(measurementTimeCommand.elementNumber, measurementTimeCommand.ddi, newValue))
 				{
-					// Keep a fixed grid, so the period does not grow by the latency of each update() call.
+					// On a fixed grid, so the period does not grow by the latency of each update() call.
 					// A lastValue of zero means the command has not been sent yet, so the grid starts now.
-					const auto interval_ms = static_cast<std::uint32_t>(measurementTimeCommand.processDataValue);
-					const auto lastSent_ms = static_cast<std::uint32_t>(measurementTimeCommand.lastValue);
-					if ((0 != lastSent_ms) && (SystemTiming::get_time_elapsed_ms(lastSent_ms) < (2 * interval_ms)))
-					{
-						measurementTimeCommand.lastValue = static_cast<std::int32_t>(lastSent_ms + interval_ms);
-					}
-					else
-					{
-						measurementTimeCommand.lastValue = static_cast<std::int32_t>(SystemTiming::get_timestamp_ms());
-					}
+					const auto lastDue_ms = static_cast<std::uint32_t>(measurementTimeCommand.lastValue);
+					const std::uint32_t nextPeriodStart_ms = (0 != lastDue_ms) ? SystemTiming::get_next_period_start_ms(lastDue_ms, static_cast<std::uint32_t>(measurementTimeCommand.processDataValue)) : SystemTiming::get_timestamp_ms();
+					measurementTimeCommand.lastValue = static_cast<std::int32_t>(nextPeriodStart_ms);
 				}
 			}
 		}

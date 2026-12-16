@@ -2935,16 +2935,8 @@ namespace isobus
 
 						if (transmitSuccessful)
 						{
-							// Fixed grid: the period must not grow by the latency of each update() call
-							const std::uint32_t elapsed_ms = SystemTiming::get_time_elapsed_ms(vtClient->lastWorkingSetMaintenanceTimestamp_ms);
-							if (elapsed_ms < (2 * WORKING_SET_MAINTENANCE_TIMEOUT_MS))
-							{
-								vtClient->lastWorkingSetMaintenanceTimestamp_ms += WORKING_SET_MAINTENANCE_TIMEOUT_MS;
-							}
-							else
-							{
-								vtClient->lastWorkingSetMaintenanceTimestamp_ms = SystemTiming::get_timestamp_ms();
-							}
+							// On a fixed grid, so the period does not grow by the latency of each update() call
+							vtClient->lastWorkingSetMaintenanceTimestamp_ms = SystemTiming::get_next_period_start_ms(vtClient->lastWorkingSetMaintenanceTimestamp_ms, WORKING_SET_MAINTENANCE_TIMEOUT_MS);
 						}
 					}
 				}
@@ -2956,16 +2948,8 @@ namespace isobus
 
 					if (transmitSuccessful)
 					{
-						// Fixed grid: the period must not grow by the latency of each update() call
-						const std::uint32_t elapsed_ms = SystemTiming::get_time_elapsed_ms(vtClient->lastAuxiliaryMaintenanceTimestamp_ms);
-						if (elapsed_ms < (2 * AUXILIARY_MAINTENANCE_TIMEOUT_MS))
-						{
-							vtClient->lastAuxiliaryMaintenanceTimestamp_ms += AUXILIARY_MAINTENANCE_TIMEOUT_MS;
-						}
-						else
-						{
-							vtClient->lastAuxiliaryMaintenanceTimestamp_ms = SystemTiming::get_timestamp_ms();
-						}
+						// On a fixed grid, so the period does not grow by the latency of each update() call
+						vtClient->lastAuxiliaryMaintenanceTimestamp_ms = SystemTiming::get_next_period_start_ms(vtClient->lastAuxiliaryMaintenanceTimestamp_ms, AUXILIARY_MAINTENANCE_TIMEOUT_MS);
 					}
 				}
 				break;

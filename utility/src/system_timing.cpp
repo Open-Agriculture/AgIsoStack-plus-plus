@@ -46,6 +46,16 @@ namespace isobus
 		return (get_time_elapsed_us(timestamp_us) >= timeout_us);
 	}
 
+	std::uint32_t SystemTiming::get_next_period_start_ms(std::uint32_t lastDue_ms, std::uint32_t period_ms)
+	{
+		// Compared in 64 bits, so that a long period can not overflow
+		if (static_cast<std::uint64_t>(get_time_elapsed_ms(lastDue_ms)) < (2U * static_cast<std::uint64_t>(period_ms)))
+		{
+			return lastDue_ms + period_ms;
+		}
+		return get_timestamp_ms();
+	}
+
 	void SystemTiming::override_time_source(TimeSource *source)
 	{
 		s_custom_timesource = source;

@@ -179,12 +179,13 @@ namespace isobus
 		// Check if we should send a status message
 		bool shouldSendStatus = false;
 		bool isPeriodicStatus = false;
-		std::uint32_t timeSinceLastStatus_ms = SystemTiming::get_timestamp_ms() - lastStatusMessageTimestamp_ms;
+		// At least 200 ms between two status messages, also when the periodic one was sent late (ISO 11783-10:2015 B.8.1)
+		const bool minimumIntervalPassed = SystemTiming::time_expired_ms(lastStatusMessageSentTimestamp_ms, MIN_STATUS_MESSAGE_INTERVAL_MS);
 
 		if (statusUpdatePending)
 		{
 			// Pending update: send after minimum 200ms interval
-			if (timeSinceLastStatus_ms >= MIN_STATUS_MESSAGE_INTERVAL_MS)
+			if (minimumIntervalPassed)
 			{
 				shouldSendStatus = true;
 				statusUpdatePending = false; // Clear the flag
@@ -193,7 +194,7 @@ namespace isobus
 		else
 		{
 			// Normal periodic update: send every 2000ms
-			if (timeSinceLastStatus_ms >= STATUS_MESSAGE_RATE_MS)
+			if (minimumIntervalPassed && SystemTiming::time_expired_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS))
 			{
 				shouldSendStatus = true;
 				isPeriodicStatus = true;
@@ -202,23 +203,17 @@ namespace isobus
 
 		if (shouldSendStatus && send_status_message())
 		{
+			lastStatusMessageSentTimestamp_ms = SystemTiming::get_timestamp_ms();
+
 			if (isPeriodicStatus)
 			{
-				// Keep a fixed grid, so the period does not grow by the latency of each update() call.
-				// After a pause of more than one period, the grid starts again from now.
-				const std::uint32_t elapsed_ms = SystemTiming::get_time_elapsed_ms(lastStatusMessageTimestamp_ms);
-				if (elapsed_ms < (2 * STATUS_MESSAGE_RATE_MS))
-				{
-					lastStatusMessageTimestamp_ms += STATUS_MESSAGE_RATE_MS;
-				}
-				else
-				{
-					lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-				}
+				// On a fixed grid, so the period does not grow by the latency of each update() call
+				lastStatusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS);
 			}
 			else
 			{
-				lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+				// A status sent for a pending update starts the period again
+				lastStatusMessageTimestamp_ms = lastStatusMessageSentTimestamp_ms;
 			}
 		}
 

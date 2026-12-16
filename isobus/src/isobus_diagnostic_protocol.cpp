@@ -228,16 +228,8 @@ namespace isobus
 	void DiagnosticProtocol::schedule_next_dm1()
 	{
 		// The next DM1 is due one period after the previous one was due, not after it was sent,
-		// so that the update latency does not add up. After a pause the schedule restarts now.
-		const std::uint32_t currentTime = SystemTiming::get_timestamp_ms();
-		if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, 2 * DM_MAX_FREQUENCY_MS))
-		{
-			lastDM1SentTimestamp = currentTime;
-		}
-		else
-		{
-			lastDM1SentTimestamp += DM_MAX_FREQUENCY_MS;
-		}
+		// so that the update latency does not add up
+		lastDM1SentTimestamp = SystemTiming::get_next_period_start_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS);
 	}
 
 	void DiagnosticProtocol::set_j1939_mode(bool value)
