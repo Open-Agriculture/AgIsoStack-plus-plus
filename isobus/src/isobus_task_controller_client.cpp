@@ -673,6 +673,7 @@ namespace isobus
 				{
 					enableStatusMessage = true;
 					statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+					statusMessageSentTimestamp_ms = statusMessageTimestamp_ms;
 					set_state(StateMachineState::RequestVersion);
 				}
 				else if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, TWO_SECOND_TIMEOUT_MS))
@@ -1093,11 +1094,15 @@ namespace isobus
 			break;
 		}
 
+		// At least 200 ms between two status messages, also when the last one was sent late (ISO 11783-10:2015 B.8.2)
 		if ((enableStatusMessage) &&
 		    (SystemTiming::time_expired_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS)) &&
+		    (SystemTiming::time_expired_ms(statusMessageSentTimestamp_ms, MIN_STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status()))
 		{
-			statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			statusMessageSentTimestamp_ms = SystemTiming::get_timestamp_ms();
+			// On a fixed grid, so the period does not grow by the latency of each update() call
+			statusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS);
 		}
 	}
 
@@ -1598,7 +1603,11 @@ namespace isobus
 				}
 				if (send_value_command(measurementTimeCommand.elementNumber, measurementTimeCommand.ddi, newValue))
 				{
-					measurementTimeCommand.lastValue = static_cast<std::int32_t>(SystemTiming::get_timestamp_ms());
+					// On a fixed grid, so the period does not grow by the latency of each update() call.
+					// A lastValue of zero means the command has not been sent yet, so the grid starts now.
+					const auto lastDue_ms = static_cast<std::uint32_t>(measurementTimeCommand.lastValue);
+					const std::uint32_t nextPeriodStart_ms = (0 != lastDue_ms) ? SystemTiming::get_next_period_start_ms(lastDue_ms, static_cast<std::uint32_t>(measurementTimeCommand.processDataValue)) : SystemTiming::get_timestamp_ms();
+					measurementTimeCommand.lastValue = static_cast<std::int32_t>(nextPeriodStart_ms);
 				}
 			}
 		}

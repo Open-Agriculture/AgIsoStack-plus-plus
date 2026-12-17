@@ -71,6 +71,7 @@ set(TEST_SRC
     logger_tests.cpp
     heartbeat_tests.cpp
     tc_server_tests.cpp
+    system_timing_tests.cpp
     helpers/test_time_source.cpp
     vt_server_managed_working_set_tests.cpp
     helpers/control_function_helpers.cpp

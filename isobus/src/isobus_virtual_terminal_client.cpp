@@ -2935,7 +2935,8 @@ namespace isobus
 
 						if (transmitSuccessful)
 						{
-							vtClient->lastWorkingSetMaintenanceTimestamp_ms = SystemTiming::get_timestamp_ms();
+							// On a fixed grid, so the period does not grow by the latency of each update() call
+							vtClient->lastWorkingSetMaintenanceTimestamp_ms = SystemTiming::get_next_period_start_ms(vtClient->lastWorkingSetMaintenanceTimestamp_ms, WORKING_SET_MAINTENANCE_TIMEOUT_MS);
 						}
 					}
 				}
@@ -2947,7 +2948,8 @@ namespace isobus
 
 					if (transmitSuccessful)
 					{
-						vtClient->lastAuxiliaryMaintenanceTimestamp_ms = SystemTiming::get_timestamp_ms();
+						// On a fixed grid, so the period does not grow by the latency of each update() call
+						vtClient->lastAuxiliaryMaintenanceTimestamp_ms = SystemTiming::get_next_period_start_ms(vtClient->lastAuxiliaryMaintenanceTimestamp_ms, AUXILIARY_MAINTENANCE_TIMEOUT_MS);
 					}
 				}
 				break;
