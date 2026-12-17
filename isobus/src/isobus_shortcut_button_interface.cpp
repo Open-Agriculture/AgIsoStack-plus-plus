@@ -150,8 +150,9 @@ namespace isobus
 
 		if (actAsISBServer && SystemTiming::time_expired_ms(allImplementsStopOperationsSwitchStateTimestamp_ms, TRANSMISSION_RATE_MS))
 		{
-			// On a fixed grid, so the period does not grow by the latency of each update() call
-			allImplementsStopOperationsSwitchStateTimestamp_ms = SystemTiming::get_next_period_start_ms(allImplementsStopOperationsSwitchStateTimestamp_ms, TRANSMISSION_RATE_MS);
+			// On a fixed grid, so the period does not grow by the latency of each update() call. A message more than a
+			// tenth of a period late restarts the grid, or the next one would follow it after less than 0.9 s
+			allImplementsStopOperationsSwitchStateTimestamp_ms = SystemTiming::get_next_period_start_ms(allImplementsStopOperationsSwitchStateTimestamp_ms, TRANSMISSION_RATE_MS, TRANSMISSION_RATE_MS / 10);
 			txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendStopAllImplementOperationsSwitchState));
 		}
 		txFlags.process_all_flags();

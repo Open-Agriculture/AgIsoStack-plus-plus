@@ -433,12 +433,20 @@ TEST_F(IsobusShortcutButtonSenderTest, ShortcutButtonServerSendsOnAFixedGrid)
 
 	// After a long pause, the grid starts at this message (time S)
 	EXPECT_TRUE(sent_after_ms(5000));
-	// update() runs 100 ms late, which must not move the grid: S + 1000 ms
-	EXPECT_TRUE(sent_after_ms(1100));
-	// Not yet due at S + 1900 ms
-	EXPECT_FALSE(sent_after_ms(800));
+	// update() runs 50 ms late, which must not move the grid: S + 1000 ms
+	EXPECT_TRUE(sent_after_ms(1050));
+	// Not yet due at S + 1950 ms
+	EXPECT_FALSE(sent_after_ms(900));
 	// Due at S + 2000 ms, not 1000 ms after the late message
-	EXPECT_TRUE(sent_after_ms(100));
+	EXPECT_TRUE(sent_after_ms(50));
+
+	// update() runs 950 ms late, at S + 3950 ms: more than a tenth of a period, so the grid starts again there
+	EXPECT_TRUE(sent_after_ms(1950));
+	// The old grid had the next one at S + 4000 ms, only 50 ms after the late one
+	EXPECT_FALSE(sent_after_ms(50));
+	EXPECT_FALSE(sent_after_ms(940));
+	// Due 1000 ms after the late message
+	EXPECT_TRUE(sent_after_ms(10));
 }
 
 TEST_F(IsobusShortcutButtonSenderTest, ShortcutButtonClientDoesNotSend)
