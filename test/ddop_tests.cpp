@@ -6,7 +6,11 @@
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
 #include "isobus/utility/to_string.hpp"
 
+#include <cstdlib>
 #include <limits>
+#include <locale>
+#include <string>
+#include <utility>
 
 using namespace isobus;
 
@@ -537,23 +541,23 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 	std::string isoxml;
 
 	ASSERT_TRUE(testDDOPVersion3.deserialize_binary_object_pool(testObjectPool, sizeof(testObjectPool)));
-	ASSERT_TRUE(testDDOPVersion3.generate_task_data_iso_xml(isoxml));
+	ASSERT_TRUE(testDDOPVersion3.generate_task_data_iso_xml(isoxml, "Open-Agriculture", "1.2.3"));
 	ASSERT_FALSE(isoxml.empty());
 
 	// Validate the ISOXML against a known good file
 	const std::string textXML = R"ISOXML(<?xml version="1.0" encoding="UTF-8"?>
-<ISO11783_TaskData VersionMajor="3" VersionMinor="0" DataTransferOrigin="1">
+<ISO11783_TaskData VersionMajor="3" VersionMinor="3" ManagementSoftwareManufacturer="Open-Agriculture" ManagementSoftwareVersion="1.2.3" DataTransferOrigin="1">
 <DVC A="DVC-1" B="AgIsoStack++ UnitTest" C="1.0.0" D="A00C8000AFE00002" E="123" F="20302E312B2B41" G="FF555500506E65">
-	<DET A="DET-1" B="1" C="1" D="Sprayer" E="0" F="0">
+	<DET A="DET-10000" B="1" C="1" D="Sprayer" E="0" F="0">
 		<DOR A="2"/>
 		<DOR A="4"/>
 	</DET>
-	<DET A="DET-2" B="5" C="6" D="Connector" E="1" F="1">
+	<DET A="DET-10001" B="5" C="6" D="Connector" E="1" F="1">
 		<DOR A="6"/>
 		<DOR A="7"/>
 		<DOR A="8"/>
 	</DET>
-	<DET A="DET-3" B="9" C="2" D="Boom" E="2" F="1">
+	<DET A="DET-10002" B="9" C="2" D="Boom" E="2" F="1">
 		<DOR A="15"/>
 		<DOR A="16"/>
 		<DOR A="17"/>
@@ -562,7 +566,7 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 		<DOR A="1042"/>
 		<DOR A="1058"/>
 	</DET>
-	<DET A="DET-4" B="1074" C="3" D="Product" E="3" F="9">
+	<DET A="DET-10003" B="1074" C="3" D="Product" E="3" F="9">
 		<DOR A="1075"/>
 		<DOR A="1076"/>
 		<DOR A="1077"/>
@@ -571,82 +575,82 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 		<DOR A="1080"/>
 		<DOR A="1081"/>
 	</DET>
-	<DET A="DET-5" B="18" C="4" D="Section 0" E="4" F="9">
+	<DET A="DET-10004" B="18" C="4" D="Section 0" E="4" F="9">
 		<DOR A="530"/>
 		<DOR A="274"/>
 		<DOR A="786"/>
 	</DET>
-	<DET A="DET-6" B="19" C="4" D="Section 1" E="5" F="9">
+	<DET A="DET-10005" B="19" C="4" D="Section 1" E="5" F="9">
 		<DOR A="531"/>
 		<DOR A="275"/>
 		<DOR A="787"/>
 	</DET>
-	<DET A="DET-7" B="20" C="4" D="Section 2" E="6" F="9">
+	<DET A="DET-10006" B="20" C="4" D="Section 2" E="6" F="9">
 		<DOR A="532"/>
 		<DOR A="276"/>
 		<DOR A="788"/>
 	</DET>
-	<DET A="DET-8" B="21" C="4" D="Section 3" E="7" F="9">
+	<DET A="DET-10007" B="21" C="4" D="Section 3" E="7" F="9">
 		<DOR A="533"/>
 		<DOR A="277"/>
 		<DOR A="789"/>
 	</DET>
-	<DET A="DET-9" B="22" C="4" D="Section 4" E="8" F="9">
+	<DET A="DET-10008" B="22" C="4" D="Section 4" E="8" F="9">
 		<DOR A="534"/>
 		<DOR A="278"/>
 		<DOR A="790"/>
 	</DET>
-	<DET A="DET-10" B="23" C="4" D="Section 5" E="9" F="9">
+	<DET A="DET-10009" B="23" C="4" D="Section 5" E="9" F="9">
 		<DOR A="535"/>
 		<DOR A="279"/>
 		<DOR A="791"/>
 	</DET>
-	<DET A="DET-11" B="24" C="4" D="Section 6" E="10" F="9">
+	<DET A="DET-10010" B="24" C="4" D="Section 6" E="10" F="9">
 		<DOR A="536"/>
 		<DOR A="280"/>
 		<DOR A="792"/>
 	</DET>
-	<DET A="DET-12" B="25" C="4" D="Section 7" E="11" F="9">
+	<DET A="DET-10011" B="25" C="4" D="Section 7" E="11" F="9">
 		<DOR A="537"/>
 		<DOR A="281"/>
 		<DOR A="793"/>
 	</DET>
-	<DET A="DET-13" B="26" C="4" D="Section 8" E="12" F="9">
+	<DET A="DET-10012" B="26" C="4" D="Section 8" E="12" F="9">
 		<DOR A="538"/>
 		<DOR A="282"/>
 		<DOR A="794"/>
 	</DET>
-	<DET A="DET-14" B="27" C="4" D="Section 9" E="13" F="9">
+	<DET A="DET-10013" B="27" C="4" D="Section 9" E="13" F="9">
 		<DOR A="539"/>
 		<DOR A="283"/>
 		<DOR A="795"/>
 	</DET>
-	<DET A="DET-15" B="28" C="4" D="Section 10" E="14" F="9">
+	<DET A="DET-10014" B="28" C="4" D="Section 10" E="14" F="9">
 		<DOR A="540"/>
 		<DOR A="284"/>
 		<DOR A="796"/>
 	</DET>
-	<DET A="DET-16" B="29" C="4" D="Section 11" E="15" F="9">
+	<DET A="DET-10015" B="29" C="4" D="Section 11" E="15" F="9">
 		<DOR A="541"/>
 		<DOR A="285"/>
 		<DOR A="797"/>
 	</DET>
-	<DET A="DET-17" B="30" C="4" D="Section 12" E="16" F="9">
+	<DET A="DET-10016" B="30" C="4" D="Section 12" E="16" F="9">
 		<DOR A="542"/>
 		<DOR A="286"/>
 		<DOR A="798"/>
 	</DET>
-	<DET A="DET-18" B="31" C="4" D="Section 13" E="17" F="9">
+	<DET A="DET-10017" B="31" C="4" D="Section 13" E="17" F="9">
 		<DOR A="543"/>
 		<DOR A="287"/>
 		<DOR A="799"/>
 	</DET>
-	<DET A="DET-19" B="32" C="4" D="Section 14" E="18" F="9">
+	<DET A="DET-10018" B="32" C="4" D="Section 14" E="18" F="9">
 		<DOR A="544"/>
 		<DOR A="288"/>
 		<DOR A="800"/>
 	</DET>
-	<DET A="DET-20" B="33" C="4" D="Section 15" E="19" F="9">
+	<DET A="DET-10019" B="33" C="4" D="Section 15" E="19" F="9">
 		<DOR A="545"/>
 		<DOR A="289"/>
 		<DOR A="801"/>
@@ -721,12 +725,12 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 	<DPT A="289" B="0086" C="-20" D="Offset X" E="1085"/>
 	<DPT A="545" B="0087" C="17145" D="Offset Y" E="1085"/>
 	<DPT A="801" B="0043" C="2286" D="Width" E="1085"/>
-	<DVP A="1084" B="0" C="1.000000" D="0" E="mm"/>
-	<DVP A="1085" B="0" C="0.001000" D="0" E="m"/>
-	<DVP A="1082" B="0" C="1.000000" D="0" E="m^2"/>
-	<DVP A="1086" B="0" C="0.001000" D="0" E="L"/>
-	<DVP A="1083" B="0" C="1.000000" D="1" E="minutes"/>
-	<DVP A="1087" B="0" C="0.001000" D="1" E="L/ha"/>
+	<DVP A="1084" B="0" C="1" D="0" E="mm"/>
+	<DVP A="1085" B="0" C="0.001" D="0" E="m"/>
+	<DVP A="1082" B="0" C="1" D="0" E="m^2"/>
+	<DVP A="1086" B="0" C="0.001" D="0" E="L"/>
+	<DVP A="1083" B="0" C="1" D="1" E="minutes"/>
+	<DVP A="1087" B="0" C="0.001" D="1" E="L/ha"/>
 </DVC>
 </ISO11783_TaskData>
 )ISOXML";
@@ -1459,4 +1463,244 @@ TEST_F(DDOPConformanceTest, FailedTransferRestoresTheWholePool)
 	EXPECT_EQ("", presentation(pool)->get_designator());
 	EXPECT_FLOAT_EQ(1.0f, presentation(pool)->get_scale());
 	EXPECT_EQ(1, presentation(pool)->get_number_of_decimals());
+}
+
+class DDOPISOXMLTest : public DDOPConformanceTest
+{
+protected:
+	struct CommaNumberFormat : public std::numpunct<char>
+	{
+	protected:
+		char do_decimal_point() const override
+		{
+			return ',';
+		}
+
+		char do_thousands_sep() const override
+		{
+			return '.';
+		}
+
+		std::string do_grouping() const override
+		{
+			return "\3";
+		}
+	};
+
+	void TearDown() override
+	{
+		std::locale::global(originalLocale);
+	}
+
+	std::string export_file(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		std::string retVal;
+		EXPECT_TRUE(pool.generate_task_data_iso_xml(retVal));
+		return retVal;
+	}
+
+	std::string export_device(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t deviceNumber)
+	{
+		std::string retVal;
+		EXPECT_TRUE(pool.generate_device_iso_xml(retVal, deviceNumber));
+		return retVal;
+	}
+
+	void expect_contains(const std::string &xml, const std::string &text)
+	{
+		EXPECT_NE(std::string::npos, xml.find(text)) << text << "\nnot in\n"
+		                                             << xml;
+	}
+
+	std::locale originalLocale;
+};
+
+TEST_F(DDOPISOXMLTest, NotAvailableInTheLocalizationLabelIsWrittenAsFE)
+{
+	const std::array<std::uint8_t, 7> label = { 'd', 'e', 0xFF, 0x00, 0xFF, 0xFF, 0xFF };
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_localization_label(label);
+
+	expect_contains(export_file(pool), "G=\"FFFEFE00FE6564\"");
+	EXPECT_EQ(label, device(pool)->get_localization_label());
+}
+
+TEST_F(DDOPISOXMLTest, ControlSourcePropertyIsLeftOut)
+{
+	constexpr std::uint8_t PROPERTIES = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet) |
+	  static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource);
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	process_data(pool)->set_properties_bitfield(PROPERTIES);
+
+	expect_contains(export_file(pool), "<DPD A=\"3\" B=\"0001\" C=\"1\"");
+	EXPECT_EQ(PROPERTIES, process_data(pool)->get_properties_bitfield());
+}
+
+TEST_F(DDOPISOXMLTest, TextOver32CharactersIsCutAfterAWholeCharacter)
+{
+	constexpr std::uint16_t PROPERTY_ID = 5;
+	const std::string longText = "&" + std::string(30, 'a') + "\xC3\xA9" + "b";
+	const std::string expected = "&amp;" + std::string(30, 'a') + "\xC3\xA9";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_property("", 0, 1, NULL_OBJECT_ID, PROPERTY_ID));
+	device(pool)->set_designator(longText);
+	device(pool)->set_software_version(longText);
+	device(pool)->set_serial_number(longText);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(longText);
+	process_data(pool)->set_designator(longText);
+	presentation(pool)->set_designator(longText);
+	pool.get_object_by_id(PROPERTY_ID)->set_designator(longText);
+
+	const std::string xml = export_device(pool, 1);
+	expect_contains(xml, "B=\"" + expected + "\" C=\"" + expected + "\" D=\"");
+	expect_contains(xml, "E=\"" + expected + "\" F=\"20202020202053\"");
+	expect_contains(xml, "D=\"" + expected + "\" E=\"1\"");
+	expect_contains(xml, "E=\"" + expected + "\" F=\"4\"");
+	expect_contains(xml, "<DPT A=\"5\" B=\"0001\" C=\"0\" D=\"" + expected + "\"/>");
+	expect_contains(xml, "<DVP A=\"4\" B=\"0\" C=\"1\" D=\"1\" E=\"" + expected + "\"/>");
+
+	std::string file = "not empty";
+	EXPECT_FALSE(pool.generate_task_data_iso_xml(file));
+	EXPECT_TRUE(file.empty());
+}
+
+TEST_F(DDOPISOXMLTest, ScaleIsTheShortestDecimalThatReadsBackTheSame)
+{
+	const std::pair<float, const char *> scales[] = {
+		{ 0.00024710537f, "0.00024710537" },
+		{ 0.1f, "0.1" },
+		{ 1e-9f, "0.000000001" },
+		{ 4e-7f, "0.0000004" },
+		{ 1.0f, "1" },
+		{ 1e8f, "100000000" },
+		{ 16777216.0f, "16777216" }
+	};
+
+	for (const auto &scale : scales)
+	{
+		DeviceDescriptorObjectPool pool;
+		add_minimal_pool(pool);
+		presentation(pool)->set_scale(scale.first);
+
+		expect_contains(export_device(pool, 1), std::string("C=\"") + scale.second + "\" D=\"1\"");
+		EXPECT_EQ(scale.first, std::strtof(scale.second, nullptr)) << scale.second;
+	}
+}
+
+TEST_F(DDOPISOXMLTest, GlobalLocaleDoesNotChangeTheNumbers)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Wide", 2345, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, 1234));
+	presentation(pool)->set_scale(0.5f);
+
+	const std::string fileBefore = export_file(pool);
+	const std::string deviceBefore = export_device(pool, 2);
+
+	std::locale::global(std::locale(std::locale::classic(), new CommaNumberFormat));
+	const std::string deviceAfter = export_device(pool, 2);
+
+	EXPECT_EQ(fileBefore, export_file(pool));
+	EXPECT_EQ(deviceBefore, deviceAfter);
+	expect_contains(deviceAfter, "A=\"DET-22345\" B=\"1234\"");
+	expect_contains(deviceAfter, "C=\"0.5\"");
+}
+
+TEST_F(DDOPISOXMLTest, DeviceElementIDsComeFromTheDeviceNumber)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_EQ(R"(<DVC A="DVC-2" B="Dev" C="1" D="0000000000000000" E="1" F="20202020202053" G="FF555500506E65">
+	<DET A="DET-20000" B="1" C="1" D="Root" E="0" F="0"/>
+	<DET A="DET-20001" B="2" C="2" D="Func" E="1" F="1">
+		<DOR A="3"/>
+	</DET>
+	<DPD A="3" B="0001" C="1" D="1" E="PD" F="4"/>
+	<DVP A="4" B="0" C="1" D="1" E=""/>
+</DVC>
+)",
+	          export_device(pool, 2));
+}
+
+TEST_F(DDOPISOXMLTest, TheFileHoldsTheSameDeviceElement)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_EQ(R"(<?xml version="1.0" encoding="UTF-8"?>
+<ISO11783_TaskData VersionMajor="3" VersionMinor="3" ManagementSoftwareManufacturer="" ManagementSoftwareVersion="" DataTransferOrigin="1">
+)" + export_device(pool, 1) +
+	            "</ISO11783_TaskData>\n",
+	          export_file(pool));
+}
+
+TEST_F(DDOPISOXMLTest, ManagementSoftwareTextIsEscapedAndShortened)
+{
+	const std::string longText = "&" + std::string(30, 'a') + "\xC3\xA9" + "b";
+	const std::string expected = "&amp;" + std::string(30, 'a') + "\xC3\xA9";
+	std::string xml;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_TRUE(pool.generate_task_data_iso_xml(xml, longText, longText));
+	expect_contains(xml, "ManagementSoftwareManufacturer=\"" + expected + "\" ManagementSoftwareVersion=\"" + expected + "\" DataTransferOrigin=\"1\"");
+}
+
+TEST_F(DDOPISOXMLTest, PoolWithoutADeviceIsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 1));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, BadlyEncodedPoolFromAnImplementIsExported)
+{
+	std::vector<std::uint8_t> binary;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator("T\xC3");
+
+	EXPECT_FALSE(pool.generate_binary_object_pool(binary));
+	expect_contains(export_device(pool, 1), "D=\"T\"");
+}
+
+TEST_F(DDOPISOXMLTest, PoolWithADuplicateElementNumberIsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Same", 1, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, 5));
+
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 1));
+	EXPECT_TRUE(xml.empty());
+
+	xml = "not empty";
+	EXPECT_FALSE(pool.generate_task_data_iso_xml(xml));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, ManagementSoftwareTextCanBeTheResultString)
+{
+	std::string expected;
+	std::string xml = "Maker";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	ASSERT_TRUE(pool.generate_task_data_iso_xml(expected, "Maker", "Maker"));
+	EXPECT_TRUE(pool.generate_task_data_iso_xml(xml, xml, xml));
+	EXPECT_EQ(expected, xml);
 }
