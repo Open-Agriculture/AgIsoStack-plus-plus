@@ -161,6 +161,37 @@ TEST_F(TransportProtocolTest, BroadcastMessageReceivingKeepsCANPort)
 	EXPECT_EQ(receivedPort, canPort);
 }
 
+TEST_F(TransportProtocolTest, DataTransferToAnUnclaimedAddressDoesNotJoinABroadcast)
+{
+	constexpr std::uint32_t pgnToReceive = 0xFEEC;
+	constexpr std::array<std::uint8_t, 17> dataToReceive = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11 };
+
+	auto originator = test_helpers::create_mock_control_function(0x01);
+
+	std::uint8_t messageCount = 0;
+	auto receiveMessageCallback = [&](const CANMessage &message) {
+		EXPECT_EQ(message.get_identifier().get_parameter_group_number(), pgnToReceive);
+		ASSERT_EQ(message.get_data_length(), dataToReceive.size());
+		EXPECT_TRUE(std::equal(dataToReceive.begin(), dataToReceive.end(), message.get_data().begin()));
+		messageCount++;
+	};
+
+	CANNetworkConfiguration defaultConfiguration;
+	TransportProtocolManager manager(nullptr, receiveMessageCallback, &defaultConfiguration);
+
+	manager.process_message(test_helpers::create_message_broadcast(7, 0xEC00, originator, { 32, 17, 0, 3, 0xFF, 0xEC, 0xFE, 0x00 }));
+	ASSERT_TRUE(manager.has_session(originator, nullptr));
+
+	const std::uint8_t strayData[] = { 1, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+	manager.process_message(CANMessage(CANMessage::Type::Receive, CANIdentifier(0x1CEB7701), strayData, sizeof(strayData), originator, nullptr, 0));
+
+	manager.process_message(test_helpers::create_message_broadcast(7, 0xEB00, originator, { 1, dataToReceive[0], dataToReceive[1], dataToReceive[2], dataToReceive[3], dataToReceive[4], dataToReceive[5], dataToReceive[6] }));
+	manager.process_message(test_helpers::create_message_broadcast(7, 0xEB00, originator, { 2, dataToReceive[7], dataToReceive[8], dataToReceive[9], dataToReceive[10], dataToReceive[11], dataToReceive[12], dataToReceive[13] }));
+	manager.process_message(test_helpers::create_message_broadcast(7, 0xEB00, originator, { 3, dataToReceive[14], dataToReceive[15], dataToReceive[16], 0xFF, 0xFF, 0xFF, 0xFF }));
+
+	EXPECT_EQ(messageCount, 1);
+}
+
 // Test case for timeout when receiving broadcast message
 TEST_F(TransportProtocolTest, BroadcastMessageTimeout)
 {

@@ -1289,8 +1289,7 @@ namespace isobus
 		for (const auto &currentCallback : callbacksCopy)
 		{
 			if ((currentCallback.get_parameter_group_number() == currentMessage.get_identifier().get_parameter_group_number()) &&
-			    ((nullptr == currentMessage.get_destination_control_function()) ||
-			     (ControlFunction::Type::Internal == currentMessage.get_destination_control_function()->get_type())) &&
+			    (currentMessage.is_broadcast() || currentMessage.is_destination_our_device()) &&
 			    is_registered(anyControlFunctionCallbacksMutex, anyControlFunctionParameterGroupNumberCallbacks, currentCallback))
 			{
 				currentCallback.get_callback()(currentMessage, currentCallback.get_parent());
@@ -1382,7 +1381,7 @@ namespace isobus
 		std::shared_ptr<ControlFunction> messageSource = message.get_source_control_function();
 		const auto message_parameter_group_number = message.get_identifier().get_parameter_group_number();
 
-		if ((nullptr == messageDestination) &&
+		if (message.is_broadcast() &&
 		    ((nullptr != messageSource) ||
 		     ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest) == message_parameter_group_number) &&
 		      (NULL_CAN_ADDRESS == message.get_identifier().get_source_address()))))

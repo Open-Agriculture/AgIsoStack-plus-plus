@@ -115,6 +115,7 @@ namespace isobus
 		bool has_valid_destination_control_function() const;
 
 		/// @brief Returns whether the message is sent as a broadcast message / to all devices on the bus.
+		/// @details A message to an address which no control function has claimed is not a broadcast, although it has no destination control function.
 		/// @returns True if the destination of the message is everyone, false otherwise
 		bool is_broadcast() const;
 
