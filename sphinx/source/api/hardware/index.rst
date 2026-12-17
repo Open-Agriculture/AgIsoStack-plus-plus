@@ -161,6 +161,12 @@ Plugins that can't list adapters don't provide the function. Currently it is pro
   each of their CAN channels. :code:`name` is :code:`<host>@<channel>`, like :code:`"1a2b3c4d-eth.local@1"`,
   and :code:`serial` is the device ID, with the channel appended for every channel but the first, like
   :code:`"1a2b3c4d:2"`. Takes about one second.
+- :code:`AX141150Plugin`: lists the serial ports a paired converter can be behind, so other Bluetooth serial
+  devices are listed too, and a listed port can be out of range or off. On Windows these are the outgoing
+  Bluetooth COM ports: :code:`name` is the port (:code:`"COM5"`), :code:`serial` the Bluetooth address and
+  :code:`description` the Bluetooth name. On macOS they are the :code:`/dev/cu.*` ports, which include other
+  serial adapters. On Linux they are the :code:`/dev/rfcomm*` ports, so bind the converter with
+  :code:`rfcomm bind` first. On macOS and Linux only :code:`name` is filled in.
 
 .. code-block:: c++
 

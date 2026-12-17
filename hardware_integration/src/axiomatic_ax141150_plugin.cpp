@@ -8,6 +8,7 @@
 /// @copyright 2026 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/hardware_integration/axiomatic_ax141150_plugin.hpp"
+#include "axiomatic_ax141150_device_list.hpp"
 #include "isobus/isobus/can_constants.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/system_timing.hpp"
@@ -28,6 +29,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include <setupapi.h>
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -230,7 +233,47 @@ namespace isobus
 		return (response.size() > 1) && (0 != response[1]);
 	}
 
-#ifndef _WIN32
+#ifdef _WIN32
+	/// @brief Reads the COM port name of a Bluetooth serial port from its device registry key
+	/// @param[in] deviceSet The device information set the device belongs to
+	/// @param[in] deviceInfo The device
+	/// @param[out] portName The port, like "COM5"
+	/// @returns `true` if the port name could be read, otherwise `false`
+	static bool read_port_name(HDEVINFO deviceSet, SP_DEVINFO_DATA &deviceInfo, std::string &portName)
+	{
+		bool success = false;
+		const HKEY key = SetupDiOpenDevRegKey(deviceSet, &deviceInfo, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+
+		if (INVALID_HANDLE_VALUE != key)
+		{
+			char buffer[256] = {};
+			DWORD size = sizeof(buffer);
+
+			if (ERROR_SUCCESS == RegGetValueA(key, nullptr, "PortName", RRF_RT_REG_SZ, nullptr, buffer, &size))
+			{
+				portName = buffer;
+				success = true;
+			}
+			RegCloseKey(key);
+		}
+		return success;
+	}
+
+	/// @brief Reads the name Windows stored for a paired Bluetooth device
+	/// @param[in] address The 12 hex digit Bluetooth address of the device
+	/// @returns The name, or an empty string if it can't be read
+	static std::string read_bluetooth_name(const std::string &address)
+	{
+		char buffer[256] = {};
+		DWORD size = sizeof(buffer) - 1; // Leave the last byte alone so the name stays terminated
+
+		if (ERROR_SUCCESS != RegGetValueA(HKEY_LOCAL_MACHINE, ("SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices\\" + address).c_str(), "Name", RRF_RT_REG_BINARY, nullptr, buffer, &size))
+		{
+			return std::string();
+		}
+		return buffer;
+	}
+#else
 	/// @brief Writes as much as fits right now. A closed socket gives an error instead of the SIGPIPE that write() raises.
 	/// @param[in] descriptor The socket or serial port
 	/// @param[in] data The bytes to write
@@ -267,6 +310,50 @@ namespace isobus
 	std::string AX141150Plugin::get_name() const
 	{
 		return "Axiomatic AX141150";
+	}
+
+	std::vector<CANDeviceInfo> AX141150Plugin::get_available_devices()
+	{
+#if defined(_WIN32)
+		std::vector<CANDeviceInfo> devices;
+		const GUID PORTS_CLASS = { 0x4D36E978, 0xE325, 0x11CE, { 0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18 } };
+		const HDEVINFO deviceSet = SetupDiGetClassDevsA(&PORTS_CLASS, "BTHENUM", nullptr, DIGCF_PRESENT);
+
+		if (INVALID_HANDLE_VALUE == deviceSet)
+		{
+			LOG_ERROR("[AX141150] SetupDiGetClassDevs failed with error " + isobus::to_string(GetLastError()) + ".");
+			return devices;
+		}
+
+		SP_DEVINFO_DATA deviceInfo;
+		std::memset(&deviceInfo, 0, sizeof(deviceInfo));
+		deviceInfo.cbSize = sizeof(deviceInfo);
+
+		for (DWORD index = 0; SetupDiEnumDeviceInfo(deviceSet, index, &deviceInfo); index++)
+		{
+			char instanceId[256] = {};
+			CANDeviceInfo device;
+
+			if (SetupDiGetDeviceInstanceIdA(deviceSet, &deviceInfo, instanceId, sizeof(instanceId), nullptr))
+			{
+				device.serial = detail::read_bluetooth_address(instanceId);
+			}
+
+			if ((!device.serial.empty()) && read_port_name(deviceSet, deviceInfo, device.name))
+			{
+				device.description = read_bluetooth_name(device.serial);
+				devices.push_back(device);
+			}
+		}
+		SetupDiDestroyDeviceInfoList(deviceSet);
+		return devices;
+#elif defined(__linux__)
+		return detail::list_serial_ports("/dev", "rfcomm");
+#elif defined(__APPLE__)
+		return detail::list_serial_ports("/dev", "cu.");
+#else
+		return std::vector<CANDeviceInfo>();
+#endif
 	}
 
 	bool AX141150Plugin::get_is_valid() const

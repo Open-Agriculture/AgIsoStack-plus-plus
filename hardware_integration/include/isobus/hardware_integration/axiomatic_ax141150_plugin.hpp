@@ -110,6 +110,18 @@ namespace isobus
 		/// @returns "Axiomatic AX141150"
 		std::string get_name() const override;
 
+		/// @brief Lists the serial ports a paired converter can be behind
+		/// @details Other Bluetooth serial devices are listed too, as a port doesn't tell what it belongs to,
+		/// and a listed port can be out of range or off.
+		/// - Windows: the outgoing Bluetooth COM ports. `name` is the port, like "COM5", `serial` the Bluetooth
+		///   address and `description` the Bluetooth name of the device.
+		/// - macOS: the `/dev/cu.*` ports, which include other serial adapters.
+		/// - Linux: the `/dev/rfcomm*` ports, so a paired converter must be bound with `rfcomm bind` first.
+		///
+		/// On macOS and Linux only `name` is filled in. On other systems the list is empty.
+		/// @returns The serial ports, which can be passed to the constructor
+		static std::vector<CANDeviceInfo> get_available_devices();
+
 		/// @brief Returns if the connection to the converter is open
 		/// @returns `true` if connected, `false` if not connected
 		bool get_is_valid() const override;

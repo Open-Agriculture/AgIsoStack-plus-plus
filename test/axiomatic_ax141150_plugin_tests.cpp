@@ -10,7 +10,16 @@
 
 #include "isobus/hardware_integration/axiomatic_ax141150_plugin.hpp"
 
+#include "axiomatic_ax141150_device_list.hpp"
+
 #include <cstring>
+
+#ifndef _WIN32
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#endif
 
 #ifdef __linux__
 #include <fcntl.h>
@@ -182,6 +191,19 @@ TEST(AX141150_PLUGIN_TESTS, ValidatesPinsAndAddresses)
 	EXPECT_FALSE(AX141150Plugin::is_bluetooth_address("/dev/rfcomm0"));
 }
 
+TEST(AX141150_PLUGIN_TESTS, ReadsTheBluetoothAddressOfAnOutgoingPort)
+{
+	EXPECT_EQ("049D05CA5E32", detail::read_bluetooth_address("BTHENUM\\{00001101-0000-1000-8000-00805F9B34FB}_VID&0001004C_PID&2009\\7&36A48A70&0&049D05CA5E32_C00000000"));
+}
+
+TEST(AX141150_PLUGIN_TESTS, ReadsNoBluetoothAddressFromAnIncomingPortOrABadId)
+{
+	EXPECT_EQ("", detail::read_bluetooth_address("BTHENUM\\{00001101-0000-1000-8000-00805F9B34FB}_LOCALMFG&0000\\7&36A48A70&0&000000000000_00000000"));
+	EXPECT_EQ("", detail::read_bluetooth_address("COM5"));
+	EXPECT_EQ("", detail::read_bluetooth_address("BTHENUM\\7&36A48A70&0&049D05CA5E_C00000000"));
+	EXPECT_EQ("", detail::read_bluetooth_address("BTHENUM\\7&36A48A70&0&049D05CA5E3G_C00000000"));
+}
+
 #ifdef __linux__
 /// Acts as the converter on the master side of a pseudo terminal: acknowledges every configuration command
 /// and records what the driver sent.
@@ -327,5 +349,61 @@ TEST(AX141150_PLUGIN_TESTS, OpensAnInheritedFileDescriptor)
 	AX141150Plugin invalid("fd:x");
 	invalid.open();
 	EXPECT_FALSE(invalid.get_is_valid());
+}
+#endif
+
+#ifndef _WIN32
+class AX141150SerialPortListTest : public testing::Test
+{
+protected:
+	void SetUp() override
+	{
+		directory = (std::filesystem::temp_directory_path() / "agisostack_ax141150_XXXXXX").string();
+		ASSERT_NE(nullptr, mkdtemp(&directory[0]));
+	}
+
+	void TearDown() override
+	{
+		std::filesystem::remove_all(directory);
+	}
+
+	void create_files(const std::vector<std::string> &names) const
+	{
+		for (const std::string &name : names)
+		{
+			std::ofstream(directory + "/" + name).put('\n');
+		}
+	}
+
+	std::vector<std::string> list_names(const std::string &prefix) const
+	{
+		std::vector<std::string> names;
+		for (const CANDeviceInfo &device : detail::list_serial_ports(directory, prefix))
+		{
+			names.push_back(device.name);
+		}
+		return names;
+	}
+
+	std::string directory;
+};
+
+TEST_F(AX141150SerialPortListTest, ListsThePortsWithThePrefixSortedByName)
+{
+	create_files({ "rfcomm1", "rfcomm0", "ttyS0" });
+
+	EXPECT_EQ((std::vector<std::string>{ directory + "/rfcomm0", directory + "/rfcomm1" }), list_names("rfcomm"));
+}
+
+TEST_F(AX141150SerialPortListTest, SkipsTheBuiltInMacPorts)
+{
+	create_files({ "cu.CAN2BT", "cu.Bluetooth-Incoming-Port", "cu.debug-console", "cu.wlan-debug", "tty.CAN2BT" });
+
+	EXPECT_EQ((std::vector<std::string>{ directory + "/cu.CAN2BT" }), list_names("cu."));
+}
+
+TEST_F(AX141150SerialPortListTest, ListsNoPortsOfAMissingDirectory)
+{
+	EXPECT_TRUE(detail::list_serial_ports(directory + "/missing", "rfcomm").empty());
 }
 #endif
