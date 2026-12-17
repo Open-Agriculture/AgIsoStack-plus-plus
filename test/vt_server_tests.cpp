@@ -1403,6 +1403,38 @@ TEST_F(VirtualTerminalServerBusTest, StatusMessageIsSentOnAFixedOneSecondGrid)
 	EXPECT_TRUE(sentOnTheGrid);
 }
 
+TEST_F(VirtualTerminalServerBusTest, StatusMessageAfterALateOneWaitsAtLeastNineTenthsOfASecond)
+{
+	const auto status_sent_after_ms = [this](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundStatus = false;
+		time_source.simulate_delay_ms(delay_ms);
+		testPlugin.clear_queue();
+		server->run_update();
+		CANHardwareInterface::update();
+		while (testPlugin.read_frame(frame, 10))
+		{
+			foundStatus |= (0xE6 == get_pdu_format(frame)) && (0xFE == frame.data[0]);
+		}
+		return foundStatus;
+	};
+
+	// The grid starts at the first status message (time S)
+	const bool sentAtStart = status_sent_after_ms(5000);
+	// The status due at S + 1000 ms goes out 950 ms late
+	const bool sentLate = status_sent_after_ms(1950);
+	// On the old grid the next one was due at S + 2000 ms, 50 ms after the late one
+	const bool sentOnTheOldGrid = status_sent_after_ms(50);
+	const bool sentBeforeOneSecond = status_sent_after_ms(940);
+	const bool sentOneSecondAfterTheLateOne = status_sent_after_ms(10);
+
+	EXPECT_TRUE(sentAtStart);
+	EXPECT_TRUE(sentLate);
+	EXPECT_FALSE(sentOnTheOldGrid);
+	EXPECT_FALSE(sentBeforeOneSecond);
+	EXPECT_TRUE(sentOneSecondAfterTheLateOne);
+}
+
 TEST_F(VirtualTerminalServerBusTest, FirstSelectableWorkingSetIsSelectedAutomatically)
 {
 	auto selectableClient = test_helpers::force_claim_partnered_control_function(0x82, 0);

@@ -178,12 +178,14 @@ namespace isobus
 
 		// Check if we should send a status message
 		bool shouldSendStatus = false;
-		std::uint32_t timeSinceLastStatus_ms = SystemTiming::get_timestamp_ms() - lastStatusMessageTimestamp_ms;
+		bool isPeriodicStatus = false;
+		// At least 200 ms between two status messages, also when the periodic one was sent late (ISO 11783-10:2015 B.8.1)
+		const bool minimumIntervalPassed = SystemTiming::time_expired_ms(lastStatusMessageSentTimestamp_ms, MIN_STATUS_MESSAGE_INTERVAL_MS);
 
 		if (statusUpdatePending)
 		{
 			// Pending update: send after minimum 200ms interval
-			if (timeSinceLastStatus_ms >= MIN_STATUS_MESSAGE_INTERVAL_MS)
+			if (minimumIntervalPassed)
 			{
 				shouldSendStatus = true;
 				statusUpdatePending = false; // Clear the flag
@@ -192,15 +194,27 @@ namespace isobus
 		else
 		{
 			// Normal periodic update: send every 2000ms
-			if (timeSinceLastStatus_ms >= STATUS_MESSAGE_RATE_MS)
+			if (minimumIntervalPassed && SystemTiming::time_expired_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS))
 			{
 				shouldSendStatus = true;
+				isPeriodicStatus = true;
 			}
 		}
 
 		if (shouldSendStatus && send_status_message())
 		{
-			lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			lastStatusMessageSentTimestamp_ms = SystemTiming::get_timestamp_ms();
+
+			if (isPeriodicStatus)
+			{
+				// On a fixed grid, so the period does not grow by the latency of each update() call
+				lastStatusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS);
+			}
+			else
+			{
+				// A status sent for a pending update starts the period again
+				lastStatusMessageTimestamp_ms = lastStatusMessageSentTimestamp_ms;
+			}
 		}
 
 		// Remove any clients that have timed out.
