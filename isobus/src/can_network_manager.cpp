@@ -762,6 +762,7 @@ namespace isobus
 					onlineControlFunction = targetControlFunction;
 				}
 			}
+			inactiveControlFunctions.remove(targetControlFunction);
 		}
 		else if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest) == message.get_identifier().get_parameter_group_number()) &&
 		         (channelIndex < CAN_PORT_MAXIMUM))
@@ -853,6 +854,7 @@ namespace isobus
 
 							// ECU has claimed since the last update, add it to the table
 							targetControlFunction = currentInternalControlFunction;
+							inactiveControlFunctions.remove(targetControlFunction);
 							if (addressChanged)
 							{
 								claimedControlFunctions.emplace_back(currentInternalControlFunction, claimedAddress);

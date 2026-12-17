@@ -301,6 +301,12 @@ protected:
 		CANNetworkManager::CANNetwork.update();
 	}
 
+	std::size_t count_list_entries(const std::shared_ptr<ControlFunction> &controlFunction)
+	{
+		const auto controlFunctions = CANNetworkManager::CANNetwork.get_control_functions(true);
+		return std::count(controlFunctions.begin(), controlFunctions.end(), controlFunction);
+	}
+
 	// An inactive CF sits at the null address, the same SA a Cannot Claim comes from
 	std::shared_ptr<ControlFunction> create_inactive_control_function(std::uint8_t channel)
 	{
@@ -735,6 +741,28 @@ TEST_F(CoreTest, RestoredControlFunctionSurvivesTheNextPrune)
 	EXPECT_TRUE(returningCF->get_address_valid());
 }
 
+TEST_F(CoreTest, ControlFunctionThatComesBackOnlineIsListedOnce)
+{
+	constexpr std::uint8_t TEST_CHANNEL = 3;
+	constexpr std::uint8_t RETURNING_ADDRESS = 0xA0;
+	move_past_time_zero();
+
+	const NAME returningName = test_helpers::find_available_name(TEST_CHANNEL);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(TEST_CHANNEL, RETURNING_ADDRESS, returningName));
+	CANNetworkManager::CANNetwork.update();
+	const auto returningCF = CANNetworkManager::CANNetwork.get_control_function(TEST_CHANNEL, RETURNING_ADDRESS);
+	ASSERT_NE(nullptr, returningCF);
+
+	miss_address_claim_request(TEST_CHANNEL);
+	miss_address_claim_request(TEST_CHANNEL);
+	ASSERT_FALSE(returningCF->get_address_valid());
+	EXPECT_EQ(1u, count_list_entries(returningCF));
+
+	answer_address_claim_request(TEST_CHANNEL, RETURNING_ADDRESS, returningName);
+	ASSERT_TRUE(returningCF->get_address_valid());
+	EXPECT_EQ(1u, count_list_entries(returningCF));
+}
+
 TEST_F(CoreTest, ControlFunctionThatSkipsOneRequestStaysOnline)
 {
 	constexpr std::uint8_t TEST_CHANNEL = 3;
@@ -979,6 +1007,7 @@ TEST_F(CoreTest, OfflinePartnerTakesTheNextMatchingName)
 	EXPECT_EQ(secondName, partner->get_NAME());
 	EXPECT_EQ(partner, CANNetworkManager::CANNetwork.get_control_function(TEST_CHANNEL, SECOND_ADDRESS));
 	EXPECT_FALSE(secondCF->get_address_valid());
+	EXPECT_EQ(1u, count_list_entries(partner));
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(partner);
 }
@@ -2087,6 +2116,29 @@ TEST_F(CoreTest, ReclaimingControlFunctionLosesItsAddressToALowerName)
 	EXPECT_FALSE(losingECU->get_address_valid());
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(losingECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, InternalControlFunctionThatMovesToAnotherAddressIsListedOnce)
+{
+	constexpr std::uint8_t LOST_ADDRESS = 0x4A;
+	start_virtual_can();
+
+	const auto movingECU = test_helpers::claim_internal_control_function(LOST_ADDRESS, 0, time_source);
+	const NAME lowerName(movingECU->get_NAME().get_full_name() - 1);
+
+	// A known device that was offline takes the address
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0x4B, lowerName));
+	CANNetworkManager::CANNetwork.update();
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, NULL_CAN_ADDRESS, lowerName));
+	CANNetworkManager::CANNetwork.update();
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, LOST_ADDRESS, lowerName));
+	time_source.update_for_ms(1000);
+	ASSERT_TRUE(movingECU->get_address_valid());
+	ASSERT_NE(LOST_ADDRESS, movingECU->get_address());
+	EXPECT_EQ(1u, count_list_entries(movingECU));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(movingECU);
 	CANHardwareInterface::stop();
 }
 
