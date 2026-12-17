@@ -27,10 +27,11 @@
 namespace isobus
 {
 	constexpr std::uint8_t NOT_AVAILABLE = 0xFF; ///< The value of a label byte that is not available
-	constexpr std::uint8_t LARGEST_LABEL_VALUE = 0xFE; ///< The largest value that the schema allows in a label byte before the reserved last one
+	constexpr std::uint8_t LARGEST_LABEL_VALUE = 0xFE; ///< The largest value that the schema allows in a label byte, except the reserved last one of the localization label
 	constexpr std::uint8_t VERSION_3_PROPERTIES = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet) |
 	  static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable); ///< The process data properties that version 3 of the task file schema knows
-	constexpr std::uint32_t DEVICE_ELEMENT_ID_STRIDE = 10000; ///< Leaves room for every element number (0 to 4095) between two devices
+	constexpr std::uint16_t LARGEST_ELEMENT_NUMBER = 4095; ///< The largest device element number that the schema allows
+	constexpr std::uint32_t DEVICE_ELEMENT_ID_STRIDE = 10000; ///< Leaves room for every element number between two devices
 
 	/// @brief Returns the length of the well-formed UTF-8 sequence starting at an index of a string.
 	/// @details The byte ranges are those of the Unicode Standard, table 3-7, which also rejects
@@ -240,6 +241,10 @@ namespace isobus
 		{
 			LOG_ERROR("[DDOP]: The pool has no device object, so it can't be exported to ISO XML.");
 		}
+		else if (0 == deviceNumber)
+		{
+			LOG_ERROR("[DDOP]: Device number 0 is reserved, so the pool can't be exported to ISO XML.");
+		}
 		else
 		{
 			std::ostringstream xmlOutput;
@@ -259,6 +264,7 @@ namespace isobus
 
 			auto lStructureLabel = rootDevice->get_structure_label();
 			lStructureLabel.resize(task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH, ' ');
+			std::replace(lStructureLabel.begin(), lStructureLabel.end(), static_cast<char>(NOT_AVAILABLE), static_cast<char>(LARGEST_LABEL_VALUE));
 			for (std::uint8_t j = 0; j < 7; j++)
 			{
 				auto structureByte = static_cast<std::uint8_t>(lStructureLabel.at(6 - j));
@@ -277,7 +283,7 @@ namespace isobus
 			xmlOutput.copyfmt(initialStreamFormat);
 			xmlOutput << "\">" << std::endl;
 
-			bool areElementNumbersUnique = true;
+			bool areElementNumbersValid = true;
 			std::set<std::uint16_t> elementNumbers;
 
 			for (std::size_t j = 0; j < this->size(); j++)
@@ -288,18 +294,24 @@ namespace isobus
 				    (task_controller_object::ObjectTypes::DeviceElement == currentSubObject->get_object_type()))
 				{
 					auto deviceElement = std::static_pointer_cast<task_controller_object::DeviceElementObject>(currentSubObject);
+					const std::uint16_t elementNumber = deviceElement->get_element_number();
 
-					if (!elementNumbers.insert(deviceElement->get_element_number()).second)
+					if (elementNumber > LARGEST_ELEMENT_NUMBER)
 					{
-						LOG_ERROR("[DDOP]: Element number %u is used more than once, so the pool can't be exported to ISO XML.", static_cast<unsigned int>(deviceElement->get_element_number()));
-						areElementNumbersUnique = false;
+						LOG_ERROR("[DDOP]: Element number %u is above %u, so the pool can't be exported to ISO XML.", static_cast<unsigned int>(elementNumber), static_cast<unsigned int>(LARGEST_ELEMENT_NUMBER));
+						areElementNumbersValid = false;
+					}
+					else if (!elementNumbers.insert(elementNumber).second)
+					{
+						LOG_ERROR("[DDOP]: Element number %u is used more than once, so the pool can't be exported to ISO XML.", static_cast<unsigned int>(elementNumber));
+						areElementNumbersValid = false;
 					}
 
-					xmlOutput << "\t<DET A=\"DET-" << (static_cast<std::uint32_t>(deviceNumber) * DEVICE_ELEMENT_ID_STRIDE + deviceElement->get_element_number());
+					xmlOutput << "\t<DET A=\"DET-" << (static_cast<std::uint32_t>(deviceNumber) * DEVICE_ELEMENT_ID_STRIDE + elementNumber);
 					xmlOutput << "\" B=\"" << static_cast<int>(deviceElement->get_object_id());
 					xmlOutput << "\" C=\"" << static_cast<int>(deviceElement->get_type());
 					xmlOutput << "\" D=\"" << to_xml_attribute_value(deviceElement->get_designator());
-					xmlOutput << "\" E=\"" << static_cast<int>(deviceElement->get_element_number());
+					xmlOutput << "\" E=\"" << elementNumber;
 					xmlOutput << "\" F=\"" << static_cast<int>(deviceElement->get_parent_object());
 
 					if (deviceElement->get_number_child_objects() > 0)
@@ -383,7 +395,7 @@ namespace isobus
 			}
 
 			xmlOutput << "</DVC>" << std::endl;
-			if (areElementNumbersUnique)
+			if (areElementNumbersValid)
 			{
 				resultantString = xmlOutput.str();
 				retVal = true;

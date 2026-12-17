@@ -1527,6 +1527,19 @@ TEST_F(DDOPISOXMLTest, NotAvailableInTheLocalizationLabelIsWrittenAsFE)
 	EXPECT_EQ(label, device(pool)->get_localization_label());
 }
 
+TEST_F(DDOPISOXMLTest, NotAvailableInTheStructureLabelIsWrittenAsFE)
+{
+	const std::string label = "\xFF"
+	                          "BCDEF\xFF";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_structure_label(label);
+
+	expect_contains(export_device(pool, 1), "F=\"FE4645444342FE\"");
+	EXPECT_EQ(label, device(pool)->get_structure_label());
+}
+
 TEST_F(DDOPISOXMLTest, ControlSourcePropertyIsLeftOut)
 {
 	constexpr std::uint8_t PROPERTIES = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet) |
@@ -1664,6 +1677,17 @@ TEST_F(DDOPISOXMLTest, PoolWithoutADeviceIsNotExported)
 	EXPECT_TRUE(xml.empty());
 }
 
+TEST_F(DDOPISOXMLTest, DeviceNumberZeroIsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 0));
+	EXPECT_TRUE(xml.empty());
+}
+
 TEST_F(DDOPISOXMLTest, BadlyEncodedPoolFromAnImplementIsExported)
 {
 	std::vector<std::uint8_t> binary;
@@ -1689,6 +1713,21 @@ TEST_F(DDOPISOXMLTest, PoolWithADuplicateElementNumberIsNotExported)
 
 	xml = "not empty";
 	EXPECT_FALSE(pool.generate_task_data_iso_xml(xml));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, PoolWithAnElementNumberAbove4095IsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	element(pool, FUNCTION_ELEMENT_ID)->set_element_number(4095);
+	expect_contains(export_device(pool, 1), "<DET A=\"DET-14095\"");
+
+	element(pool, FUNCTION_ELEMENT_ID)->set_element_number(4096);
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 1));
 	EXPECT_TRUE(xml.empty());
 }
 
