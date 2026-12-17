@@ -1141,7 +1141,8 @@ namespace isobus
 	                                                                                                          std::uint16_t functionObjectID,
 	                                                                                                          const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet,
 	                                                                                                          std::uint16_t inputObjectID,
-	                                                                                                          bool isMadeByOperator) const
+	                                                                                                          bool isMadeByOperator,
+	                                                                                                          const std::vector<std::uint16_t> &replacedFunctionObjectIDs) const
 	{
 		auto result = get_auxiliary_assignment_role();
 
@@ -1186,9 +1187,13 @@ namespace isobus
 			{
 				const auto &other = state.assignment;
 				const bool isOtherFunction = (functionWorkingSet != other.functionWorkingSet) || (functionObjectID != other.functionObjectID);
+				// An assignment that the same command replaces is no conflict, e.g. when two functions swap their inputs
+				const bool isReplaced = (functionWorkingSet == other.functionWorkingSet) &&
+				  (replacedFunctionObjectIDs.end() != std::find(replacedFunctionObjectIDs.begin(), replacedFunctionObjectIDs.end(), other.functionObjectID));
 
 				if ((AuxiliaryAssignmentResult::Allowed == result) &&
 				    isOtherFunction &&
+				    (!isReplaced) &&
 				    get_does_assignment_use_input(other, inputWorkingSet, inputObjectID) &&
 				    (isSingleAssignment || get_is_single_assignment_function(*other.functionWorkingSet, other.functionObjectID)))
 				{
@@ -1197,6 +1202,20 @@ namespace isobus
 			}
 		}
 		return result;
+	}
+
+	bool VirtualTerminalServer::get_is_auxiliary_input_released_by_other_function_locked(const AuxiliaryFunctionState &state,
+	                                                                                     const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet,
+	                                                                                     std::uint16_t inputObjectID) const
+	{
+		bool retVal = false;
+
+		for (const auto &other : auxiliaryFunctionStates)
+		{
+			retVal = retVal ||
+			  ((&other != &state) && (nullptr != inputWorkingSet) && (inputWorkingSet == other.releasedInputWorkingSet) && (inputObjectID == other.releasedInputObjectID));
+		}
+		return retVal;
 	}
 
 	VirtualTerminalServer::AuxiliaryFunctionState &VirtualTerminalServer::get_auxiliary_function_state_locked(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &functionWorkingSet, std::uint16_t functionObjectID)
@@ -1225,6 +1244,22 @@ namespace isobus
 		// Only the operator resends an unchanged assignment (ISO 11783-6 J.5 step 8)
 		if ((!isUnchanged) || isMadeByOperator)
 		{
+			// The function's working set may still use the input it leaves: it got that assignment, or it can still accept it. The input
+			// stays in use until a removal is acknowledged, so it is not enabled for, or assigned to, another function before (J.7.5)
+			const bool mayInputStillBeUsed = (nullptr != assignment.inputWorkingSet) && (!assignment.hasFailed) && (assignment.isAcknowledged || state.isAwaitingResponse);
+
+			if (mayInputStillBeUsed && (!isUnchanged) && (nullptr == state.releasedInputWorkingSet))
+			{
+				state.releasedInputWorkingSet = assignment.inputWorkingSet;
+				state.releasedInputObjectID = assignment.inputObjectID;
+			}
+			if ((nullptr != inputWorkingSet) && (inputWorkingSet == state.releasedInputWorkingSet) && (inputObjectID == state.releasedInputObjectID))
+			{
+				// Assigned back to the input it was giving up, which needs no removal
+				state.releasedInputWorkingSet = nullptr;
+				state.releasedInputObjectID = NULL_OBJECT_ID;
+			}
+
 			assignment.inputWorkingSet = inputWorkingSet;
 			assignment.inputObjectID = inputObjectID;
 			assignment.isMadeByOperator = isMadeByOperator;
@@ -1296,11 +1331,23 @@ namespace isobus
 		{
 			const auto preferredAssignments = functionWorkingSet->get_preferred_auxiliary_assignments();
 			LOCK_GUARD(Mutex, auxiliaryAssignmentMutex);
+			// The command replaces the assignments of all functions of this working set, so the old assignments
+			// of the functions not processed yet are no conflict (ISO 11783-6 J.5 step 5)
+			std::vector<std::uint16_t> unprocessedFunctionObjectIDs;
 
 			for (const auto &object : functionWorkingSet->get_object_tree())
 			{
 				if ((nullptr != object.second) && (VirtualTerminalObjectType::AuxiliaryFunctionType2 == object.second->get_object_type()))
 				{
+					unprocessedFunctionObjectIDs.push_back(object.first);
+				}
+			}
+
+			for (const auto &object : functionWorkingSet->get_object_tree())
+			{
+				if ((nullptr != object.second) && (VirtualTerminalObjectType::AuxiliaryFunctionType2 == object.second->get_object_type()))
+				{
+					unprocessedFunctionObjectIDs.erase(std::remove(unprocessedFunctionObjectIDs.begin(), unprocessedFunctionObjectIDs.end(), object.first), unprocessedFunctionObjectIDs.end());
 					auto &state = get_auxiliary_function_state_locked(functionWorkingSet, object.first);
 					std::shared_ptr<VirtualTerminalServerManagedWorkingSet> inputWorkingSet;
 					std::uint16_t inputObjectID = NULL_OBJECT_ID;
@@ -1321,7 +1368,7 @@ namespace isobus
 					}
 					else
 					{
-						const auto result = check_auxiliary_assignment_locked(functionWorkingSet, object.first, inputWorkingSet, inputObjectID, false);
+						const auto result = check_auxiliary_assignment_locked(functionWorkingSet, object.first, inputWorkingSet, inputObjectID, false, unprocessedFunctionObjectIDs);
 
 						if (AuxiliaryAssignmentResult::Allowed == result)
 						{
@@ -1397,7 +1444,9 @@ namespace isobus
 
 			for (const auto &state : auxiliaryFunctionStates)
 			{
-				isUsed = isUsed || get_does_assignment_use_input(state.assignment, input.inputWorkingSet, input.inputObjectID);
+				// An input is disabled only after the removal from it is acknowledged (ISO 11783-6 Figure J.7)
+				const bool isReleased = (input.inputWorkingSet == state.releasedInputWorkingSet) && (input.inputObjectID == state.releasedInputObjectID);
+				isUsed = isUsed || isReleased || get_does_assignment_use_input(state.assignment, input.inputWorkingSet, input.inputObjectID);
 			}
 
 			if (isUsed != input.shouldBeEnabled)
@@ -1462,8 +1511,10 @@ namespace isobus
 		{
 			if (state.isAwaitingResponse && SystemTiming::time_expired_ms(state.commandTimestamp_ms, AUXILIARY_COMMAND_TIMEOUT_MS))
 			{
+				const bool wasRemovalOfReleasedInput = state.isRemovalOfReleasedInput;
 				state.isAwaitingResponse = false;
-				if (state.isChangedWhileAwaitingResponse)
+				state.isRemovalOfReleasedInput = false;
+				if (state.isChangedWhileAwaitingResponse && (!wasRemovalOfReleasedInput))
 				{
 					state.isChangedWhileAwaitingResponse = false;
 				}
@@ -1471,8 +1522,13 @@ namespace isobus
 				{
 					// The operator is alerted that the function is not available (ISO 11783-6 J.7.5)
 					LOG_WARNING("[VT Server]: Client %u did not answer the assignment command for function %u, it is not available.", state.assignment.functionWorkingSet->get_control_function()->get_address(), state.assignment.functionObjectID);
+					state.isChangedWhileAwaitingResponse = false;
 					state.assignment.hasFailed = true;
+					state.releasedInputWorkingSet = nullptr;
+					state.releasedInputObjectID = NULL_OBJECT_ID;
 					pendingAuxiliaryAssignmentEvents.emplace_back(state.assignment, AuxiliaryAssignmentEvent::NotAvailable);
+					// Its input is disabled if no other function uses it, as for a rejected assignment
+					update_auxiliary_input_states_locked();
 				}
 			}
 
@@ -1485,11 +1541,18 @@ namespace isobus
 		for (auto &state : auxiliaryFunctionStates)
 		{
 			const auto &assignment = state.assignment;
-			// An input is only assigned once its status message is enabled (ISO 11783-6 J.7.11)
-			const bool isDue = (!assignment.isAcknowledged) &&
-			  (!assignment.hasFailed) &&
-			  (!state.isAwaitingResponse) &&
-			  ((nullptr == assignment.inputWorkingSet) || get_is_auxiliary_input_enabled_locked(assignment.inputWorkingSet, assignment.inputObjectID));
+			// A function moving to another input first gets the removal from the one it leaves (ISO 11783-6 J.7.5)
+			const bool isRemovalOfReleasedInputDue = (nullptr != state.releasedInputWorkingSet) && (!state.isAwaitingResponse);
+			// An input is only assigned once its status message is enabled (ISO 11783-6 J.7.11), and once no other function's
+			// working set may still use it, so a Single Assignment input is never used by two functions
+			const bool isDue = isRemovalOfReleasedInputDue ||
+			  ((!assignment.isAcknowledged) &&
+			   (!assignment.hasFailed) &&
+			   (!state.isAwaitingResponse) &&
+			   (nullptr == state.releasedInputWorkingSet) &&
+			   ((nullptr == assignment.inputWorkingSet) ||
+			    (get_is_auxiliary_input_enabled_locked(assignment.inputWorkingSet, assignment.inputObjectID) &&
+			     (!get_is_auxiliary_input_released_by_other_function_locked(state, assignment.inputWorkingSet, assignment.inputObjectID)))));
 
 			// One unanswered assignment command per working set (ISO 11783-6 J.7.5)
 			if (isDue && (busyWorkingSets.end() == std::find(busyWorkingSets.begin(), busyWorkingSets.end(), assignment.functionWorkingSet)))
@@ -1501,7 +1564,13 @@ namespace isobus
 				command.flag = assignment.isMadeByOperator;
 				command.inputUnitName = std::numeric_limits<std::uint64_t>::max();
 
-				if (nullptr != assignment.inputWorkingSet)
+				if (isRemovalOfReleasedInputDue)
+				{
+					// Only the operator's own choice is stored as preferred (ISO 11783-6 J.7.5): a removal on the way to another input is not
+					command.flag = (nullptr == assignment.inputWorkingSet) && assignment.isMadeByOperator;
+					state.isRemovalOfReleasedInput = true;
+				}
+				else if (nullptr != assignment.inputWorkingSet)
 				{
 					command.inputUnitName = assignment.inputWorkingSet->get_control_function()->get_NAME().get_full_name();
 					command.inputObjectID = assignment.inputObjectID;
@@ -1536,10 +1605,22 @@ namespace isobus
 				}
 			}
 
+			// An input unit without assignments goes silent too, and must not stay Ready for a Preferred Assignment (ISO 11783-6 J.7.10)
+			for (const auto &workingSet : managedWorkingSetList)
+			{
+				if ((nullptr != workingSet) &&
+				    workingSet->get_is_auxiliary_input_ready() &&
+				    SystemTiming::time_expired_ms(workingSet->get_auxiliary_input_maintenance_timestamp_ms(), AUXILIARY_INPUT_MAINTENANCE_TIMEOUT_MS) &&
+				    (silentInputUnits.end() == std::find(silentInputUnits.begin(), silentInputUnits.end(), workingSet)))
+				{
+					silentInputUnits.push_back(workingSet);
+				}
+			}
+
 			for (const auto &inputWorkingSet : silentInputUnits)
 			{
 				// It has to report Ready again before its inputs are assigned (ISO 11783-6 J.7.10)
-				LOG_WARNING("[VT Server]: Client %u has not sent an auxiliary input maintenance message for %u ms, removing the assignments to its inputs.", inputWorkingSet->get_control_function()->get_address(), AUXILIARY_INPUT_MAINTENANCE_TIMEOUT_MS);
+				LOG_WARNING("[VT Server]: Client %u has not sent an auxiliary input maintenance message for %u ms, it is no longer Ready and loses the assignments to its inputs.", inputWorkingSet->get_control_function()->get_address(), AUXILIARY_INPUT_MAINTENANCE_TIMEOUT_MS);
 				inputWorkingSet->set_auxiliary_input_maintenance_status(inputWorkingSet->get_auxiliary_input_model_identification_code(), false);
 				remove_auxiliary_assignments_of_input_unit_locked(inputWorkingSet);
 			}
@@ -1586,7 +1667,33 @@ namespace isobus
 			if ((workingSet == state.assignment.functionWorkingSet) && (functionObjectID == state.assignment.functionObjectID) && state.isAwaitingResponse)
 			{
 				state.isAwaitingResponse = false;
-				if (state.isChangedWhileAwaitingResponse)
+				if (state.isRemovalOfReleasedInput)
+				{
+					// The function's working set no longer uses the input it left, so it is free for others (ISO 11783-6 Figure J.7)
+					state.isRemovalOfReleasedInput = false;
+					state.isChangedWhileAwaitingResponse = false;
+					state.releasedInputWorkingSet = nullptr;
+					state.releasedInputObjectID = NULL_OBJECT_ID;
+					state.attempts = 0;
+
+					if (isRejected)
+					{
+						LOG_WARNING("[VT Server]: Client %u rejected the removal of the assignment of function %u.", workingSet->get_control_function()->get_address(), functionObjectID);
+						state.assignment.hasFailed = true;
+						pendingAuxiliaryAssignmentEvents.emplace_back(state.assignment, AuxiliaryAssignmentEvent::Rejected);
+					}
+					else if (nullptr == state.assignment.inputWorkingSet)
+					{
+						// The removal was the whole change
+						state.assignment.isAcknowledged = true;
+						if (state.assignment.isMadeByOperator)
+						{
+							pendingAuxiliaryAssignmentEvents.emplace_back(state.assignment, AuxiliaryAssignmentEvent::Unassigned);
+						}
+					}
+					update_auxiliary_input_states_locked();
+				}
+				else if (state.isChangedWhileAwaitingResponse)
 				{
 					// It answers an outdated command, the current one is sent next
 					state.isChangedWhileAwaitingResponse = false;

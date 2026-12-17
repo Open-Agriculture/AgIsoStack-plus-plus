@@ -4919,6 +4919,160 @@ TEST_F(VirtualTerminalServerAuxiliaryControlTest, CheckAuxiliaryAssignmentApplie
 	EXPECT_EQ(Result::Allowed, server->check_auxiliary_assignment(functions, 24, inputs, 11));
 }
 
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, MovedFunctionGivesUpItsInputBeforeAnotherFunctionGetsIt)
+{
+	constexpr std::uint16_t OTHER_FUNCTION_OBJECT_ID = 21;
+	constexpr std::uint16_t OTHER_INPUT_OBJECT_ID = 11;
+	std::vector<std::uint8_t> assignmentCommand;
+	std::vector<std::uint8_t> removal;
+	std::vector<std::uint8_t> move;
+	std::vector<std::uint8_t> otherAssignment;
+	ASSERT_TRUE(start(0x60,
+	                  0xEB,
+	                  0xEC,
+	                  { { FUNCTION_OBJECT_ID, BOOLEAN_NON_LATCHING | SINGLE_ASSIGNMENT }, { OTHER_FUNCTION_OBJECT_ID, BOOLEAN_NON_LATCHING | SINGLE_ASSIGNMENT } },
+	                  { { INPUT_OBJECT_ID, BOOLEAN_NON_LATCHING }, { OTHER_INPUT_OBJECT_ID, BOOLEAN_NON_LATCHING } }));
+	ASSERT_TRUE(send_empty_preferred_assignment());
+	const auto functions = get_working_set(implement);
+	const auto inputs = get_working_set(inputUnit);
+	ASSERT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::Allowed, server->assign_auxiliary_function(functions, FUNCTION_OBJECT_ID, inputs, INPUT_OBJECT_ID));
+	ASSERT_TRUE(answer_assignment_of_the_input(assignmentCommand));
+	events.clear();
+
+	// The operator moves the function to the other input and gives its input to the other function
+	ASSERT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::Allowed, server->assign_auxiliary_function(functions, FUNCTION_OBJECT_ID, inputs, OTHER_INPUT_OBJECT_ID));
+	ASSERT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::Allowed, server->assign_auxiliary_function(functions, OTHER_FUNCTION_OBJECT_ID, inputs, INPUT_OBJECT_ID));
+	ASSERT_TRUE(read_assignment_command(removal));
+	receive_status_enable_response(OTHER_INPUT_OBJECT_ID, true);
+	receive_assignment_response(FUNCTION_OBJECT_ID);
+	ASSERT_TRUE(read_assignment_command(move));
+	// The implement refuses the new input, but it already gave up the old one
+	receive_assignment_response(FUNCTION_OBJECT_ID, 0x01);
+	ASSERT_TRUE(read_assignment_command(otherAssignment));
+	receive_assignment_response(OTHER_FUNCTION_OBJECT_ID);
+	run_server_update();
+
+	// First the removal from the input it leaves, not stored as preferred (ISO 11783-6 J.7.5)
+	ASSERT_EQ(14U, removal.size());
+	EXPECT_EQ(0x80 | 0x1F, removal.at(9));
+	EXPECT_EQ(0xFF, removal.at(10));
+	EXPECT_EQ(0xFF, removal.at(11));
+	EXPECT_EQ(FUNCTION_OBJECT_ID, removal.at(12) | (removal.at(13) << 8));
+	// Then the operator's new assignment, stored as preferred
+	EXPECT_EQ(BOOLEAN_NON_LATCHING, move.at(9));
+	EXPECT_EQ(OTHER_INPUT_OBJECT_ID, move.at(10) | (move.at(11) << 8));
+	EXPECT_EQ(FUNCTION_OBJECT_ID, move.at(12) | (move.at(13) << 8));
+	// Only then the other function gets the input
+	EXPECT_EQ(INPUT_OBJECT_ID, otherAssignment.at(10) | (otherAssignment.at(11) << 8));
+	EXPECT_EQ(OTHER_FUNCTION_OBJECT_ID, otherAssignment.at(12) | (otherAssignment.at(13) << 8));
+
+	std::size_t functionsOnTheInput = 0;
+	for (const auto &assignment : server->get_auxiliary_assignments())
+	{
+		if ((inputs == assignment.inputWorkingSet) && (INPUT_OBJECT_ID == assignment.inputObjectID) && (!assignment.hasFailed))
+		{
+			functionsOnTheInput++;
+			EXPECT_EQ(OTHER_FUNCTION_OBJECT_ID, assignment.functionObjectID);
+			EXPECT_TRUE(assignment.isAcknowledged);
+		}
+	}
+	EXPECT_EQ(1U, functionsOnTheInput);
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, PreferredAssignmentCanSwapTheInputsOfTwoSingleAssignmentFunctions)
+{
+	constexpr std::uint16_t OTHER_FUNCTION_OBJECT_ID = 21;
+	constexpr std::uint16_t OTHER_INPUT_OBJECT_ID = 11;
+	CANMessageFrame response = {};
+	std::vector<std::vector<std::uint8_t>> commands(4);
+	ASSERT_TRUE(start(0x61,
+	                  0xED,
+	                  0xEE,
+	                  { { FUNCTION_OBJECT_ID, BOOLEAN_NON_LATCHING | SINGLE_ASSIGNMENT }, { OTHER_FUNCTION_OBJECT_ID, BOOLEAN_NON_LATCHING | SINGLE_ASSIGNMENT } },
+	                  { { INPUT_OBJECT_ID, BOOLEAN_NON_LATCHING }, { OTHER_INPUT_OBJECT_ID, BOOLEAN_NON_LATCHING } }));
+	const auto inputUnitName = inputUnit->get_NAME().get_full_name();
+	ASSERT_TRUE(send_preferred_assignment(preferred_assignment_command(inputUnitName, MODEL_IDENTIFICATION_CODE, { { FUNCTION_OBJECT_ID, INPUT_OBJECT_ID }, { OTHER_FUNCTION_OBJECT_ID, OTHER_INPUT_OBJECT_ID } }), response));
+	run_server_update();
+	receive_status_enable_response(INPUT_OBJECT_ID, true);
+	receive_status_enable_response(OTHER_INPUT_OBJECT_ID, true);
+	for (std::size_t i = 0; i < 2; i++)
+	{
+		std::vector<std::uint8_t> assignmentCommand;
+		ASSERT_TRUE(read_assignment_command(assignmentCommand));
+		receive_assignment_response(static_cast<std::uint16_t>(assignmentCommand.at(12) | (assignmentCommand.at(13) << 8)));
+	}
+	events.clear();
+
+	ASSERT_TRUE(send_preferred_assignment(preferred_assignment_command(inputUnitName, MODEL_IDENTIFICATION_CODE, { { FUNCTION_OBJECT_ID, OTHER_INPUT_OBJECT_ID }, { OTHER_FUNCTION_OBJECT_ID, INPUT_OBJECT_ID } }), response));
+	for (auto &command : commands)
+	{
+		ASSERT_TRUE(read_assignment_command(command));
+		receive_assignment_response(static_cast<std::uint16_t>(command.at(12) | (command.at(13) << 8)));
+	}
+	run_server_update();
+
+	// The old assignments that the command replaces are no conflict (ISO 11783-6 J.5 step 6)
+	EXPECT_EQ(0x00, response.data[1]);
+	for (const auto &event : events)
+	{
+		EXPECT_NE(VirtualTerminalServer::AuxiliaryAssignmentEvent::Removed, event.second);
+	}
+	// Both functions give up their inputs before either gets the other one (ISO 11783-6 J.7.5)
+	EXPECT_EQ(0x1F, commands.at(0).at(9) & 0x1F);
+	EXPECT_EQ(0x1F, commands.at(1).at(9) & 0x1F);
+	EXPECT_NE(commands.at(0).at(12), commands.at(1).at(12));
+	for (std::size_t i = 2; i < commands.size(); i++)
+	{
+		const std::uint16_t functionObjectID = static_cast<std::uint16_t>(commands.at(i).at(12) | (commands.at(i).at(13) << 8));
+		const std::uint16_t inputObjectID = static_cast<std::uint16_t>(commands.at(i).at(10) | (commands.at(i).at(11) << 8));
+		EXPECT_EQ(FUNCTION_OBJECT_ID == functionObjectID ? OTHER_INPUT_OBJECT_ID : INPUT_OBJECT_ID, inputObjectID);
+	}
+	for (const auto &assignment : server->get_auxiliary_assignments())
+	{
+		EXPECT_EQ(FUNCTION_OBJECT_ID == assignment.functionObjectID ? OTHER_INPUT_OBJECT_ID : INPUT_OBJECT_ID, assignment.inputObjectID);
+		EXPECT_TRUE(assignment.isAcknowledged);
+		EXPECT_FALSE(assignment.hasFailed);
+	}
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, UnansweredAssignmentDisablesTheInput)
+{
+	CANMessageFrame enableCommand = {};
+	CANMessageFrame frame = {};
+	bool isDisabled = false;
+	ASSERT_TRUE(start(0x62, 0xEF, 0xF0));
+	ASSERT_TRUE(send_empty_preferred_assignment());
+	ASSERT_EQ(VirtualTerminalServer::AuxiliaryAssignmentResult::Allowed, server->assign_auxiliary_function(get_working_set(implement), FUNCTION_OBJECT_ID, get_working_set(inputUnit), INPUT_OBJECT_ID));
+	ASSERT_TRUE(read_command(inputUnit, 0x25, enableCommand));
+	receive_status_enable_response(INPUT_OBJECT_ID, true);
+	testPlugin.clear_queue();
+	advance_time(7000);
+	while (testPlugin.read_frame(frame, 10))
+	{
+		isDisabled = isDisabled ||
+		  ((0xE6 == get_pdu_format(frame)) && (inputUnit->get_address() == static_cast<std::uint8_t>(frame.identifier >> 8)) && (0x25 == frame.data[0]) && (0x00 == frame.data[3]));
+	}
+
+	// As for a rejected assignment, the input of a function that is not available is disabled (ISO 11783-6 J.6 rule 9)
+	EXPECT_TRUE(server->get_auxiliary_assignments().front().hasFailed);
+	EXPECT_TRUE(isDisabled);
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, SilentInputUnitWithoutAssignmentsIsNoLongerReady)
+{
+	CANMessageFrame response = {};
+	ASSERT_TRUE(start(0x63, 0xF1, 0xF2));
+	ASSERT_TRUE(get_working_set(inputUnit)->get_is_auxiliary_input_ready());
+	advance_time(400, false);
+	const bool isReadyAfterSilence = get_working_set(inputUnit)->get_is_auxiliary_input_ready();
+	// A Preferred Assignment to its inputs is not accepted until it reports Ready again (ISO 11783-6 J.7.10)
+	ASSERT_TRUE(send_preferred_assignment(preferred_assignment_of_the_input(), response));
+
+	EXPECT_FALSE(isReadyAfterSilence);
+	EXPECT_NE(0x00, response.data[1]);
+	EXPECT_TRUE(server->get_auxiliary_assignments().empty() || (nullptr == server->get_auxiliary_assignments().front().inputWorkingSet));
+}
+
 TEST_F(VirtualTerminalServerAuxiliaryControlTest, PreferredAssignmentAcceptedByTheApplicationIsStored)
 {
 	CANMessageFrame response = {};
