@@ -465,8 +465,10 @@ namespace isobus
 			CANIdentifier::CANPriority priority; ///< The CAN priority of the message
 			TransmitCompleteCallback transmitCompleteCallback; ///< The callback for when the message is sent or fails to send
 			void *parentPointer; ///< The context of the callback
+			std::uint32_t firstFailedSendTimestamp_ms; ///< When sending it after the silence failed first, 0 while it has not failed yet
 		};
 		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< The number of messages that can be held back, sending more fails
+		static constexpr std::uint32_t DEFERRED_MESSAGE_RETRY_MS = 1000; ///< How long a held back message that could not be sent after the silence is tried again
 		std::vector<DeferredMessage> deferredMessages; ///< Messages held back during the silence after an address claim
 		Mutex deferredMessagesMutex; ///< Protects deferredMessages
 

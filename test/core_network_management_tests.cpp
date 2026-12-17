@@ -10,6 +10,7 @@
 #include "isobus/isobus/can_partnered_control_function.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -2608,6 +2609,54 @@ TEST_F(CoreTest, HeldBackMessagesOfADeactivatedControlFunctionAreDropped)
 	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 10);
 	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x18FF0092));
 
+	CANHardwareInterface::stop();
+}
+
+static void count_transmit_results(std::uint32_t,
+                                   std::uint32_t,
+                                   std::shared_ptr<InternalControlFunction>,
+                                   std::shared_ptr<ControlFunction>,
+                                   bool successful,
+                                   void *parent)
+{
+	auto results = static_cast<std::array<std::uint32_t, 2> *>(parent);
+	(*results)[successful ? 0 : 1]++;
+}
+
+TEST_F(CoreTest, HeldBackBroadcastsOfOneSourceAreAllSentAfterTheSilence)
+{
+	// Two multi-packet broadcasts of one source held back during the silence: the second
+	// can only start when the BAM of the first is done (ISO 11783-3), so it is tried again
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x93, time_source);
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::array<std::uint8_t, 20> data = {};
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+	data[0] = 1;
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF01, data.data(), data.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+
+	std::uint32_t announcements = 0;
+	CANMessageFrame frame;
+	for (std::uint32_t i = 0; i < 900; i++)
+	{
+		time_source.update_for_ms(1);
+		while (!plugin.get_queue_empty())
+		{
+			plugin.read_frame(frame);
+			if ((0x1CECFF93 == frame.identifier) && (0x20 == frame.data[0]))
+			{
+				announcements++;
+			}
+		}
+	}
+	EXPECT_EQ(2u, announcements);
+	EXPECT_EQ(2u, results[0]);
+	EXPECT_EQ(0u, results[1]);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 	CANHardwareInterface::stop();
 }
 

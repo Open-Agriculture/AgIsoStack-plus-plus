@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -219,7 +220,8 @@ namespace isobus
 					                             destinationControlFunction,
 					                             priority,
 					                             transmitCompleteCallback,
-					                             parentPointer });
+					                             parentPointer,
+					                             0 });
 					retVal = true;
 				}
 			}
@@ -307,8 +309,10 @@ namespace isobus
 		}
 
 		// Sent unlocked, as sending can call the transmit complete callback
-		for (const auto &message : messagesToSend)
+		std::vector<DeferredMessage> messagesToRetry;
+		for (auto &message : messagesToSend)
 		{
+			bool failed = false;
 			if (!send_can_message(message.parameterGroupNumber,
 			                      message.data.data(),
 			                      static_cast<std::uint32_t>(message.data.size()),
@@ -316,8 +320,26 @@ namespace isobus
 			                      message.destination,
 			                      message.priority,
 			                      message.transmitCompleteCallback,
-			                      message.parentPointer) &&
-			    (nullptr != message.transmitCompleteCallback))
+			                      message.parentPointer))
+			{
+				// E.g. a transport session of the same source is still busy with the message
+				// held back before this one: try again on the next update, for a limited time.
+				if (0 == message.firstFailedSendTimestamp_ms)
+				{
+					message.firstFailedSendTimestamp_ms = SystemTiming::get_timestamp_ms();
+				}
+				if ((!message.source->holds_address()) ||
+				    SystemTiming::time_expired_ms(message.firstFailedSendTimestamp_ms, DEFERRED_MESSAGE_RETRY_MS))
+				{
+					failed = true;
+				}
+				else
+				{
+					messagesToRetry.push_back(std::move(message));
+				}
+			}
+
+			if (failed && (nullptr != message.transmitCompleteCallback))
 			{
 				message.transmitCompleteCallback(message.parameterGroupNumber,
 				                                 static_cast<std::uint32_t>(message.data.size()),
@@ -326,6 +348,15 @@ namespace isobus
 				                                 false,
 				                                 message.parentPointer);
 			}
+		}
+
+		if (!messagesToRetry.empty())
+		{
+			// In front of the messages held back since, so the order of the messages is kept
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			deferredMessages.insert(deferredMessages.begin(),
+			                        std::make_move_iterator(messagesToRetry.begin()),
+			                        std::make_move_iterator(messagesToRetry.end()));
 		}
 	}
 
