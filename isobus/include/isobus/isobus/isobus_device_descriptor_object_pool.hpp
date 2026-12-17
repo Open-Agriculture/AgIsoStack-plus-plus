@@ -166,10 +166,28 @@ namespace isobus
 		/// @returns `true` if the object pool was generated and is valid, otherwise `false`.
 		bool generate_binary_object_pool(std::vector<std::uint8_t> &resultantPool);
 
-		/// Constructs a ISOXML formatted TASKDATA.xml file inside a string using the objects that were previously added.
+		/// @brief Constructs an ISOXML formatted TASKDATA.xml file inside a string, with this device as its only content
+		/// @details The file always follows version 3.3 of the ISO 11783-10 task file schema, also for a version 4 pool. So the extended
+		/// structure label and the control source property are left out.
 		/// @param[in,out] resultantString The XML representation of the DDOP, or an empty string if this function returns false
+		/// @param[in] managementSoftwareManufacturer The manufacturer of the program that writes the file, UTF-8, 32 characters max. The schema requires the attribute but lets it be empty.
+		/// @param[in] managementSoftwareVersion The version of the program that writes the file, UTF-8, 32 characters max. The schema requires the attribute but lets it be empty.
 		/// @returns `true` if the object pool was generated and is valid, otherwise `false`.
-		bool generate_task_data_iso_xml(std::string &resultantString);
+		bool generate_task_data_iso_xml(std::string &resultantString,
+		                                const std::string &managementSoftwareManufacturer = "",
+		                                const std::string &managementSoftwareVersion = "");
+
+		/// @brief Constructs only the `DVC` element of this device, so that a task controller can write several devices, tasks and totals into one ISOXML file
+		/// @details It follows the same schema as generate_task_data_iso_xml(). The IDs are part of the contract, because tasks and totals
+		/// refer to them: the device is `DVC-<deviceNumber>`, and its device elements are `DET-<deviceNumber * 10000 + element number>`.
+		/// For example, element 3 of device 1 is `DET-10003`. A file written by a task controller needs `DataTransferOrigin="2"`,
+		/// `TaskControllerManufacturer` and `TaskControllerVersion` in its `ISO11783_TaskData` element.
+		/// @note This does not call validate(), so a pool from an implement is still exported when it breaks a rule. Text over 32
+		/// characters is shortened and 0xFF in a label becomes 0xFE, but other values that validate() rejects may not follow the schema.
+		/// @param[in,out] resultantString The `DVC` element followed by a line feed, or an empty string if this function returns false
+		/// @param[in] deviceNumber The number of the device in the file, starting at 1, because 0 is reserved
+		/// @returns `true` if the element was generated, or `false` if the device number is 0, the pool has no device object, or an element number is above 4095 or used twice
+		bool generate_device_iso_xml(std::string &resultantString, std::uint16_t deviceNumber);
 
 		/// @brief Gets an object from the DDOP that corresponds to a certain object ID
 		/// @param[in] objectID The ID of the object to get

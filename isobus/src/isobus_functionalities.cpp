@@ -940,16 +940,18 @@ namespace isobus
 		timFunctionality.serializedValue.at(TIM_AUX_VALVE_COUNT_BYTE_INDEX) = valveCount;
 	}
 
-	void ControlFunctionFunctionalities::set_reply_destination(std::shared_ptr<ControlFunction> destination)
+	void ControlFunctionFunctionalities::add_reply_destination(std::shared_ptr<ControlFunction> destination)
 	{
 		LOCK_GUARD(Mutex, functionalitiesMutex);
-		replyDestination = destination;
-	}
-
-	std::shared_ptr<ControlFunction> ControlFunctionFunctionalities::get_reply_destination()
-	{
-		LOCK_GUARD(Mutex, functionalitiesMutex);
-		return replyDestination;
+		if (nullptr == destination)
+		{
+			globalReplyPending = true;
+		}
+		else if (pendingReplyDestinations.end() == std::find(pendingReplyDestinations.begin(), pendingReplyDestinations.end(), destination))
+		{
+			// Each requester gets its own reply, also when a second request comes before the first one is answered
+			pendingReplyDestinations.push_back(destination);
+		}
 	}
 
 	bool ControlFunctionFunctionalities::pgn_request_handler(std::uint32_t parameterGroupNumber,
@@ -968,7 +970,7 @@ namespace isobus
 			acknowledge = false;
 			// ISO 11783-3: a reply that needs the transport protocol goes to the requester of a destination-specific
 			// request, and to the global address (BAM) for a global one
-			targetInterface->set_reply_destination((nullptr != destinationControlFunction) ? requestingControlFunction : nullptr);
+			targetInterface->add_reply_destination((nullptr != destinationControlFunction) ? requestingControlFunction : nullptr);
 			targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
 			retVal = true;
 		}
@@ -983,21 +985,61 @@ namespace isobus
 
 		if (static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage) == flag)
 		{
-			std::shared_ptr<ControlFunction> destination = targetInterface->get_reply_destination();
-
 			std::vector<std::uint8_t> messageBuffer;
 			targetInterface->get_message_content(messageBuffer);
+			const auto parameterGroupNumber = static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities);
 
-			// A single frame of this PDU2 message always goes to the global address
+			auto &replyMutex = targetInterface->functionalitiesMutex;
+			LOCK_GUARD(Mutex, replyMutex);
 			if (messageBuffer.size() <= CAN_DATA_LENGTH)
 			{
-				destination = nullptr;
+				// A single frame of this PDU2 message always goes to the global address, which answers every requester
+				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+				                                                                    messageBuffer.data(),
+				                                                                    messageBuffer.size(),
+				                                                                    targetInterface->myControlFunction);
+				if (transmitSuccessful)
+				{
+					targetInterface->globalReplyPending = false;
+					targetInterface->pendingReplyDestinations.clear();
+				}
 			}
-			transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities),
-			                                                                    messageBuffer.data(),
-			                                                                    messageBuffer.size(),
-			                                                                    targetInterface->myControlFunction,
-			                                                                    destination);
+			else
+			{
+				if (targetInterface->globalReplyPending)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+					                                                   messageBuffer.data(),
+					                                                   messageBuffer.size(),
+					                                                   targetInterface->myControlFunction))
+					{
+						targetInterface->globalReplyPending = false;
+					}
+					else
+					{
+						transmitSuccessful = false;
+					}
+				}
+
+				auto &destinations = targetInterface->pendingReplyDestinations;
+				for (auto destination = destinations.begin(); destination != destinations.end();)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+					                                                   messageBuffer.data(),
+					                                                   messageBuffer.size(),
+					                                                   targetInterface->myControlFunction,
+					                                                   *destination))
+					{
+						destination = destinations.erase(destination);
+					}
+					else
+					{
+						// E.g. a transport session to this requester is still busy: retried on the next update
+						transmitSuccessful = false;
+						++destination;
+					}
+				}
+			}
 		}
 
 		if (!transmitSuccessful)
