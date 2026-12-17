@@ -264,7 +264,6 @@ namespace isobus
 					lastError.clear();
 				}
 				reconnecting = false;
-				connectionWorked = true;
 				LOG_INFO("[ProemionCANLink] Reconnected to " + ipAddress + ":" + std::to_string(tcpPort));
 				return;
 			}
@@ -495,7 +494,6 @@ namespace isobus
 		}
 
 		keepConnected = true;
-		connectionWorked = true;
 		LOG_INFO("[ProemionCANLink] Connected to " + ipAddress + ":" + std::to_string(tcpPort));
 	}
 
@@ -503,7 +501,6 @@ namespace isobus
 	{
 		keepConnected = false;
 		reconnecting = false;
-		connectionWorked = false;
 		disconnect();
 	}
 
@@ -1054,9 +1051,9 @@ namespace isobus
 
 		if (socketFd < 0)
 		{
-			// Once a connection which worked is lost, frames are dropped until it is back, so they do not reach the bus
-			// late when it is. Before the first connection they are kept, so the address claim is still sent.
-			return connectionWorked;
+			// The interface is only valid without a socket while a connection which worked is made again. Frames are
+			// dropped until it is back, so they do not reach the bus late when it is.
+			return true;
 		}
 
 		if (canFrame.dataLength > 8)
