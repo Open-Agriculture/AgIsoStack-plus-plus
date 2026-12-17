@@ -34,6 +34,18 @@ TEST_F(SystemTimingTest, NextPeriodStartsNowAfterTwoPeriodsWithoutAMessage)
 	EXPECT_EQ(10000U, SystemTiming::get_next_period_start_ms(10000, 0));
 }
 
+TEST_F(SystemTimingTest, NextPeriodStartsNowWhenTheMessageWasLaterThanTheMaximumLateness)
+{
+	time_source.set_time_ms(10000);
+	// Due at 9901 and sent 99 ms late: the grid stays, the next message is due at 10901
+	EXPECT_EQ(9901U, SystemTiming::get_next_period_start_ms(8901, 1000, 100));
+	// Due at 9900 and sent 100 ms late: the next message is due 1000 ms from now
+	EXPECT_EQ(10000U, SystemTiming::get_next_period_start_ms(8900, 1000, 100));
+	EXPECT_EQ(10000U, SystemTiming::get_next_period_start_ms(8001, 1000, 100));
+	// Without a maximum lateness the grid stays for up to one period of lateness
+	EXPECT_EQ(9001U, SystemTiming::get_next_period_start_ms(8001, 1000));
+}
+
 TEST_F(SystemTimingTest, NextPeriodStartHandlesTimestampRolloverAndLongPeriods)
 {
 	time_source.set_time_ms(100);

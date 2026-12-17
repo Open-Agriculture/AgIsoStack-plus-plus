@@ -6510,8 +6510,9 @@ namespace isobus
 		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
-			// On a fixed grid, so the period does not grow by the latency of each update() call
-			statusMessageTimestamp_ms = isobus::SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS);
+			// On a fixed grid, so the period does not grow by the latency of each update() call. A status message more than
+			// a tenth of a period late restarts the grid, or the next one would follow it after less than 0.9 s
+			statusMessageTimestamp_ms = isobus::SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS, STATUS_MESSAGE_INTERVAL_MS / 10);
 		}
 
 		struct ParsedWorkingSet
