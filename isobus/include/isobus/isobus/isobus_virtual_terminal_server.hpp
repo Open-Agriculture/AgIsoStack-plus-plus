@@ -1643,11 +1643,14 @@ namespace isobus
 		struct AuxiliaryFunctionState
 		{
 			AuxiliaryAssignment assignment; ///< The assignment the server is making
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> releasedInputWorkingSet; ///< The working set of an input the function's working set may still use, nullptr if none
+			std::uint16_t releasedInputObjectID = NULL_OBJECT_ID; ///< That input's object ID, kept in use until a removal is acknowledged
 			std::uint32_t commandTimestamp_ms = 0; ///< When the last command was sent
 			std::uint8_t functionType = REMOVE_ASSIGNMENT_FUNCTION_TYPE; ///< The function type to send, cached from the object pool
 			std::uint8_t attempts = 0; ///< Commands sent for the current assignment
 			bool isAwaitingResponse = false; ///< True while a command is unanswered
 			bool isChangedWhileAwaitingResponse = false; ///< True if the unanswered command is outdated
+			bool isRemovalOfReleasedInput = false; ///< True if the unanswered command removes the released input
 		};
 
 		/// @brief The progress of enabling or disabling one Auxiliary Input
@@ -1719,12 +1722,23 @@ namespace isobus
 		/// @param[in] inputWorkingSet The working set of the input
 		/// @param[in] inputObjectID The Auxiliary Input object ID
 		/// @param[in] isMadeByOperator True to also apply the operator-only rules
+		/// @param[in] replacedFunctionObjectIDs Functions of functionWorkingSet whose assignments are being replaced, so they are no conflict
 		/// @returns Allowed, or why it cannot be assigned
 		AuxiliaryAssignmentResult check_auxiliary_assignment_locked(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &functionWorkingSet,
 		                                                            std::uint16_t functionObjectID,
 		                                                            const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet,
 		                                                            std::uint16_t inputObjectID,
-		                                                            bool isMadeByOperator) const;
+		                                                            bool isMadeByOperator,
+		                                                            const std::vector<std::uint16_t> &replacedFunctionObjectIDs = {}) const;
+
+		/// @brief Checks if a function other than the given one still waits for its working set to give up an input
+		/// @param[in] state The function that wants to use the input
+		/// @param[in] inputWorkingSet The working set of the input
+		/// @param[in] inputObjectID The Auxiliary Input object ID
+		/// @returns true if another function's working set may still use the input
+		bool get_is_auxiliary_input_released_by_other_function_locked(const AuxiliaryFunctionState &state,
+		                                                              const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet,
+		                                                              std::uint16_t inputObjectID) const;
 
 		/// @brief Returns the progress of an Auxiliary Function's assignment, adding it if new
 		/// @param[in] functionWorkingSet The working set of the function
