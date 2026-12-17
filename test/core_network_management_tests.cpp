@@ -2611,6 +2611,41 @@ TEST_F(CoreTest, HeldBackMessagesOfADeactivatedControlFunctionAreDropped)
 	CANHardwareInterface::stop();
 }
 
+TEST_F(CoreTest, DeactivatedControlFunctionSendsNothing)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	const auto internalECU = claim_address_now(0x53, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB2, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	const auto externalECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB2);
+	ASSERT_NE(nullptr, externalECU);
+
+	// Leave a transport protocol session waiting for its second Clear To Send
+	const std::array<std::uint8_t, 14> longData = {};
+	ASSERT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, longData.data(), longData.size(), internalECU, externalECU));
+	time_source.update_for_ms(2);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x1CEC53B2, { 0x11, 1, 1, 0xFF, 0xFF, 0x00, 0xEF, 0x00 }));
+	time_source.update_for_ms(2);
+	ASSERT_EQ(1u, count_frames_with_identifier(plugin, 0x1CEBB253));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	EXPECT_FALSE(internalECU->get_address_valid());
+
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_FALSE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, externalECU));
+	time_source.update_for_ms(2);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x18EFB253));
+
+	// The session must not end with a timeout abort (T3 is 1250 ms)
+	time_source.update_for_ms(1300);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x1CECB253));
+
+	CANHardwareInterface::stop();
+}
+
 static void count_received_message(const CANMessage &, void *parent)
 {
 	(*static_cast<std::uint32_t *>(parent))++;

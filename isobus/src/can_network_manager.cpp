@@ -497,6 +497,9 @@ namespace isobus
 		LOG_DEBUG("[NM]: %s control function at address '%d' is deactivated.",
 		          controlFunction->get_type_string().c_str(),
 		          controlFunction->get_address());
+
+		// The application and open sessions can still hold it, and sending only checks the address
+		controlFunction->address = NULL_CAN_ADDRESS;
 	}
 
 	void CANNetworkManager::add_control_function_status_change_callback(ControlFunctionStateCallback callback)
