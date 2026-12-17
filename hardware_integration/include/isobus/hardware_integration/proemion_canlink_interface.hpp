@@ -81,6 +81,8 @@ namespace isobus
 		bool get_is_valid() const override;
 
 		/// @brief Opens the TCP connection and configures the CAN bitrate to 250 kbit/s
+		/// @details If the device can't be reached or configured, the interface stays invalid and get_last_error() says why.
+		/// Once a connection has worked, a lost connection is made again in the background.
 		void open() override;
 
 		/// @brief Closes the TCP connection and stops reconnecting
@@ -97,7 +99,7 @@ namespace isobus
 		bool write_frame(const CANMessageFrame &canFrame) override;
 
 		/// @brief Returns why the connection last failed, suitable to show to the user
-		/// @returns A description of the last failure, or an empty string if there is none
+		/// @returns A description of the last failure, or an empty string if there is none or a lost connection was made again
 		std::string get_last_error() const override;
 
 		/// @brief Changes the device address. Only takes effect the next time the interface is opened.
@@ -312,10 +314,8 @@ namespace isobus
 
 		std::atomic<bool> keepConnected{ false }; ///< Whether the connection was opened successfully and not closed since, so a loss should be recovered from
 		std::atomic<bool> reconnecting{ false }; ///< Whether a working connection was lost and is being made again
-		std::atomic<bool> connectionWorked{ false }; ///< Whether a connection was made and set up since the interface was opened, after which frames are dropped while it is lost
 		int reconnectDelayMs = FIRST_RECONNECT_DELAY_MS; ///< How long to wait after the next failed attempt to reconnect
 		std::chrono::steady_clock::time_point nextReconnectAt; ///< When to try reconnecting next
-		bool lastConnectMayBeTemporary = false; ///< Whether the last connection attempt failed because the device could not be found or did not answer
 
 		/**
 		 * @brief transmitMutex Mutex for CAN transmission, also held while the socket is closed
