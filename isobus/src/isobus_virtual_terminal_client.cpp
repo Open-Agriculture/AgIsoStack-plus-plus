@@ -32,6 +32,47 @@ namespace isobus
 	static thread_local const VirtualTerminalClient *workerThreadOwner = nullptr;
 #endif
 
+	constexpr std::size_t CHILD_REFERENCE_LENGTH = 6; ///< ID, X, Y
+
+	/// @brief Layout of a list of positioned child objects in an object pool
+	struct ChildListLayout
+	{
+		std::size_t countOffset; ///< Offset of the child count
+		std::size_t childrenOffset; ///< Offset of the first child, or zero for an object without a list
+		bool designator; ///< Whether this object starts a designator
+	};
+
+	/// @brief Locates the child references used for both designator lookup and position scaling
+	/// @param[in] type The parent object type
+	/// @returns The child list layout, with zero offsets for types without positioned children
+	static ChildListLayout get_child_list_layout(VirtualTerminalObjectType type)
+	{
+		switch (type)
+		{
+			case VirtualTerminalObjectType::WorkingSet:
+				return { 7, 10, true };
+			case VirtualTerminalObjectType::Key:
+				return { 5, 7, true };
+			case VirtualTerminalObjectType::AuxiliaryFunctionType1:
+			case VirtualTerminalObjectType::AuxiliaryFunctionType2:
+			case VirtualTerminalObjectType::AuxiliaryInputType2:
+				return { 5, 6, true };
+			case VirtualTerminalObjectType::AuxiliaryInputType1:
+				return { 6, 7, true };
+			case VirtualTerminalObjectType::DataMask:
+				return { 6, 8, false };
+			case VirtualTerminalObjectType::AlarmMask:
+			case VirtualTerminalObjectType::Container:
+				return { 8, 10, false };
+			case VirtualTerminalObjectType::Button:
+				return { 11, 13, false };
+			case VirtualTerminalObjectType::Animation:
+				return { 15, 17, false };
+			default:
+				return { 0, 0, false };
+		}
+	}
+
 	/// @brief Pads a version label with spaces, or truncates it, to the label length a version command uses
 	/// @param[in] versionLabel The object pool version label
 	/// @returns The label as sent in a version command
@@ -854,7 +895,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(xPosition >> 8),
 			                                         static_cast<std::uint8_t>(yPosition & 0xFF),
 			                                         static_cast<std::uint8_t>(yPosition >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_move_graphics_cursor(std::uint16_t objectID, std::int16_t xOffset, std::int16_t yOffset)
@@ -867,7 +908,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(xOffset >> 8),
 			                                         static_cast<std::uint8_t>(yOffset & 0xFF),
 			                                         static_cast<std::uint8_t>(yOffset >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_set_foreground_colour(std::uint16_t objectID, std::uint8_t colour)
@@ -880,7 +921,7 @@ namespace isobus
 			                                         0xFF,
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_set_background_colour(std::uint16_t objectID, std::uint8_t colour)
@@ -893,7 +934,7 @@ namespace isobus
 			                                         0xFF,
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_set_line_attributes_object_id(std::uint16_t objectID, std::uint16_t lineAttributesObjectID)
@@ -906,7 +947,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(lineAttributesObjectID >> 8),
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_set_fill_attributes_object_id(std::uint16_t objectID, std::uint16_t fillAttributesObjectID)
@@ -919,7 +960,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(fillAttributesObjectID >> 8),
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_set_font_attributes_object_id(std::uint16_t objectID, std::uint16_t fontAttributesObjectID)
@@ -932,7 +973,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(fontAttributesObjectID >> 8),
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_erase_rectangle(std::uint16_t objectID, std::uint16_t width, std::uint16_t height)
@@ -945,7 +986,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(width >> 8),
 			                                         static_cast<std::uint8_t>(height & 0xFF),
 			                                         static_cast<std::uint8_t>(height >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_draw_point(std::uint16_t objectID, std::int16_t xOffset, std::int16_t yOffset)
@@ -958,7 +999,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(xOffset >> 8),
 			                                         static_cast<std::uint8_t>(yOffset & 0xFF),
 			                                         static_cast<std::uint8_t>(yOffset >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_draw_line(std::uint16_t objectID, std::int16_t xOffset, std::int16_t yOffset)
@@ -971,7 +1012,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(xOffset >> 8),
 			                                         static_cast<std::uint8_t>(yOffset & 0xFF),
 			                                         static_cast<std::uint8_t>(yOffset >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_draw_rectangle(std::uint16_t objectID, std::uint16_t width, std::uint16_t height)
@@ -984,7 +1025,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(width >> 8),
 			                                         static_cast<std::uint8_t>(height & 0xFF),
 			                                         static_cast<std::uint8_t>(height >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_draw_closed_ellipse(std::uint16_t objectID, std::uint16_t width, std::uint16_t height)
@@ -997,7 +1038,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(width >> 8),
 			                                         static_cast<std::uint8_t>(height & 0xFF),
 			                                         static_cast<std::uint8_t>(height >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_draw_polygon(std::uint16_t objectID, std::uint8_t numberOfPoints, const std::int16_t *listOfXOffsetsRelativeToCursor, const std::int16_t *listOfYOffsetsRelativeToCursor)
@@ -1024,7 +1065,7 @@ namespace isobus
 				buffer[7 + (4 * i)] = static_cast<std::uint8_t>(listOfYOffsetsRelativeToCursor[i] & 0xFF);
 				buffer[8 + (4 * i)] = static_cast<std::uint8_t>((listOfYOffsetsRelativeToCursor[i] >> 8) & 0xFF);
 			}
-			retVal = queue_command(buffer, true);
+			retVal = queue_command(buffer);
 		}
 		return retVal;
 	}
@@ -1051,7 +1092,7 @@ namespace isobus
 			{
 				buffer.push_back(0xFF); // Pad short text to minimum message length
 			}
-			retVal = queue_command(buffer, true);
+			retVal = queue_command(buffer);
 		}
 		return retVal;
 	}
@@ -1066,7 +1107,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(xAttribute >> 8),
 			                                         static_cast<std::uint8_t>(yAttribute & 0xFF),
 			                                         static_cast<std::uint8_t>(yAttribute >> 8) };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_zoom_viewport(std::uint16_t objectID, float zoom)
@@ -1088,7 +1129,7 @@ namespace isobus
 			                                         floatBytes[1],
 			                                         floatBytes[2],
 			                                         floatBytes[3] };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_pan_and_zoom_viewport(std::uint16_t objectID, std::int16_t xAttribute, std::int16_t yAttribute, float zoom)
@@ -1114,7 +1155,7 @@ namespace isobus
 			                                         floatBytes[1],
 			                                         floatBytes[2],
 			                                         floatBytes[3] };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_change_viewport_size(std::uint16_t objectID, std::uint16_t width, std::uint16_t height)
@@ -1133,7 +1174,7 @@ namespace isobus
 				                                         static_cast<std::uint8_t>(width >> 8),
 				                                         static_cast<std::uint8_t>(height & 0xFF),
 				                                         static_cast<std::uint8_t>(height >> 8) };
-			retVal = queue_command(buffer, true);
+			retVal = queue_command(buffer);
 		}
 		return retVal;
 	}
@@ -1148,7 +1189,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(objectID >> 8),
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_copy_canvas_to_picture_graphic(std::uint16_t graphicsContextObjectID, std::uint16_t objectID)
@@ -1161,7 +1202,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(objectID >> 8),
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_copy_viewport_to_picture_graphic(std::uint16_t graphicsContextObjectID, std::uint16_t objectID)
@@ -1174,7 +1215,7 @@ namespace isobus
 			                                         static_cast<std::uint8_t>(objectID >> 8),
 			                                         0xFF,
 			                                         0xFF };
-		return queue_command(buffer, true);
+		return queue_command(buffer);
 	}
 
 	bool VirtualTerminalClient::send_get_attribute_value(std::uint16_t objectID, std::uint8_t attributeID)
@@ -1803,6 +1844,9 @@ namespace isobus
 
 					if (firstTimeInState)
 					{
+						// A transfer from an earlier connection may still run
+						waitingForPreviousTransfer = true;
+
 						if (get_any_pool_needs_scaling())
 						{
 							// Scale object pools before upload.
@@ -1812,6 +1856,19 @@ namespace isobus
 								break;
 							}
 						}
+					}
+
+					// A reset doesn't end a transfer that is still running. Its data would come from the pool we upload
+					// next and its result would be taken as that pool's, so wait for it to end.
+					if (waitingForPreviousTransfer)
+					{
+						if (get_is_transfer_to_vt_in_progress())
+						{
+							break;
+						}
+						// A session reports its result before it ends, so the result is already here
+						waitingForPreviousTransfer = false;
+						currentObjectPoolState = CurrentObjectPoolUploadState::Uninitialized;
 					}
 
 					for (std::uint32_t i = 0; i < objectPools.size(); i++)
@@ -1842,6 +1899,12 @@ namespace isobus
 									if (transmitSuccessful)
 									{
 										currentObjectPoolState = CurrentObjectPoolUploadState::InProgress;
+									}
+									else
+									{
+										// Retry this pool once nothing is in the way, the next one's transfer would read this one's data
+										waitingForPreviousTransfer = true;
+										break;
 									}
 								}
 								else
@@ -2872,7 +2935,8 @@ namespace isobus
 
 						if (transmitSuccessful)
 						{
-							vtClient->lastWorkingSetMaintenanceTimestamp_ms = SystemTiming::get_timestamp_ms();
+							// On a fixed grid, so the period does not grow by the latency of each update() call
+							vtClient->lastWorkingSetMaintenanceTimestamp_ms = SystemTiming::get_next_period_start_ms(vtClient->lastWorkingSetMaintenanceTimestamp_ms, WORKING_SET_MAINTENANCE_TIMEOUT_MS);
 						}
 					}
 				}
@@ -2884,7 +2948,8 @@ namespace isobus
 
 					if (transmitSuccessful)
 					{
-						vtClient->lastAuxiliaryMaintenanceTimestamp_ms = SystemTiming::get_timestamp_ms();
+						// On a fixed grid, so the period does not grow by the latency of each update() call
+						vtClient->lastAuxiliaryMaintenanceTimestamp_ms = SystemTiming::get_next_period_start_ms(vtClient->lastAuxiliaryMaintenanceTimestamp_ms, AUXILIARY_MAINTENANCE_TIMEOUT_MS);
 					}
 				}
 				break;
@@ -4102,6 +4167,26 @@ namespace isobus
 		return retVal;
 	}
 
+	bool VirtualTerminalClient::get_is_transfer_to_vt_in_progress() const
+	{
+		bool retVal = false;
+
+		if ((nullptr != myControlFunction) && (nullptr != partnerControlFunction))
+		{
+			for (const auto &session : CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(myControlFunction->get_can_port()))
+			{
+				if ((nullptr != session) &&
+				    (session->get_source() == myControlFunction) &&
+				    (session->get_destination() == partnerControlFunction))
+				{
+					retVal = true;
+					break;
+				}
+			}
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalClient::get_any_pool_needs_scaling() const
 	{
 		bool retVal = false;
@@ -4122,15 +4207,11 @@ namespace isobus
 	{
 		constexpr std::size_t OBJECT_ID_LENGTH = 2;
 		constexpr std::size_t OBJECT_TYPE_OFFSET = 2; // ID
-		constexpr std::size_t KEY_NUMBER_OF_OBJECTS_OFFSET = 5; // ID, type, background colour, key code
-		constexpr std::size_t KEY_CHILDREN_OFFSET = 7; // ID, type, background colour, key code, number of objects, number of macros
-		constexpr std::size_t CONTAINER_NUMBER_OF_OBJECTS_OFFSET = 8; // ID, type, width, height, hidden
-		constexpr std::size_t CONTAINER_CHILDREN_OFFSET = 10; // ID, type, width, height, hidden, number of objects, number of macros
-		constexpr std::size_t ANIMATION_NUMBER_OF_OBJECTS_OFFSET = 15; // ID, type, width, height, refresh interval, value, enabled, first, last and default child index, options
-		constexpr std::size_t ANIMATION_CHILDREN_OFFSET = 17; // As above, then number of objects, number of macros
-		constexpr std::size_t CHILD_REFERENCE_LENGTH = 6; // ID, X, Y
 		constexpr std::size_t FONT_ATTRIBUTES_OFFSET = 8; // Output and input strings and numbers: ID, type, width, height, background colour
 		constexpr std::size_t OBJECT_POINTER_VALUE_OFFSET = 3; // ID, type
+		constexpr std::size_t LABEL_COUNT_OFFSET = 3; // ID, type
+		constexpr std::size_t FIRST_LABEL_GRAPHIC_OFFSET = 10; // ID, type, label count, then object ID, string ID and font type of the first label
+		constexpr std::size_t LABEL_LENGTH = 7; // Object ID, string ID, font type, graphic ID
 
 		auto read_id = [](const ObjectPoolEntry &object, std::size_t relativeOffset) {
 			return read_little_endian_uint16(&(*object.pool)[object.offset + relativeOffset]);
@@ -4142,10 +4223,17 @@ namespace isobus
 			  (VirtualTerminalObjectType::InputNumber == type);
 		};
 
-		// Index every pool of the working set by object ID, and start from the children of every key.
-		// A key in one pool may show objects from another, so the search has to see all of them.
+		// A designator in one pool may show objects from another.
 		std::map<std::uint16_t, ObjectPoolEntry> objects;
 		std::vector<std::uint16_t> pending;
+		const auto queue_children = [&](const ObjectPoolEntry &object, ChildListLayout layout) {
+			const auto count = (*object.pool)[object.offset + layout.countOffset];
+			for (std::size_t i = 0; i < count; i++)
+			{
+				const std::size_t childOffset = layout.childrenOffset + (CHILD_REFERENCE_LENGTH * i);
+				pending.push_back(read_id(object, childOffset));
+			}
+		};
 
 		for (auto pool : pools)
 		{
@@ -4166,23 +4254,23 @@ namespace isobus
 				const ObjectPoolEntry object{ pool, offset, objectSize, static_cast<VirtualTerminalObjectType>((*pool)[offset + OBJECT_TYPE_OFFSET]) };
 				objects.emplace(read_id(object, 0), object);
 
-				if ((VirtualTerminalObjectType::Key == object.type) && (objectSize > KEY_NUMBER_OF_OBJECTS_OFFSET))
+				const auto layout = get_child_list_layout(object.type);
+				if (layout.designator)
 				{
-					for (std::size_t i = 0; i < (*pool)[offset + KEY_NUMBER_OF_OBJECTS_OFFSET]; i++)
+					queue_children(object, layout);
+				}
+				else if (VirtualTerminalObjectType::ObjectLabelRefrenceList == object.type)
+				{
+					const std::uint16_t labelCount = read_little_endian_uint16(&(*pool)[offset + LABEL_COUNT_OFFSET]);
+					for (std::size_t i = 0; i < labelCount; i++)
 					{
-						const std::size_t childOffset = KEY_CHILDREN_OFFSET + (CHILD_REFERENCE_LENGTH * i);
-
-						if ((childOffset + OBJECT_ID_LENGTH) <= objectSize)
-						{
-							pending.push_back(read_id(object, childOffset));
-						}
+						pending.push_back(read_id(object, FIRST_LABEL_GRAPHIC_OFFSET + (LABEL_LENGTH * i)));
 					}
 				}
 				offset += objectSize;
 			}
 		}
 
-		// Follow the key children down through containers, animations and object pointers, collecting the fonts they use
 		std::set<std::uint16_t> shownOnKeys;
 		std::set<std::uint16_t> fontsOnKeys;
 
@@ -4202,36 +4290,9 @@ namespace isobus
 			switch (object.type)
 			{
 				case VirtualTerminalObjectType::Container:
-				{
-					if (object.size > CONTAINER_NUMBER_OF_OBJECTS_OFFSET)
-					{
-						for (std::size_t i = 0; i < (*object.pool)[object.offset + CONTAINER_NUMBER_OF_OBJECTS_OFFSET]; i++)
-						{
-							const std::size_t childOffset = CONTAINER_CHILDREN_OFFSET + (CHILD_REFERENCE_LENGTH * i);
-
-							if ((childOffset + OBJECT_ID_LENGTH) <= object.size)
-							{
-								pending.push_back(read_id(object, childOffset));
-							}
-						}
-					}
-				}
-				break;
-
 				case VirtualTerminalObjectType::Animation:
 				{
-					if (object.size > ANIMATION_NUMBER_OF_OBJECTS_OFFSET)
-					{
-						for (std::size_t i = 0; i < (*object.pool)[object.offset + ANIMATION_NUMBER_OF_OBJECTS_OFFSET]; i++)
-						{
-							const std::size_t childOffset = ANIMATION_CHILDREN_OFFSET + (CHILD_REFERENCE_LENGTH * i);
-
-							if ((childOffset + OBJECT_ID_LENGTH) <= object.size)
-							{
-								pending.push_back(read_id(object, childOffset));
-							}
-						}
-					}
+					queue_children(object, get_child_list_layout(object.type));
 				}
 				break;
 
@@ -4259,7 +4320,7 @@ namespace isobus
 			}
 		}
 
-		// A font that is also used off the keys, in any pool, keeps the data mask factor
+		// A font also used outside the designators keeps the data mask factor.
 		for (const auto &entry : objects)
 		{
 			const ObjectPoolEntry &object = entry.second;
@@ -4273,8 +4334,8 @@ namespace isobus
 				if (0 != fontsOnKeys.erase(fontID))
 				{
 					LOG_DEBUG("[VT]: Font attributes " + isobus::to_string(static_cast<int>(fontID)) +
-					          " are used on a soft key and by object " + isobus::to_string(static_cast<int>(entry.first)) +
-					          " outside the soft keys, so they keep the data mask scale factor");
+					          " are used in a designator and by object " + isobus::to_string(static_cast<int>(entry.first)) +
+					          " outside the designators, so they keep the data mask scale factor");
 				}
 			}
 		}
@@ -4328,7 +4389,6 @@ namespace isobus
 	{
 		CommandScaling retVal;
 
-		// The objects drawn on soft keys across the whole working set, which scale like the keys
 		std::vector<std::vector<std::uint8_t> *> allPools;
 		allPools.reserve(objectPools.size());
 		for (auto &objectPool : objectPools)
@@ -4348,7 +4408,14 @@ namespace isobus
 			if (autoScaled)
 			{
 				scaling.dataMaskScaleFactor = static_cast<float>(get_number_x_pixels()) / static_cast<float>(objectPool.autoScaleDataMaskOriginalDimension);
-				scaling.softKeyScaleFactor = static_cast<float>(get_softkey_x_axis_pixels()) / static_cast<float>(objectPool.autoScaleSoftKeyDesignatorOriginalHeight);
+				const auto width = get_softkey_x_axis_pixels();
+				const auto height = get_softkey_y_axis_pixels();
+				// An axis reported as 0 is unknown. Keep the original size if neither is known.
+				const auto designatorSize = ((0 == width) || (0 == height)) ? std::max(width, height) : std::min(width, height);
+				if (0 != designatorSize)
+				{
+					scaling.softKeyScaleFactor = static_cast<float>(designatorSize) / static_cast<float>(objectPool.autoScaleSoftKeyDesignatorOriginalHeight);
+				}
 			}
 
 			std::vector<std::uint8_t> &pool = objectPool.scaledObjectPool;
@@ -4368,7 +4435,7 @@ namespace isobus
 				{
 					scaling.unscaledObjectIDs.push_back(objectID);
 				}
-				else if (autoScaled && (VirtualTerminalObjectType::Key == type))
+				else if (autoScaled && get_child_list_layout(type).designator)
 				{
 					retVal.softKeyObjectIDs.push_back(objectID);
 				}
@@ -4383,18 +4450,15 @@ namespace isobus
 
 	bool VirtualTerminalClient::scale_object_pools()
 	{
-		// Step 1: Make a read/write copy of every pool, including the ones that are not auto-scaled,
-		// because the pools are uploaded as one working set and may reference each other's objects
+		// Pools can reference objects in other pools, even ones that are not auto-scaled.
 		bool retVal = copy_object_pools();
 		if (!retVal)
 		{
 			return false;
 		}
 
-		// Step 2, Work out the factors, and which objects are on the soft keys, from the pools before they are scaled
 		CommandScaling scaling = build_command_scaling();
 
-		// Step 3, Parse each auto-scaled pool and resize each object with that pool's factors
 		for (std::size_t i = 0; i < objectPools.size(); i++)
 		{
 			ObjectPoolDataStruct &objectPool = objectPools[i];
@@ -4423,23 +4487,13 @@ namespace isobus
 				}
 				const std::uint16_t objectID = read_little_endian_uint16(&poolIterator[0]);
 
-				if ((VirtualTerminalObjectType::Key == static_cast<VirtualTerminalObjectType>(poolIterator[2])) ||
-				    std::binary_search(scaling.softKeyObjectIDs.begin(), scaling.softKeyObjectIDs.end(), objectID))
-				{
-					retVal &= resize_object(&poolIterator[0],
-					                        softKeyScaleFactor,
-					                        static_cast<VirtualTerminalObjectType>(poolIterator[2]));
-				}
-				else
-				{
-					retVal &= resize_object(&poolIterator[0],
-					                        dataMaskScaleFactor,
-					                        static_cast<VirtualTerminalObjectType>(poolIterator[2]));
-				}
+				const bool designator = std::binary_search(scaling.softKeyObjectIDs.begin(), scaling.softKeyObjectIDs.end(), objectID);
+				const auto type = static_cast<VirtualTerminalObjectType>(poolIterator[2]);
+				retVal = resize_object(&poolIterator[0], designator ? softKeyScaleFactor : dataMaskScaleFactor, type);
 
 				if (retVal)
 				{
-					if (get_is_object_scalable(static_cast<VirtualTerminalObjectType>(*(poolIterator + 2))))
+					if (get_is_object_scalable(type))
 					{
 						LOG_DEBUG("[VT]: Resized an object: " +
 						          isobus::to_string(static_cast<int>(objectID)) +
@@ -4630,11 +4684,6 @@ namespace isobus
 		switch (type)
 		{
 			case VirtualTerminalObjectType::WorkingSet:
-			{
-				retVal = false;
-			}
-			break;
-
 			case VirtualTerminalObjectType::DataMask:
 			case VirtualTerminalObjectType::AlarmMask:
 			case VirtualTerminalObjectType::Container:
@@ -5478,8 +5527,8 @@ namespace isobus
 
 	void VirtualTerminalClient::process_standard_object_height_and_width(std::uint8_t *buffer, float scaleFactor)
 	{
-		auto width = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[3]) | (static_cast<std::uint16_t>(buffer[4]) << 8))) * scaleFactor);
-		auto height = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[5]) | (static_cast<std::uint16_t>(buffer[6]) << 8))) * scaleFactor);
+		const std::uint16_t width = scale_command_dimension(read_little_endian_uint16(&buffer[3]), scaleFactor);
+		const std::uint16_t height = scale_command_dimension(read_little_endian_uint16(&buffer[5]), scaleFactor);
 		buffer[3] = (width & 0xFF);
 		buffer[4] = (width >> 8);
 		buffer[5] = (height & 0xFF);
@@ -5492,91 +5541,33 @@ namespace isobus
 
 		if (get_is_object_scalable(type))
 		{
+			const auto layout = get_child_list_layout(type);
+			if (0 != layout.childrenOffset)
+			{
+				if ((VirtualTerminalObjectType::Container == type) || (VirtualTerminalObjectType::Button == type) || (VirtualTerminalObjectType::Animation == type))
+				{
+					process_standard_object_height_and_width(buffer, scaleFactor);
+				}
+				for (std::size_t i = 0; i < buffer[layout.countOffset]; i++)
+				{
+					std::uint8_t *const child = &buffer[layout.childrenOffset + (CHILD_REFERENCE_LENGTH * i)];
+					const std::uint16_t childX = scale_command_position(read_little_endian_uint16(&child[2]), scaleFactor);
+					const std::uint16_t childY = scale_command_position(read_little_endian_uint16(&child[4]), scaleFactor);
+					child[2] = (childX & 0xFF);
+					child[3] = (childX >> 8);
+					child[4] = (childY & 0xFF);
+					child[5] = (childY >> 8);
+				}
+				return true;
+			}
+
 			switch (type)
 			{
-				case VirtualTerminalObjectType::DataMask:
-				{
-					const std::uint8_t childrenToFollow = buffer[6];
-
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childX = static_cast<std::int16_t>(((static_cast<std::int16_t>(buffer[10 + (6 * i)]) | (static_cast<std::int16_t>(buffer[11 + (6 * i)]) << 8))) * scaleFactor);
-						auto childY = static_cast<std::int16_t>(((static_cast<std::int16_t>(buffer[12 + (6 * i)]) | (static_cast<std::int16_t>(buffer[13 + (6 * i)]) << 8))) * scaleFactor);
-						buffer[10 + (6 * i)] = (childX & 0xFF);
-						buffer[11 + (6 * i)] = (childX >> 8);
-						buffer[12 + (6 * i)] = (childY & 0xFF);
-						buffer[13 + (6 * i)] = (childY >> 8);
-					}
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::AlarmMask:
-				{
-					const std::uint8_t childrenToFollow = buffer[8];
-
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childX = static_cast<std::int16_t>(((static_cast<std::int16_t>(buffer[12 + (6 * i)]) | (static_cast<std::int16_t>(buffer[13 + (6 * i)]) << 8))) * scaleFactor);
-						auto childY = static_cast<std::int16_t>(((static_cast<std::int16_t>(buffer[14 + (6 * i)]) | (static_cast<std::int16_t>(buffer[15 + (6 * i)]) << 8))) * scaleFactor);
-						buffer[12 + (6 * i)] = (childX & 0xFF);
-						buffer[13 + (6 * i)] = (childX >> 8);
-						buffer[14 + (6 * i)] = (childY & 0xFF);
-						buffer[15 + (6 * i)] = (childY >> 8);
-					}
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::Container:
-				{
-					std::uint8_t childrenToFollow = buffer[8];
-
-					// Modify the object in memory
-					process_standard_object_height_and_width(buffer, scaleFactor);
-
-					// Iterate over the list of children and move them proportionally to the new size
-					// The container is 10 bytes, followed by children with 2 bytes of ID, 2 of X, and 2 of Y
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childX = static_cast<std::int16_t>(((static_cast<std::int16_t>(buffer[12 + (6 * i)]) | (static_cast<std::int16_t>(buffer[13 + (6 * i)]) << 8))) * scaleFactor);
-						auto childY = static_cast<std::int16_t>(((static_cast<std::int16_t>(buffer[14 + (6 * i)]) | (static_cast<std::int16_t>(buffer[15 + (6 * i)]) << 8))) * scaleFactor);
-						buffer[12 + (6 * i)] = (childX & 0xFF);
-						buffer[13 + (6 * i)] = (childX >> 8);
-						buffer[14 + (6 * i)] = (childY & 0xFF);
-						buffer[15 + (6 * i)] = (childY >> 8);
-					}
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::Button:
-				{
-					std::uint8_t childrenToFollow = buffer[11];
-
-					// Modify the object in memory
-					process_standard_object_height_and_width(buffer, scaleFactor);
-
-					// Iterate over the list of children and move them proportionally to the new size
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childWidth = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[15 + (6 * i)]) | (static_cast<std::uint16_t>(buffer[16 + (6 * i)]) << 8))) * scaleFactor);
-						auto childHeight = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[17 + (6 * i)]) | (static_cast<std::uint16_t>(buffer[18 + (6 * i)]) << 8))) * scaleFactor);
-						buffer[15 + (6 * i)] = (childWidth & 0xFF);
-						buffer[16 + (6 * i)] = (childWidth >> 8);
-						buffer[17 + (6 * i)] = (childHeight & 0xFF);
-						buffer[18 + (6 * i)] = (childHeight >> 8);
-					}
-					retVal = true;
-				}
-				break;
-
 				case VirtualTerminalObjectType::InputBoolean:
 				{
-					// The width is the maximum width and height of the box (B.8.1), so it scales like a Container's maximum size
-					auto width = static_cast<std::uint16_t>(static_cast<float>(read_little_endian_uint16(&buffer[4])) * scaleFactor);
+					// The width is the maximum width and height of the box, so it scales like a Container's maximum size
+					const std::uint16_t width = scale_command_dimension(read_little_endian_uint16(&buffer[4]), scaleFactor);
 
-					// Modify the object in memory
 					buffer[4] = (width & 0xFF);
 					buffer[5] = (width >> 8);
 					retVal = true;
@@ -5591,7 +5582,6 @@ namespace isobus
 				case VirtualTerminalObjectType::OutputList:
 				case VirtualTerminalObjectType::OutputLinearBarGraph:
 				{
-					// Modify the object in memory
 					process_standard_object_height_and_width(buffer, scaleFactor);
 					retVal = true;
 				}
@@ -5601,9 +5591,8 @@ namespace isobus
 				case VirtualTerminalObjectType::OutputRectangle:
 				case VirtualTerminalObjectType::OutputEllipse:
 				{
-					// Modify the object in memory
-					auto width = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[5]) | (static_cast<std::uint16_t>(buffer[6]) << 8))) * scaleFactor);
-					auto height = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[7]) | (static_cast<std::uint16_t>(buffer[8]) << 8))) * scaleFactor);
+					const std::uint16_t width = scale_command_dimension(read_little_endian_uint16(&buffer[5]), scaleFactor);
+					const std::uint16_t height = scale_command_dimension(read_little_endian_uint16(&buffer[7]), scaleFactor);
 					buffer[5] = (width & 0xFF);
 					buffer[6] = (width >> 8);
 					buffer[7] = (height & 0xFF);
@@ -5616,7 +5605,6 @@ namespace isobus
 				{
 					const std::uint8_t numberOfPoints = buffer[12];
 
-					// Modify the object in memory
 					process_standard_object_height_and_width(buffer, scaleFactor);
 
 					// Reposition the child points
@@ -5636,8 +5624,7 @@ namespace isobus
 				case VirtualTerminalObjectType::OutputMeter:
 				case VirtualTerminalObjectType::PictureGraphic:
 				{
-					// Modify the object in memory
-					auto width = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[3]) | (static_cast<std::uint16_t>(buffer[4]) << 8))) * scaleFactor);
+					const std::uint16_t width = scale_command_dimension(read_little_endian_uint16(&buffer[3]), scaleFactor);
 					buffer[3] = (width & 0xFF);
 					buffer[4] = (width >> 8);
 					retVal = true;
@@ -5646,51 +5633,11 @@ namespace isobus
 
 				case VirtualTerminalObjectType::OutputArchedBarGraph:
 				{
-					// Modify the object in memory
 					process_standard_object_height_and_width(buffer, scaleFactor);
 
-					auto width = static_cast<std::uint16_t>(((static_cast<std::uint16_t>(buffer[12]) | (static_cast<std::uint16_t>(buffer[13]) << 8))) * scaleFactor);
+					const std::uint16_t width = scale_command_dimension(read_little_endian_uint16(&buffer[12]), scaleFactor);
 					buffer[12] = (width & 0xFF);
 					buffer[13] = (width >> 8);
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::Animation:
-				{
-					std::uint8_t childrenToFollow = buffer[15];
-
-					// Modify the object in memory
-					process_standard_object_height_and_width(buffer, scaleFactor);
-
-					// Iterate over the list of children and move them proportionally to the new size
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						// The children follow the 17 byte header: ID, then X at 19 and Y at 21, both signed
-						const std::uint16_t childX = scale_command_position(read_little_endian_uint16(&buffer[19 + (6 * i)]), scaleFactor);
-						const std::uint16_t childY = scale_command_position(read_little_endian_uint16(&buffer[21 + (6 * i)]), scaleFactor);
-						buffer[19 + (6 * i)] = static_cast<std::uint8_t>(childX & 0xFF);
-						buffer[20 + (6 * i)] = static_cast<std::uint8_t>(childX >> 8);
-						buffer[21 + (6 * i)] = static_cast<std::uint8_t>(childY & 0xFF);
-						buffer[22 + (6 * i)] = static_cast<std::uint8_t>(childY >> 8);
-					}
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::Key:
-				{
-					const std::uint8_t childrenToFollow = buffer[5];
-
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childX = static_cast<std::int16_t>((static_cast<std::int16_t>(buffer[9 + (6 * i)]) | (static_cast<std::int16_t>(buffer[10 + (6 * i)]) << 8)) * scaleFactor);
-						auto childY = static_cast<std::int16_t>((static_cast<std::int16_t>(buffer[11 + (6 * i)]) | (static_cast<std::int16_t>(buffer[12 + (6 * i)]) << 8)) * scaleFactor);
-						buffer[9 + (6 * i)] = (childX & 0xFF);
-						buffer[10 + (6 * i)] = (childX >> 8);
-						buffer[11 + (6 * i)] = (childY & 0xFF);
-						buffer[12 + (6 * i)] = (childY >> 8);
-					}
 					retVal = true;
 				}
 				break;
@@ -5705,42 +5652,6 @@ namespace isobus
 					else
 					{
 						buffer[4] = static_cast<std::uint8_t>(get_font_or_next_smallest_font(remap_font_to_scale(static_cast<FontSize>(buffer[4]), scaleFactor)));
-					}
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::AuxiliaryFunctionType1:
-				case VirtualTerminalObjectType::AuxiliaryFunctionType2:
-				case VirtualTerminalObjectType::AuxiliaryInputType2:
-				{
-					std::uint8_t childrenToFollow = buffer[5];
-
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childX = static_cast<std::int16_t>((static_cast<std::int16_t>(buffer[8 + (6 * i)]) | (static_cast<std::int16_t>(buffer[9 + (6 * i)]) << 8)) * scaleFactor);
-						auto childY = static_cast<std::int16_t>((static_cast<std::int16_t>(buffer[10 + (6 * i)]) | (static_cast<std::int16_t>(buffer[11 + (6 * i)]) << 8)) * scaleFactor);
-						buffer[8 + (6 * i)] = (childX & 0xFF);
-						buffer[9 + (6 * i)] = (childX >> 8);
-						buffer[10 + (6 * i)] = (childY & 0xFF);
-						buffer[11 + (6 * i)] = (childY >> 8);
-					}
-					retVal = true;
-				}
-				break;
-
-				case VirtualTerminalObjectType::AuxiliaryInputType1:
-				{
-					std::uint8_t childrenToFollow = buffer[6];
-
-					for (std::uint_fast8_t i = 0; i < childrenToFollow; i++)
-					{
-						auto childX = static_cast<std::int16_t>((static_cast<std::int16_t>(buffer[9 + (6 * i)]) | (static_cast<std::int16_t>(buffer[10 + (6 * i)]) << 8)) * scaleFactor);
-						auto childY = static_cast<std::int16_t>((static_cast<std::int16_t>(buffer[11 + (6 * i)]) | (static_cast<std::int16_t>(buffer[12 + (6 * i)]) << 8)) * scaleFactor);
-						buffer[9 + (6 * i)] = (childX & 0xFF);
-						buffer[10 + (6 * i)] = (childX >> 8);
-						buffer[11 + (6 * i)] = (childY & 0xFF);
-						buffer[12 + (6 * i)] = (childY >> 8);
 					}
 					retVal = true;
 				}

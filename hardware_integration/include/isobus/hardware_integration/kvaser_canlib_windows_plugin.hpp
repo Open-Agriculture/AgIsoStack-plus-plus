@@ -97,7 +97,8 @@ namespace isobus
 		/// listing and pass that entry's `name` right before open(). `serial` is the EAN and the serial
 		/// number of the device, like "73-30130-01536-8/26840". The channels of a device share them, so for every channel but the
 		/// first the channel on the device is appended, like "73-30130-01536-8/26840:1" for the second one.
-		/// `serial` is empty for virtual channels. `description` is the name CANlib gives to the channel,
+		/// Virtual channels have `isVirtual` set and an empty `serial`. A real channel whose serial can't be read
+		/// has an empty `serial` too, but never `isVirtual`. `description` is the name CANlib gives to the channel,
 		/// like "Kvaser Leaf Light v2 #0 (Channel 0)".
 		/// CANlib is asked to look for newly connected devices first, so this can be called again after
 		/// plugging in a device. Returns an empty list if CANlib is not available.

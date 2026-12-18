@@ -97,7 +97,8 @@ namespace isobus
 		/// @details Before destroying the server, stop the CAN hardware interface, stop calling update(), then call join_parsing_threads(),
 		/// so no received message is being queued and on_update_needed() is not running while it is destroyed.
 		/// CANHardwareInterface::stop() waits for its thread to finish. The destructor joins the parsing threads too, only as a fallback.
-		~VirtualTerminalServer();
+		/// It is virtual, as applications derive their VT from this class and can delete it through a pointer to a base class.
+		virtual ~VirtualTerminalServer();
 
 		/// @brief Waits until every object pool parsing thread has ended, including those of working sets that have shut down
 		/// @details Call it before destroying the server, see ~VirtualTerminalServer(). The parsing threads call on_update_needed(),
@@ -257,6 +258,10 @@ namespace isobus
 
 		/// @brief This function is called when the client wants to know if the server has enough memory to store the object pool.
 		/// You should return true if the server has enough memory to store the object pool, otherwise false.
+		/// @details From VT version 4 the requested memory includes the estimated storage of the Graphics Context objects in the pool,
+		/// so compare it with all the memory the pool can use, also for their canvases (ISO 11783-6:2018 D.2). For an update of the pool at runtime
+		/// it is only the size of the update (C.2.6). Any control function can send Get Memory, so a VT that reserves memory here should not do it
+		/// for a request of 0 or for a control function that is not a working set master yet (C.2.2, D.2). The canvases can also be reserved later, in reserve_object_pool_memory().
 		/// @param[in] requestedMemory The amount of memory requested by the client
 		/// @returns True if the server has enough memory to store the object pool, otherwise false
 		virtual bool get_is_enough_memory(std::uint32_t requestedMemory) const = 0;
@@ -298,6 +303,8 @@ namespace isobus
 		/// leaves the shown masks of the active working set with a missing object, which the End of Object Pool response reports
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
 		/// It is not called for a pool deleted by a Delete Object Pool command.
+		/// When reserve_object_pool_memory() returned false, errorCodes has bit 1 set and objectPoolErrorCodes has "object pool was deleted from volatile memory" set,
+		/// also for a pool that a Load Version restored, whose Load Version response reports "insufficient memory available" instead.
 		/// For a mask that showed a missing object, errorCodes has bit 0 set and objectPoolErrorCodes has "unknown object reference" and
 		/// "object pool was deleted from volatile memory" set. For a missing child or Object Pointer target, faultingObjectID is the missing object and
 		/// parentIDOfFaultingObject the object that references it. For a missing variable, attribute object, fill pattern or macro, faultingObjectID is
@@ -495,6 +502,18 @@ namespace isobus
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
 
+		/// @brief This function is called from update() when a transferred, updated or restored object pool has been parsed, before it is answered
+		/// @details Reserve here the memory the pool needs besides its objects, like the canvases of its Graphics Context objects.
+		/// The object tree already contains the parsed objects. For an update at runtime, those that were in the pool before are there too.
+		/// It is only called for a pool with a working set object. When it returns false, the server deletes the whole pool,
+		/// answers the End of Object Pool message with "VT ran out of memory during transfer" and "object pool was deleted from volatile memory",
+		/// or a Load Version with "insufficient memory available" (ISO 11783-6:2018 C.2.5, C.2.6, E.7, E.15),
+		/// and the next update() reports it with object_pool_deleted() and suspend_working_set().
+		/// Release what was reserved before returning false, or in object_pool_deleted().
+		/// @param[in] workingSet The working set whose object pool was parsed
+		/// @returns True if the memory is reserved and the pool can be accepted, false if the VT ran out of memory. The default returns true.
+		virtual bool reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief This function is called from update() when an object pool is accepted while no working set is active,
 		/// and its Working Set object is selectable
 		/// @details By default the server makes it the active working set. If an override leaves it inactive, the next accepted pool is offered too.
@@ -503,7 +522,8 @@ namespace isobus
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
-		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), or because its End of Object Pool failed.
+		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), because its End of Object Pool failed,
+		/// or because reserve_object_pool_memory() returned false.
 		/// A failed End of Object Pool deletes the whole pool, also the pool from before an update (ISO 11783-6:2018 C.2.5, C.2.6).
 		/// @details This is the place to stop presenting the working set. For a Delete Object Pool command, delete_object_pool() is called before the pool is deleted.
 		/// The active working set is already cleared, and a new object pool from the same client is only answered after this call.
@@ -538,6 +558,25 @@ namespace isobus
 		/// @param[in] source The control function that sent the command
 		virtual void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source);
 
+		/// @brief This function is called from update() when a client sends a Preferred Assignment command, to decide the response
+		/// @details Override it to validate the command against the auxiliary inputs and functions the application knows (ISO 11783-6 J.5, J.7.7).
+		/// The server sends exactly one Preferred Assignment response (J.7.8) built from the returned values, right after this function returns,
+		/// so the application must not send its own response. A command with any error has to be ignored as a whole. If the command is accepted,
+		/// the application starts its assignment process only after the response, for example once update() has returned.
+		/// When this function returns 0, the server stores the assignments of the command in the working set,
+		/// see VirtualTerminalServerManagedWorkingSet::get_preferred_auxiliary_assignments().
+		/// The default implementation checks the command against the object pools of the managed working sets:
+		/// the input units, their Model Identification Codes and Ready status from the Auxiliary Input Type 2 Maintenance message,
+		/// the Auxiliary Function and Auxiliary Input Type 2 objects, duplicate functions and a command that ends too early.
+		/// @param[in] workingSet The working set that sent the command
+		/// @param[in] data The complete command, starting with the VT function byte. It can carry padding after the announced assignments.
+		/// @param[out] faultyFunctionObjectID The Auxiliary Function object ID of the first faulty assignment. It is NULL_OBJECT_ID when called,
+		/// and the server sends NULL_OBJECT_ID if no error bit is returned.
+		/// @returns The PreferredAssignmentErrorBit flags, 0 if the command is accepted
+		virtual std::uint8_t check_preferred_assignment(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet,
+		                                                const std::vector<std::uint8_t> &data,
+		                                                std::uint16_t &faultyFunctionObjectID);
+
 		/// @brief Called when update() has new work: a received message was queued while none was waiting, or an object pool finished parsing
 		/// @details This is the only function of this class that is called outside the thread that calls update(): on the thread that
 		/// receives CAN messages and on each thread that parses an object pool, so it can run on several threads at once. Override it to wake
@@ -563,8 +602,12 @@ namespace isobus
 
 		/// @brief Returns the event dispatcher for when an object is focused
 		/// The object ID is NULL_OBJECT_ID when the working set removed the focus.
-		/// When the bool is true the working set asked to open the object for input. If you open it, call
-		/// set_object_open_for_input() on the working set, otherwise the server does not know an input is open.
+		/// When the bool is true the working set opened the object for input with the Select Input Object command.
+		/// The server has already marked it with set_object_open_for_input(), so open your input editor for it.
+		/// If your VT has no data input for the object, for example an Input Boolean (ISO 11783-6:2018 F.6),
+		/// clear it with set_object_open_for_input(NULL_OBJECT_ID), and the response reports the object only selected.
+		/// Until abort_input() or the operator closes it, the server answers a disable of it with an error.
+		/// The server sends the Select Input Object response, so send no VT Select Input Object message for it.
 		/// @returns The event dispatcher for when an object is focused
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_focus_object_event_dispatcher();
 
@@ -593,6 +636,7 @@ namespace isobus
 
 		/// @brief Returns the language command interface for the server, which
 		/// can be used to inform clients of the current unit systems, language, and country code
+		/// @note Language commands from other control functions are ignored, because the operator selects these settings on the VT
 		/// @returns The language command interface for the server
 		LanguageCommandInterface &get_language_command_interface();
 
@@ -663,7 +707,7 @@ namespace isobus
 			InvalidObjectID = 0,
 			InvalidListIndex = 1,
 			InvalidNewListItemObjectID = 2,
-			ValueInUse = 3, ///< Such as: open for input (VT version 4 and 5 only)
+			ValueInUse = 3, ///< Open for input in VT version 4 and 5, reserved from version 6 (F.43 note c). Not reported, as a version 6 VT accepts the change (4.6.10.2)
 			AnyOtherError = 4
 		};
 
@@ -852,6 +896,16 @@ namespace isobus
 			UnknownObjectReference = 1,
 			AnyOtherError = 2,
 			ObjectPoolWasDeletedFromVolatileMemory = 3
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a preferred assignment response
+		enum class PreferredAssignmentErrorBit : std::uint8_t
+		{
+			AuxiliaryInputUnitNotValid = 0, ///< Unknown input unit NAME or Model Identification Code
+			FunctionObjectIDNotValid = 1,
+			InputObjectIDNotValid = 2,
+			DuplicateFunctionObjectID = 3,
+			AnyOtherError = 4
 		};
 
 		/// @brief Enumerates the bit indices of the error codes in the VT Change Active Mask and VT Change Soft Key Mask messages
@@ -1178,7 +1232,7 @@ namespace isobus
 		/// @param[in] workingSet The working set whose object pool is stored
 		/// @param[in] versionLabel The version label to store the object pool under
 		/// @param[in] clientNAME The NAME of the working set master
-		/// @returns true if all transfers were stored, false if the pool is still being parsed or a transfer could not be stored
+		/// @returns true if all transfers of the pool in use were stored, false if there is no pool in use or a transfer could not be stored
 		bool store_object_pool(VirtualTerminalServerManagedWorkingSet &workingSet, const std::vector<std::uint8_t> &versionLabel, NAME clientNAME);
 
 		/// @brief The error response to an End of Object Pool command, which is passed to suspend_working_set() when errorCodes is not 0
@@ -1250,6 +1304,13 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_change_priority_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t priority, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the preferred assignment command
+		/// @param[in] errorBitfield The PreferredAssignmentErrorBit flags, 0 if accepted
+		/// @param[in] faultyFunctionObjectID The first faulty function, or NULL_OBJECT_ID
+		/// @param[in] destination The control function to send the message to
+		/// @returns True if the message was sent, otherwise false
+		bool send_preferred_assignment_response(std::uint8_t errorBitfield, std::uint16_t faultyFunctionObjectID, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends a response to the select input object command
 		/// @param[in] objectID The object ID for the object
@@ -1483,6 +1544,40 @@ namespace isobus
 		/// @returns The managed working set, or nullptr if this server does not manage one for that control function
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_managed_working_set(std::shared_ptr<ControlFunction> controlFunction) const;
 
+		/// @brief Returns the managed working set whose master has the given NAME
+		/// @param[in] name The 64-bit NAME to look for
+		/// @returns The managed working set, or nullptr if none has that NAME
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_managed_working_set(std::uint64_t name) const;
+
+		/// @brief One input unit of a Preferred Assignment command, with its assignments
+		struct PreferredAssignmentInputUnit
+		{
+			std::uint64_t name = 0; ///< The NAME of the input unit
+			std::uint16_t modelIdentificationCode = 0; ///< The expected Model Identification Code of the input unit
+			std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> assignments; ///< The assignments to the inputs of this unit
+		};
+
+		/// @brief Reads the input units and assignments of a Preferred Assignment command, without checking them
+		/// @details Only what the counts announce is read, so the padding to the 8 byte boundary is ignored (ISO 11783-6 4.6.26).
+		/// @param[in] data The complete command, starting with the VT function byte
+		/// @param[out] inputUnits The input units read, the last one possibly with fewer assignments than announced if the command ends too early
+		/// @returns True if the command holds everything its counts announce, false if it ends too early
+		static bool parse_preferred_assignment_command(const std::vector<std::uint8_t> &data, std::vector<PreferredAssignmentInputUnit> &inputUnits);
+
+		/// @brief Checks the assignments of a Preferred Assignment command against the managed object pools (ISO 11783-6 J.5, J.7.7)
+		/// @param[in] inputUnits The input units of the command, as parse_preferred_assignment_command() read them
+		/// @param[in] workingSet The working set that sent the command
+		/// @param[out] faultyFunctionObjectID The first faulty function, or NULL_OBJECT_ID
+		/// @returns The PreferredAssignmentErrorBit flags, 0 if valid
+		std::uint8_t validate_preferred_assignment(const std::vector<PreferredAssignmentInputUnit> &inputUnits,
+		                                           VirtualTerminalServerManagedWorkingSet &workingSet,
+		                                           std::uint16_t &faultyFunctionObjectID) const;
+
+		/// @brief Stores the assignments of an accepted Preferred Assignment command in the working set that sent it
+		/// @param[in] data The complete command, starting with the VT function byte
+		/// @param[in] workingSet The working set that sent the command
+		void store_preferred_assignment(const std::vector<std::uint8_t> &data, VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
 		/// @brief Starts, maintains or restarts a managed working set from a Working Set Maintenance message
 		/// @param[in] message The Working Set Maintenance message
 		void process_working_set_maintenance_message(const CANMessage &message);
@@ -1548,6 +1643,17 @@ namespace isobus
 		/// @param[in] workingSet The working set that sent the command
 		void process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Validates and selects a Colour Map object for a working set, NULL_OBJECT_ID selects the default mapping
+		/// @param[in] objectID The Colour Map object to select
+		/// @param[in] workingSet The working set to select it for
+		/// @returns The error bits of the Select Colour Map response, 0 if the colour map was selected
+		std::uint8_t select_colour_map(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
+		/// @brief Selects the Colour Map object that the working set's Working Set Special Controls object names,
+		/// so that the first rendering of the object pool already uses it. Only from VT version 6 on.
+		/// @param[in] workingSet The working set whose object pool was parsed
+		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
 		/// @param[in] workingSet The working set to stop managing
@@ -1562,6 +1668,9 @@ namespace isobus
 		/// @details Waiting here instead of joining the parsing thread right away keeps a long parse from blocking update()
 		void report_shut_down_working_sets();
 
+		/// @brief Deletes an object pool that reserve_object_pool_memory() could not get the memory for, and answers it with the memory error
+		/// @param[in] workingSet The working set whose object pool is deleted
+		void delete_object_pool_out_of_memory(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
 		/// @brief Deletes an object pool whose End of Object Pool failed, and answers it with the error and Object Pool Was Deleted
 		/// @details update() then reports it with object_pool_parse_finished(), object_pool_deleted() and suspend_working_set()
 		/// @param[in] workingSet The working set whose object pool failed

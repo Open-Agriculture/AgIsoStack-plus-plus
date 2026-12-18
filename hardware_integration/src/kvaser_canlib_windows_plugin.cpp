@@ -485,10 +485,10 @@ namespace isobus
 			info.name = std::to_string(i);
 			info.description = get_channel_text(i, CANLIB_CHANNELDATA_CHANNEL_NAME);
 
-			const bool isVirtual = (CANLIB_OK == canlib.canGetChannelData(i, CANLIB_CHANNELDATA_CHANNEL_CAP, &capabilities, sizeof(capabilities))) &&
+			info.isVirtual = (CANLIB_OK == canlib.canGetChannelData(i, CANLIB_CHANNELDATA_CHANNEL_CAP, &capabilities, sizeof(capabilities))) &&
 			  (0 != (capabilities & CANLIB_CHANNEL_CAP_VIRTUAL));
 
-			if ((!isVirtual) &&
+			if ((!info.isVirtual) &&
 			    (CANLIB_OK == canlib.canGetChannelData(i, CANLIB_CHANNELDATA_CARD_UPC_NO, &ean, sizeof(ean))) &&
 			    (CANLIB_OK == canlib.canGetChannelData(i, CANLIB_CHANNELDATA_CARD_SERIAL_NO, &serialNumber, sizeof(serialNumber))))
 			{

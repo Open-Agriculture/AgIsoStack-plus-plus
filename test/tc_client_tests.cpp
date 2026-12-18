@@ -811,6 +811,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	// Set up device
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
 	ASSERT_EQ(true, testDDOP->add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", { 0x01 }, std::vector<std::uint8_t>(), 0));
+	ASSERT_EQ(true, testDDOP->add_device_element("Device", 0, 0, task_controller_object::DeviceElementObject::Type::Device, 1));
 	interfaceUnderTest.configure(testDDOP, 6, 64, 32, false, false, false, false, false);
 
 	// Now try it with a valid structure label
@@ -980,7 +981,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[4] = 0x00;
 	testFrame.data[5] = 0x00;
 	testFrame.data[6] = 0x00;
-	testFrame.data[7] = 0x00;
+	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendObjectPoolActivate);
@@ -2300,4 +2301,62 @@ TEST_F(TaskControllerClientTest, DefaultProcessDataCallbackCanRemoveAnother)
 	CANHardwareInterface::stop();
 	CANNetworkManager::CANNetwork.deactivate_control_function(TestPartnerTC);
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+}
+
+TEST_F(TaskControllerClientTest, StatusMessagesAreAtLeast200msApartWhenOneWasLate)
+{
+	VirtualCANPlugin serverTC;
+	serverTC.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x8A, 0, time_source);
+	auto tcPartner = test_helpers::force_claim_partnered_control_function(0xFD, 0);
+
+	DerivedTestTCClient interfaceUnderTest(tcPartner, internalECU);
+	interfaceUnderTest.initialize(false);
+
+	CANMessageFrame testFrame = {};
+	while (serverTC.read_frame(testFrame, 10))
+	{
+		// Get the virtual CAN plugin back to a known state
+	}
+
+	// Runs update() after the given delay and tells whether it sent a Client Task message.
+	// The TC status comes first, so the client stays connected.
+	const auto status_sent_after_ms = [this, &interfaceUnderTest, &serverTC, &tcPartner](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundStatus = false;
+		time_source.simulate_delay_ms(delay_ms);
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, tcPartner, { 0xFE, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xFF }));
+		CANNetworkManager::CANNetwork.update();
+		interfaceUnderTest.update();
+		CANHardwareInterface::update();
+		while (serverTC.read_frame(frame, 10))
+		{
+			foundStatus |= (0xCB00 == CANIdentifier(frame.identifier).get_parameter_group_number()) && (0xFF == frame.data[0]);
+		}
+		return foundStatus;
+	};
+
+	// The first status message starts the grid (time S)
+	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::SendStatusMessage);
+	ASSERT_TRUE(status_sent_after_ms(0));
+	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
+	EXPECT_FALSE(status_sent_after_ms(1999));
+
+	// The status due at S + 2000 ms goes out 1900 ms late. The next one is due on the grid at S + 4000 ms,
+	// but it waits until 200 ms after the late one (ISO 11783-10:2015 B.8.2)
+	ASSERT_TRUE(status_sent_after_ms(1901));
+	EXPECT_FALSE(status_sent_after_ms(100));
+	EXPECT_FALSE(status_sent_after_ms(99));
+	EXPECT_TRUE(status_sent_after_ms(1));
+
+	// The grid did not move: the next status is due at S + 6000 ms
+	EXPECT_FALSE(status_sent_after_ms(1899));
+	EXPECT_TRUE(status_sent_after_ms(1));
+
+	interfaceUnderTest.terminate();
 }

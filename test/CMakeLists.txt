@@ -47,6 +47,7 @@ set(TEST_SRC
     hardware_interface_tests.cpp
     candlelight_bittiming_tests.cpp
     candlelight_io_tests.cpp
+    candlelight_device_list_tests.cpp
     socket_can_device_list_tests.cpp
     vt_client_tests.cpp
     vt_client_state_tracker_tests.cpp
@@ -70,6 +71,7 @@ set(TEST_SRC
     logger_tests.cpp
     heartbeat_tests.cpp
     tc_server_tests.cpp
+    system_timing_tests.cpp
     helpers/test_time_source.cpp
     vt_server_managed_working_set_tests.cpp
     helpers/control_function_helpers.cpp
@@ -95,6 +97,15 @@ target_link_libraries(
   unit_tests
   PRIVATE GTest::gtest_main ${PROJECT_NAME}::Isobus
           ${PROJECT_NAME}::HardwareIntegration ${PROJECT_NAME}::Utility)
+
+# The CANlink driver is only built when it is selected, and its tests need a
+# local TCP server
+if("ProemionCANlink" IN_LIST CAN_DRIVER AND NOT CAN_STACK_DISABLE_THREADS)
+  target_sources(unit_tests PRIVATE proemion_canlink_tests.cpp)
+  if(WIN32)
+    target_link_libraries(unit_tests PRIVATE ws2_32)
+  endif()
+endif()
 
 # Read the test object pool from the source tree, so the tests work from any
 # working directory and without building the examples
