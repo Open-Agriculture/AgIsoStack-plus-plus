@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -219,7 +220,8 @@ namespace isobus
 					                             destinationControlFunction,
 					                             priority,
 					                             transmitCompleteCallback,
-					                             parentPointer });
+					                             parentPointer,
+					                             0 });
 					retVal = true;
 				}
 			}
@@ -306,9 +308,20 @@ namespace isobus
 			}
 		}
 
-		// Sent unlocked, as sending can call the transmit complete callback
-		for (const auto &message : messagesToSend)
+		// Sent unlocked, as sending can call the transmit complete callback.
+		// The messages of one source keep their order: once one of them has to be tried again,
+		// the later ones of that source wait behind it.
+		std::vector<DeferredMessage> messagesToRetry;
+		std::vector<std::shared_ptr<InternalControlFunction>> waitingSources;
+		for (auto &message : messagesToSend)
 		{
+			if (waitingSources.end() != std::find(waitingSources.begin(), waitingSources.end(), message.source))
+			{
+				messagesToRetry.push_back(std::move(message));
+				continue;
+			}
+
+			bool failed = false;
 			if (!send_can_message(message.parameterGroupNumber,
 			                      message.data.data(),
 			                      static_cast<std::uint32_t>(message.data.size()),
@@ -316,8 +329,35 @@ namespace isobus
 			                      message.destination,
 			                      message.priority,
 			                      message.transmitCompleteCallback,
-			                      message.parentPointer) &&
-			    (nullptr != message.transmitCompleteCallback))
+			                      message.parentPointer))
+			{
+				if (!message.source->holds_address())
+				{
+					failed = true;
+				}
+				else if (has_blocking_transport_session(message))
+				{
+					// A BAM of the same source, or an RTS/CTS session to the same destination, is still
+					// running (ISO 11783-3): wait for it, however long it takes, and count from its end.
+					message.firstFailedSendTimestamp_ms = 0;
+				}
+				else if (0 == message.firstFailedSendTimestamp_ms)
+				{
+					message.firstFailedSendTimestamp_ms = SystemTiming::get_timestamp_ms();
+				}
+				else if (SystemTiming::time_expired_ms(message.firstFailedSendTimestamp_ms, DEFERRED_MESSAGE_RETRY_MS))
+				{
+					failed = true;
+				}
+
+				if (!failed)
+				{
+					waitingSources.push_back(message.source);
+					messagesToRetry.push_back(std::move(message));
+				}
+			}
+
+			if (failed && (nullptr != message.transmitCompleteCallback))
 			{
 				message.transmitCompleteCallback(message.parameterGroupNumber,
 				                                 static_cast<std::uint32_t>(message.data.size()),
@@ -327,6 +367,22 @@ namespace isobus
 				                                 message.parentPointer);
 			}
 		}
+
+		if (!messagesToRetry.empty())
+		{
+			// In front of the messages held back since, so the order of the messages is kept
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			deferredMessages.insert(deferredMessages.begin(),
+			                        std::make_move_iterator(messagesToRetry.begin()),
+			                        std::make_move_iterator(messagesToRetry.end()));
+		}
+	}
+
+	bool CANNetworkManager::has_blocking_transport_session(const DeferredMessage &message)
+	{
+		const auto port = message.source->get_can_port();
+		return transportProtocols[port]->has_session(message.source, message.destination) ||
+		  extendedTransportProtocols[port]->has_session(message.source, message.destination);
 	}
 
 	void CANNetworkManager::update()
