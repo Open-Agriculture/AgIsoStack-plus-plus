@@ -465,12 +465,18 @@ namespace isobus
 			CANIdentifier::CANPriority priority; ///< The CAN priority of the message
 			TransmitCompleteCallback transmitCompleteCallback; ///< The callback for when the message is sent or fails to send
 			void *parentPointer; ///< The context of the callback
-			std::uint32_t firstFailedSendTimestamp_ms; ///< When sending it after the silence failed first, 0 while it has not failed yet
+			std::uint32_t firstFailedSendTimestamp_ms; ///< When sending it failed first while no transport session of its source blocked it, 0 if not yet
 		};
 		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< The number of messages that can be held back, sending more fails
-		static constexpr std::uint32_t DEFERRED_MESSAGE_RETRY_MS = 1000; ///< How long a held back message that could not be sent after the silence is tried again
+		static constexpr std::uint32_t DEFERRED_MESSAGE_RETRY_MS = 1000; ///< How long a held back message that could not be sent after the silence is tried again, counted while no transport session of its source blocks it
 		std::vector<DeferredMessage> deferredMessages; ///< Messages held back during the silence after an address claim
 		Mutex deferredMessagesMutex; ///< Protects deferredMessages
+
+		/// @brief Checks whether a transport session of the message's source to its destination is still active,
+		/// which keeps a multi-packet message from starting (one BAM per source, one RTS/CTS session per pair)
+		/// @param[in] message The held back message
+		/// @returns true if the TP or ETP has a session from the message's source to its destination
+		bool has_blocking_transport_session(const DeferredMessage &message);
 
 		std::list<ParameterGroupNumberCallbackData> protocolPGNCallbacks; ///< A list of PGN callback registered by CAN protocols
 		Queue<std::shared_ptr<CANMessage>> receivedMessageQueue; ///< A queue of received messages to process
