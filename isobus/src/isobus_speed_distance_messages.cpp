@@ -217,29 +217,30 @@ namespace isobus
 				                                                  receivedMachineSelectedSpeedCommandMessages.end());
 			}
 
+			// Each message is sent on a fixed grid, so the period does not grow by the latency of each update() call
 			if (SystemTiming::time_expired_ms(machineSelectedSpeedTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != machineSelectedSpeedTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendMachineSelectedSpeed));
-				machineSelectedSpeedTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				machineSelectedSpeedTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(machineSelectedSpeedTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			if (SystemTiming::time_expired_ms(wheelBasedSpeedTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != wheelBasedSpeedTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendWheelBasedSpeed));
-				wheelBasedSpeedTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				wheelBasedSpeedTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(wheelBasedSpeedTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			if (SystemTiming::time_expired_ms(groundBasedSpeedTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != groundBasedSpeedTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendGroundBasedSpeed));
-				groundBasedSpeedTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				groundBasedSpeedTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(groundBasedSpeedTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			if (SystemTiming::time_expired_ms(machineSelectedSpeedCommandTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != machineSelectedSpeedCommandTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendMachineSelectedSpeedCommand));
-				machineSelectedSpeedCommandTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				machineSelectedSpeedCommandTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(machineSelectedSpeedCommandTransmitTimestamp_ms, SPEED_DISTANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			txFlags.process_all_flags();
 		}

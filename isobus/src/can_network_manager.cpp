@@ -528,6 +528,9 @@ namespace isobus
 		LOG_DEBUG("[NM]: %s control function at address '%d' is deactivated.",
 		          controlFunction->get_type_string().c_str(),
 		          controlFunction->get_address());
+
+		// The application and open sessions can still hold it, and sending only checks the address
+		controlFunction->address = NULL_CAN_ADDRESS;
 	}
 
 	void CANNetworkManager::add_control_function_status_change_callback(ControlFunctionStateCallback callback)
@@ -790,6 +793,7 @@ namespace isobus
 					onlineControlFunction = targetControlFunction;
 				}
 			}
+			inactiveControlFunctions.remove(targetControlFunction);
 		}
 		else if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest) == message.get_identifier().get_parameter_group_number()) &&
 		         (channelIndex < CAN_PORT_MAXIMUM))
@@ -881,6 +885,7 @@ namespace isobus
 
 							// ECU has claimed since the last update, add it to the table
 							targetControlFunction = currentInternalControlFunction;
+							inactiveControlFunctions.remove(targetControlFunction);
 							if (addressChanged)
 							{
 								claimedControlFunctions.emplace_back(currentInternalControlFunction, claimedAddress);
