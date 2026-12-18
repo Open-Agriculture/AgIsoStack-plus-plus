@@ -15,6 +15,7 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -291,12 +292,12 @@ namespace isobus
 	}
 #endif
 
-	AX141150Plugin::AX141150Plugin(const std::string &portOrAddress, Mode mode, const std::string &pin) :
+	AX141150Plugin::AX141150Plugin(const std::string &portOrAddress, Mode mode, const std::string &configurationPin) :
 	  portOrAddress(portOrAddress),
-	  pin(is_valid_pin(pin) ? pin : DEFAULT_PIN),
+	  pin(is_valid_pin(configurationPin) ? configurationPin : DEFAULT_PIN),
 	  mode(mode)
 	{
-		if (!is_valid_pin(pin))
+		if (!is_valid_pin(configurationPin))
 		{
 			LOG_ERROR("[AX141150] The PIN must be exactly 6 digits, using the default PIN " + std::string(DEFAULT_PIN) + " instead.");
 		}
@@ -304,7 +305,7 @@ namespace isobus
 
 	AX141150Plugin::~AX141150Plugin()
 	{
-		close();
+		AX141150Plugin::close();
 	}
 
 	std::string AX141150Plugin::get_name() const
@@ -782,7 +783,7 @@ namespace isobus
 		struct RfcommSocketAddress
 		{
 			sa_family_t family;
-			std::uint8_t address[BLUETOOTH_ADDRESS_LENGTH];
+			std::array<std::uint8_t, BLUETOOTH_ADDRESS_LENGTH> address;
 			std::uint8_t channel;
 		};
 		static_assert(2 == offsetof(RfcommSocketAddress, address), "Unexpected sockaddr_rc layout");
@@ -936,7 +937,7 @@ namespace isobus
 
 	bool AX141150Plugin::receive_and_decode(std::uint32_t timeoutMs)
 	{
-		std::uint8_t chunk[READ_CHUNK_SIZE];
+		std::array<std::uint8_t, READ_CHUNK_SIZE> chunk;
 		std::size_t bytesRead = 0;
 
 #ifdef _WIN32
@@ -953,7 +954,7 @@ namespace isobus
 		}
 
 		DWORD count = 0;
-		if ((!portReady) || (!ReadFile(static_cast<HANDLE>(handle), chunk, sizeof(chunk), &count, nullptr)))
+		if ((!portReady) || (!ReadFile(static_cast<HANDLE>(handle), chunk.data(), static_cast<DWORD>(chunk.size()), &count, nullptr)))
 		{
 			set_last_error("Reading the port failed with error " + isobus::to_string(GetLastError()) + ", closing the connection.");
 			close_connection();
@@ -974,7 +975,7 @@ namespace isobus
 
 		if (0 != (pollingFileDescriptor.revents & POLLIN))
 		{
-			const ssize_t result = ::read(fileDescriptor, chunk, sizeof(chunk));
+			const ssize_t result = ::read(fileDescriptor, chunk.data(), chunk.size());
 			if (result > 0)
 			{
 				bytesRead = static_cast<std::size_t>(result);
@@ -999,7 +1000,7 @@ namespace isobus
 			return false;
 		}
 
-		receiveBuffer.insert(receiveBuffer.end(), chunk, chunk + bytesRead);
+		receiveBuffer.insert(receiveBuffer.end(), chunk.data(), chunk.data() + bytesRead);
 
 		std::vector<std::vector<std::uint8_t>> responses;
 		decode_messages(receiveBuffer, receivedFrames, responses);

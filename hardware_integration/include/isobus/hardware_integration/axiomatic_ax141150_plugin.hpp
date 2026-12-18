@@ -93,8 +93,8 @@ namespace isobus
 		/// @param[in] portOrAddress A serial port (`/dev/rfcomm0`, `COM5`, ...), on Linux a Bluetooth address (`00:11:22:33:44:55`),
 		/// or outside Windows `fd:N` for an already connected file descriptor N, which the driver duplicates and never closes
 		/// @param[in] mode The operating mode to put the converter in when the driver opens
-		/// @param[in] pin The 6 digit configuration PIN of the converter, used to enter configuration mode. If it isn't 6 digits, the default PIN is used.
-		explicit AX141150Plugin(const std::string &portOrAddress, Mode mode = Mode::Bridge, const std::string &pin = DEFAULT_PIN);
+		/// @param[in] configurationPin The 6 digit configuration PIN of the converter, used to enter configuration mode. If it isn't 6 digits, the default PIN is used.
+		explicit AX141150Plugin(const std::string &portOrAddress, Mode mode = Mode::Bridge, const std::string &configurationPin = DEFAULT_PIN);
 
 		/// @brief The destructor for AX141150Plugin
 		virtual ~AX141150Plugin();
