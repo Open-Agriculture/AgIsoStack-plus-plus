@@ -132,6 +132,35 @@ the frames the stack sends until it is back, so none reach the bus late. If the 
 reached or set up when the interface is opened, :code:`get_is_valid()` is false and the driver
 does not try again by itself: the application has to call :code:`open()` again.
 
+Axiomatic AX141150
+------------------
+
+Pair the converter with the computer first. Then select :code:`-DCAN_DRIVER=AX141150` and construct
+:code:`isobus::AX141150Plugin` with the serial port the operating system made for it, like
+:code:`"COM5"` on Windows, :code:`"/dev/cu.CAN2BT"` on macOS or :code:`"/dev/rfcomm0"` on Linux. On Linux
+the converter's Bluetooth address, like :code:`"00:11:22:33:44:55"`, works too and needs no serial port.
+An app that makes the Bluetooth connection itself, as on Android, can pass it as :code:`"fd:<N>"`, where
+N is an open file descriptor. In the examples, use :code:`--driver ax141150 --interface <port or address>`.
+
+When the driver opens, it puts the converter in bridge mode, so that every frame on the bus is
+forwarded. This needs the converter's configuration PIN, which is the third constructor argument if it
+is not the default :code:`"000000"`. The driver leaves the CAN baud rate of the converter as it is.
+
+If the converter rejects the PIN, the connection stays open and the converter keeps the mode it had.
+:code:`get_last_error()` then tells that the PIN was rejected.
+
+If the connection is lost, or the converter can't be reached or set up when the interface is started,
+:code:`get_is_valid()` is false and the driver does not try again by itself. To connect again, restart the
+hardware interface:
+
+1. Call :code:`isobus::CANHardwareInterface::stop()`. This drops the frames not sent yet, unassigns the
+   drivers of all channels and removes all listeners from the interface's event dispatchers.
+2. Assign a driver to each channel again with :code:`assign_can_channel_frame_handler()`, and add the listeners again.
+3. Call :code:`isobus::CANHardwareInterface::start()`.
+
+Calling only the driver's :code:`open()` is not enough: frames from before the connection was lost would reach
+the bus late, and no frames would be received if the converter was not connected when the interface was started.
+
 Listing the Attached CAN Adapters
 ---------------------------------
 

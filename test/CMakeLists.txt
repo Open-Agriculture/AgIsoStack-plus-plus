@@ -77,10 +77,6 @@ set(TEST_SRC
     helpers/control_function_helpers.cpp
     helpers/messaging_helpers.cpp)
 
-if("AX141150" IN_LIST CAN_DRIVER)
-  list(APPEND TEST_SRC axiomatic_ax141150_plugin_tests.cpp)
-endif()
-
 if(CAN_STACK_DISABLE_THREADS)
   # Most tests run on the VirtualCAN driver, which needs threads. Without
   # threads, build the tests for the single-threaded code paths only.
@@ -109,6 +105,12 @@ if("ProemionCANlink" IN_LIST CAN_DRIVER AND NOT CAN_STACK_DISABLE_THREADS)
   if(WIN32)
     target_link_libraries(unit_tests PRIVATE ws2_32)
   endif()
+endif()
+
+# The AX141150 driver is only built when it is selected, and its tests run a
+# fake converter on a thread
+if("AX141150" IN_LIST CAN_DRIVER AND NOT CAN_STACK_DISABLE_THREADS)
+  target_sources(unit_tests PRIVATE axiomatic_ax141150_plugin_tests.cpp)
 endif()
 
 # Read the test object pool from the source tree, so the tests work from any
