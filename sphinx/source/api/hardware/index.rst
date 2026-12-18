@@ -52,6 +52,7 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=WindowsKvaserCANlib` for Kvaser devices using Kvaser's CANlib, which is installed with the Kvaser driver (Windows)
 - :code:`-DCAN_DRIVER=CANsub` for the CSS Electronics CANsub over USB or Ethernet (Windows and Linux)
 - :code:`-DCAN_DRIVER=ProemionCANlink` for Proemion CANlink WiFi-CAN devices over TCP (Windows and Linux)
+- :code:`-DCAN_DRIVER=AX141150` for the Axiomatic AX141150 Bluetooth CAN converter (Linux, Windows and Mac OS)
 
 Or specify multiple using a semicolon separated list: :code:`-DCAN_DRIVER="<driver1>;<driver2>"`
 
@@ -131,6 +132,35 @@ the frames the stack sends until it is back, so none reach the bus late. If the 
 reached or set up when the interface is opened, :code:`get_is_valid()` is false and the driver
 does not try again by itself: the application has to call :code:`open()` again.
 
+Axiomatic AX141150
+------------------
+
+Pair the converter with the computer first. Then select :code:`-DCAN_DRIVER=AX141150` and construct
+:code:`isobus::AX141150Plugin` with the serial port the operating system made for it, like
+:code:`"COM5"` on Windows, :code:`"/dev/cu.CAN2BT"` on macOS or :code:`"/dev/rfcomm0"` on Linux. On Linux
+the converter's Bluetooth address, like :code:`"00:11:22:33:44:55"`, works too and needs no serial port.
+An app that makes the Bluetooth connection itself, as on Android, can pass it as :code:`"fd:<N>"`, where
+N is an open file descriptor. In the examples, use :code:`--driver ax141150 --interface <port or address>`.
+
+When the driver opens, it puts the converter in bridge mode, so that every frame on the bus is
+forwarded. This needs the converter's configuration PIN, which is the third constructor argument if it
+is not the default :code:`"000000"`. The driver leaves the CAN baud rate of the converter as it is.
+
+If the converter rejects the PIN, the connection stays open and the converter keeps the mode it had.
+:code:`get_last_error()` then tells that the PIN was rejected.
+
+If the connection is lost, or the converter can't be reached or set up when the interface is started,
+:code:`get_is_valid()` is false and the driver does not try again by itself. To connect again, restart the
+hardware interface:
+
+1. Call :code:`isobus::CANHardwareInterface::stop()`. This drops the frames not sent yet, unassigns the
+   drivers of all channels and removes all listeners from the interface's event dispatchers.
+2. Assign a driver to each channel again with :code:`assign_can_channel_frame_handler()`, and add the listeners again.
+3. Call :code:`isobus::CANHardwareInterface::start()`.
+
+Calling only the driver's :code:`open()` is not enough: frames from before the connection was lost would reach
+the bus late, and no frames would be received if the converter was not connected when the interface was started.
+
 Listing the Attached CAN Adapters
 ---------------------------------
 
@@ -160,6 +190,12 @@ Plugins that can't list adapters don't provide the function. Currently it is pro
   each of their CAN channels. :code:`name` is :code:`<host>@<channel>`, like :code:`"1a2b3c4d-eth.local@1"`,
   and :code:`serial` is the device ID, with the channel appended for every channel but the first, like
   :code:`"1a2b3c4d:2"`. Takes about one second.
+- :code:`AX141150Plugin`: lists the serial ports a paired converter can be behind, so other Bluetooth serial
+  devices are listed too, and a listed port can be out of range or off. On Windows these are the outgoing
+  Bluetooth COM ports: :code:`name` is the port (:code:`"COM5"`), :code:`serial` the Bluetooth address and
+  :code:`description` the Bluetooth name. On macOS they are the :code:`/dev/cu.*` ports, which include other
+  serial adapters. On Linux they are the :code:`/dev/rfcomm*` ports, so bind the converter with
+  :code:`rfcomm bind` first. On macOS and Linux only :code:`name` is filled in.
 
 .. code-block:: c++
 
