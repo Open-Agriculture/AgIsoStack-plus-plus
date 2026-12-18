@@ -412,6 +412,43 @@ TEST_F(IsobusShortcutButtonSenderTest, ShortcutButtonServerCountsPermitToStop)
 	EXPECT_EQ(2, isbFrames.back().data[6]);
 }
 
+TEST_F(IsobusShortcutButtonSenderTest, ShortcutButtonServerSendsOnAFixedGrid)
+{
+	ShortcutButtonInterface interfaceUnderTest(internalECU, true);
+	interfaceUnderTest.initialize();
+
+	// Runs update() after the given delay and tells whether it sent an ISB message
+	const auto sent_after_ms = [this, &interfaceUnderTest](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundMessage = false;
+		time_source.simulate_delay_ms(delay_ms);
+		interfaceUnderTest.update();
+		CANHardwareInterface::update();
+		while (observer.read_frame(frame, 10))
+		{
+			foundMessage |= (0xFD02 == CANIdentifier(frame.identifier).get_parameter_group_number());
+		}
+		return foundMessage;
+	};
+
+	// After a long pause, the grid starts at this message (time S)
+	EXPECT_TRUE(sent_after_ms(5000));
+	// update() runs 50 ms late, which must not move the grid: S + 1000 ms
+	EXPECT_TRUE(sent_after_ms(1050));
+	// Not yet due at S + 1950 ms
+	EXPECT_FALSE(sent_after_ms(900));
+	// Due at S + 2000 ms, not 1000 ms after the late message
+	EXPECT_TRUE(sent_after_ms(50));
+
+	// update() runs 950 ms late, at S + 3950 ms: more than a tenth of a period, so the grid starts again there
+	EXPECT_TRUE(sent_after_ms(1950));
+	// The old grid had the next one at S + 4000 ms, only 50 ms after the late one
+	EXPECT_FALSE(sent_after_ms(50));
+	EXPECT_FALSE(sent_after_ms(940));
+	// Due 1000 ms after the late message
+	EXPECT_TRUE(sent_after_ms(10));
+}
+
 TEST_F(IsobusShortcutButtonSenderTest, ShortcutButtonClientDoesNotSend)
 {
 	ShortcutButtonInterface interfaceUnderTest(internalECU, false);

@@ -420,6 +420,65 @@ TEST_F(MaintainPowerTest, KeyOnBeforeUpdateSendsNoRequest)
 	testPlugin.close();
 }
 
+TEST_F(MaintainPowerTest, MaintainPowerIsSentOnAFixedGrid)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto testECU = test_helpers::claim_internal_control_function(0x84, 0, time_source);
+	testPlugin.clear_queue();
+	TestMaintainPowerInterface interfaceUnderTest(testECU);
+	interfaceUnderTest.initialize();
+	interfaceUnderTest.set_maintain_power_time(10000);
+	test_helpers::force_claim_partnered_control_function(0x49, 0);
+
+	// Runs update() after the given delay and tells whether it sent a message
+	const auto sent_after_ms = [this, &interfaceUnderTest, &testPlugin](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundMessage = false;
+		time_source.simulate_delay_ms(delay_ms);
+		interfaceUnderTest.update();
+		CANHardwareInterface::update();
+		while (testPlugin.read_frame(frame, 10))
+		{
+			foundMessage = true;
+		}
+		return foundMessage;
+	};
+
+	// The key switch turns off at time S, which starts the grid and sends the first message
+	CANMessageFrame keySwitchFrame = {};
+	keySwitchFrame.isExtendedFrame = true;
+	keySwitchFrame.identifier = 0x0CFE4849;
+	keySwitchFrame.dataLength = 8;
+	keySwitchFrame.data[7] = 0x55; // Key switch not off
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(keySwitchFrame);
+	CANNetworkManager::CANNetwork.update();
+	keySwitchFrame.data[7] = 0x00; // Key switch off
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(keySwitchFrame);
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_TRUE(sent_after_ms(0));
+
+	// update() runs 10 ms late, which must not move the grid: S + 1000 ms
+	EXPECT_TRUE(sent_after_ms(1010));
+	// Not yet due at S + 1990 ms
+	EXPECT_FALSE(sent_after_ms(980));
+	// Due at S + 2000 ms, not 1000 ms after the late message
+	EXPECT_TRUE(sent_after_ms(10));
+
+	// update() runs 950 ms late, at S + 3950 ms: more than a tenth of a period, so the grid starts again there
+	EXPECT_TRUE(sent_after_ms(1950));
+	// The old grid had the next one at S + 4000 ms, only 50 ms after the late one
+	EXPECT_FALSE(sent_after_ms(50));
+	EXPECT_FALSE(sent_after_ms(940));
+	// Due 1000 ms after the late message
+	EXPECT_TRUE(sent_after_ms(10));
+}
+
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 TEST_F(MaintainPowerTest, ReceiveThreadDoesNotRaceUpdate)
 {
