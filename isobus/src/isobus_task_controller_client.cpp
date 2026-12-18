@@ -1693,6 +1693,15 @@ namespace isobus
 		    (nullptr != message.get_source_control_function()))
 		{
 			auto parentTC = static_cast<TaskControllerClient *>(parentPointer);
+
+			// The partner's callbacks get destination-specific messages sent to any internal control function,
+			// so ignore those meant for another one. Broadcasts have no destination and still reach every client.
+			const auto destination = message.get_destination_control_function();
+			if ((nullptr != destination) && (destination != parentTC->myControlFunction))
+			{
+				return;
+			}
+
 			const std::uint32_t run = parentTC->runNumber; // An error found below stops this run only (request_termination())
 			auto &clientMutex = parentTC->clientMutex;
 			(void)clientMutex;
