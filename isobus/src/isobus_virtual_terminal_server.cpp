@@ -3343,9 +3343,11 @@ namespace isobus
 						case VirtualTerminalObjectType::OutputMeter:
 						case VirtualTerminalObjectType::InputBoolean:
 						{
-							// These objects are square, sized by their width alone (ISO 11783-6:2018, B.8.2 and B.11.2).
-							// A width or height of 0 means a size of 0, so the object is not drawn (F.18).
-							const std::uint16_t side = ((0 == newWidth) || (0 == newHeight)) ? 0 : newWidth;
+							// These objects are square, sized by their width alone (ISO 11783-6:2018, B.8.2 and B.11.2),
+							// so the height is ignored. A width of 0 means a size of 0 and the object is not drawn (F.18).
+							// The AEF conformance tests expect this: a Change Size with the old width and a height of 0
+							// leaves an Output Meter or Input Boolean unchanged.
+							const std::uint16_t side = newWidth;
 							targetObject->set_width(side);
 							targetObject->set_height(side);
 							success = true;
