@@ -973,7 +973,7 @@ namespace isobus
 			case StateMachineState::BeginTransferDDOP:
 			{
 				bool transmitSuccessful = false;
-				const std::uint32_t dataLength = static_cast<std::uint32_t>(get_binary_ddop().size() + 1); // Account for Mux byte
+				const auto dataLength = static_cast<std::uint32_t>(get_binary_ddop().size() + 1); // Account for Mux byte
 
 				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData),
 				                                                                    nullptr,
@@ -1450,7 +1450,7 @@ namespace isobus
 				// We don't control the content of this DDOP, and have no assurances that the schema is even valid,
 				// so every length is checked against what is left of the DDOP before it is used.
 				const CANDataSpan binaryDDOP = get_binary_ddop();
-				const std::uint32_t ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+				const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
 				constexpr std::uint32_t LABEL_LENGTH = task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
 				bool labelsFound = false;
 

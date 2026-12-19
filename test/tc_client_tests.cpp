@@ -20,7 +20,7 @@ using namespace isobus;
 class DerivedTestTCClient : public TaskControllerClient
 {
 public:
-	using TaskControllerClient::ProcessDataCommands;
+	using ProcessDataCommands = TaskControllerClient::ProcessDataCommands;
 
 	DerivedTestTCClient(std::shared_ptr<PartneredControlFunction> partner, std::shared_ptr<InternalControlFunction> clientSource, std::shared_ptr<PartneredControlFunction> primaryVT = nullptr) :
 	  TaskControllerClient(partner, clientSource, primaryVT) {
