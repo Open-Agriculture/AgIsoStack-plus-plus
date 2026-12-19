@@ -513,6 +513,10 @@ namespace isobus
 		/// @brief Clears all queued TC commands and responses
 		void clear_queues();
 
+		/// @brief Gets the bytes of the pool that gets uploaded to the TC, for the current upload mode
+		/// @returns The generated pool, or the one the application supplied. Empty if there is none yet.
+		CANDataSpan get_binary_ddop() const;
+
 		/// @brief Checks if a DDOP was provided via one of the configure functions
 		/// @returns true if a DDOP was provided, otherwise false
 		bool get_was_ddop_supplied() const;
@@ -581,8 +585,10 @@ namespace isobus
 		/// @brief Sends a Process Data ACK
 		/// @param[in] elementNumber The element number being acked
 		/// @param[in] ddi The DDI being acked
+		/// @param[in] command The command of the message being acknowledged
+		/// @param[in] errorCodes The process data error codes of the acknowledgement, 0 for no error
 		/// @returns `true` if the message was sent, otherwise `false`
-		bool send_pdack(std::uint16_t elementNumber, std::uint16_t ddi) const;
+		bool send_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes) const;
 
 		/// @brief Sends a request to the TC for its localization label
 		/// @details The Request Localization Label message allows the client to determine the availability of the requested
@@ -758,8 +764,8 @@ namespace isobus
 		std::list<ProcessDataCallbackInfo> queuedValueCommands; ///< A list of queued value commands that will be processed on the next update
 		std::list<ProcessDataCallbackInfo> measurementDistanceIntervalCommands; ///< A list of measurement commands that will be processed on a distance interval
 		std::list<ProcessDataCallbackInfo> measurementTimeIntervalCommands; ///< A list of measurement commands that will be processed on a time interval
-		std::list<ProcessDataCallbackInfo> measurementMinimumThresholdCommands; ///< A list of measurement commands that will be processed when the value drops below a threshold
-		std::list<ProcessDataCallbackInfo> measurementMaximumThresholdCommands; ///< A list of measurement commands that will be processed when the value above a threshold
+		std::list<ProcessDataCallbackInfo> measurementMinimumThresholdCommands; ///< A list of measurement commands that will be processed when the value rises above a threshold
+		std::list<ProcessDataCallbackInfo> measurementMaximumThresholdCommands; ///< A list of measurement commands that will be processed when the value drops below a threshold
 		std::list<ProcessDataCallbackInfo> measurementOnChangeThresholdCommands; ///< A list of measurement commands that will be processed when the value changes by the specified amount
 		Mutex clientMutex; ///< A general mutex to protect data in the worker thread against data accessed by the app or the network manager
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
