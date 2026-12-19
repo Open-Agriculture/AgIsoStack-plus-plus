@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 #include <thread>
@@ -1218,7 +1219,7 @@ namespace isobus
 			          isobus::to_string(static_cast<int>(info.elementNumber)) +
 			          " DDI: " +
 			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is above the raw value: " +
+			          " when it is below the raw value: " +
 			          isobus::to_string(static_cast<int>(info.processDataValue)));
 		}
 		else
@@ -1246,7 +1247,7 @@ namespace isobus
 			          isobus::to_string(static_cast<int>(info.elementNumber)) +
 			          " DDI: " +
 			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is below the raw value: " +
+			          " when it is above the raw value: " +
 			          isobus::to_string(static_cast<int>(info.processDataValue)));
 		}
 		else
@@ -1388,7 +1389,7 @@ namespace isobus
 
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
-					triggerData.processDataValue = settings.enableMinimumWithinThresholdTrigger;
+					triggerData.processDataValue = settings.minimumWithinThreshold;
 					add_measurement_minimum_threshold(triggerData);
 				}
 				else
@@ -1526,7 +1527,7 @@ namespace isobus
 				LOCK_GUARD(Mutex, clientMutex);
 				if (StateMachineState::Connected == currentState)
 				{
-					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi);
+					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::SetValueAndAcknowledge, 0);
 				}
 			}
 		}
@@ -1600,13 +1601,13 @@ namespace isobus
 				}
 				if (!measurementMaxCommand.thresholdPassed)
 				{
-					if ((newValue > measurementMaxCommand.processDataValue) &&
+					if ((newValue < measurementMaxCommand.processDataValue) &&
 					    (send_value_command(measurementMaxCommand.elementNumber, measurementMaxCommand.ddi, newValue)))
 					{
 						measurementMaxCommand.thresholdPassed = true;
 					}
 				}
-				else if (newValue < measurementMaxCommand.processDataValue)
+				else if (newValue > measurementMaxCommand.processDataValue)
 				{
 					measurementMaxCommand.thresholdPassed = false;
 				}
@@ -1624,13 +1625,13 @@ namespace isobus
 				}
 				if (!measurementMinCommand.thresholdPassed)
 				{
-					if ((newValue < measurementMinCommand.processDataValue) &&
+					if ((newValue > measurementMinCommand.processDataValue) &&
 					    (send_value_command(measurementMinCommand.elementNumber, measurementMinCommand.ddi, newValue)))
 					{
 						measurementMinCommand.thresholdPassed = true;
 					}
 				}
-				else if (newValue > measurementMinCommand.processDataValue)
+				else if (newValue < measurementMinCommand.processDataValue)
 				{
 					measurementMinCommand.thresholdPassed = false;
 				}
@@ -1646,15 +1647,10 @@ namespace isobus
 				{
 					return;
 				}
-				std::int64_t lowerLimit = (static_cast<std::int64_t>(measurementChangeCommand.lastValue) - measurementChangeCommand.processDataValue);
-				if (lowerLimit < 0)
-				{
-					lowerLimit = 0;
-				}
+				const std::int64_t distance = std::abs(static_cast<std::int64_t>(newValue) - measurementChangeCommand.lastValue);
 
 				if ((newValue != measurementChangeCommand.lastValue) &&
-				    ((newValue >= (measurementChangeCommand.lastValue + measurementChangeCommand.processDataValue)) ||
-				     (newValue <= lowerLimit)) &&
+				    (distance >= measurementChangeCommand.processDataValue) &&
 				    (send_value_command(measurementChangeCommand.elementNumber, measurementChangeCommand.ddi, newValue)))
 				{
 					measurementChangeCommand.lastValue = newValue;
@@ -2330,15 +2326,16 @@ namespace isobus
 		                                                      partnerControlFunction);
 	}
 
-	bool TaskControllerClient::send_pdack(std::uint16_t elementNumber, std::uint16_t ddi) const
+	bool TaskControllerClient::send_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes) const
 	{
+		const std::uint8_t acknowledgedCommand = (serverVersion >= static_cast<std::uint8_t>(Version::SecondPublishedEdition)) ? static_cast<std::uint8_t>(0xF0 | static_cast<std::uint8_t>(command)) : 0xFF;
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(static_cast<std::uint8_t>(ProcessDataCommands::ProcessDataAcknowledge) |
 			                                                                                   static_cast<std::uint8_t>(elementNumber & 0x0F) << 4),
 			                                                         static_cast<std::uint8_t>(elementNumber >> 4),
 			                                                         static_cast<std::uint8_t>(ddi & 0xFF),
 			                                                         static_cast<std::uint8_t>(ddi >> 8),
-			                                                         0xFF,
-			                                                         0xFF,
+			                                                         errorCodes,
+			                                                         acknowledgedCommand,
 			                                                         0xFF,
 			                                                         0xFF };
 		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData),

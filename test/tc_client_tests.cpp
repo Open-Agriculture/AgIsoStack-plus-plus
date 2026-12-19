@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <thread>
 
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
@@ -19,6 +20,8 @@ using namespace isobus;
 class DerivedTestTCClient : public TaskControllerClient
 {
 public:
+	using TaskControllerClient::ProcessDataCommands;
+
 	DerivedTestTCClient(std::shared_ptr<PartneredControlFunction> partner, std::shared_ptr<InternalControlFunction> clientSource, std::shared_ptr<PartneredControlFunction> primaryVT = nullptr) :
 	  TaskControllerClient(partner, clientSource, primaryVT) {
 		  // Does nothing
@@ -69,9 +72,9 @@ public:
 		return TaskControllerClient::send_delete_object_pool();
 	}
 
-	bool test_wrapper_send_pdack(std::uint16_t elementNumber, std::uint16_t ddi) const
+	bool test_wrapper_send_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes) const
 	{
-		return TaskControllerClient::send_pdack(elementNumber, ddi);
+		return TaskControllerClient::send_pdack(elementNumber, ddi, command, errorCodes);
 	}
 
 	bool test_wrapper_send_value_command(std::uint16_t elementNumber, std::uint16_t ddi, std::uint32_t value) const
@@ -465,7 +468,7 @@ TEST_F(TaskControllerClientTest, MessageEncoding)
 	}
 
 	// Test PDACK
-	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_pdack(47, 29));
+	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_pdack(47, 29, DerivedTestTCClient::ProcessDataCommands::SetValueAndAcknowledge, 0x04));
 	time_source.update_for_ms(5);
 	serverTC.read_frame(testFrame);
 	ASSERT_TRUE(testFrame.isExtendedFrame);
@@ -475,6 +478,10 @@ TEST_F(TaskControllerClientTest, MessageEncoding)
 	EXPECT_EQ(0x02, testFrame.data[1]);
 	EXPECT_EQ(0x1D, testFrame.data[2]);
 	EXPECT_EQ(0x00, testFrame.data[3]);
+	EXPECT_EQ(0x04, testFrame.data[4]);
+	EXPECT_EQ(0xFF, testFrame.data[5]); // The TC version is not known yet
+	EXPECT_EQ(0xFF, testFrame.data[6]);
+	EXPECT_EQ(0xFF, testFrame.data[7]);
 
 	// Test Value Command
 	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_value_command(1234, 567, 8910));
@@ -2135,9 +2142,9 @@ TEST_F(TaskControllerClientTest, DeclinedRequestValueIsIgnored)
 	interfaceUnderTest.update();
 	EXPECT_EQ(0, valueSeenBySecondCallback);
 
-	// Maximum threshold of 16 for element 0x5A, DDI 0x3A19
+	// Minimum threshold of 16 for element 0x5A, DDI 0x3A19
 	valueSeenBySecondCallback = -1;
-	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB87F7, { 0xA7, 0x05, 0x19, 0x3A, 0x10, 0x00, 0x00, 0x00 }));
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB87F7, { 0xA6, 0x05, 0x19, 0x3A, 0x10, 0x00, 0x00, 0x00 }));
 	CANNetworkManager::CANNetwork.update();
 	interfaceUnderTest.update();
 	EXPECT_EQ(0, valueSeenBySecondCallback);
@@ -2226,9 +2233,9 @@ TEST_F(TaskControllerClientTest, NoAnswerIsSentAfterACallbackRestartsTheClient)
 	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, interfaceUnderTest.test_wrapper_get_state());
 	expect_no_answer_sent();
 
-	// Maximum threshold of 0 for element 4, DDI 3
+	// Minimum threshold of 0 for element 4, DDI 3
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
-	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB88F8, { 0x47, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }));
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB88F8, { 0x46, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }));
 	CANNetworkManager::CANNetwork.update();
 	interfaceUnderTest.update();
 	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, interfaceUnderTest.test_wrapper_get_state());
@@ -2538,6 +2545,26 @@ protected:
 		expect_whole_upload_of(expected, label);
 	}
 
+	std::size_t values_sent_for(std::int32_t value)
+	{
+		currentValue = value;
+		client->update();
+		return sent_frames(0x03).size();
+	}
+
+	static bool report_current_value(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
+	{
+		value = static_cast<TaskControllerClientConnectedTest *>(parentPointer)->currentValue;
+		return true;
+	}
+
+	static bool offer_minimum_threshold_of_100(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
+	{
+		settings.enableMinimumWithinThresholdTrigger = true;
+		settings.minimumWithinThreshold = 100;
+		return true;
+	}
+
 	static bool record_offered_ddi(std::uint16_t, std::uint16_t ddi, TaskControllerClient::DefaultProcessDataSettings &, void *parentPointer)
 	{
 		static_cast<TaskControllerClientConnectedTest *>(parentPointer)->offeredDDIs.push_back(ddi);
@@ -2555,6 +2582,7 @@ protected:
 	std::shared_ptr<PartneredControlFunction> partnerTC;
 	std::unique_ptr<DerivedTestTCClient> client;
 	std::vector<std::uint16_t> offeredDDIs;
+	std::int32_t currentValue = 0;
 };
 
 TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
@@ -2694,4 +2722,86 @@ TEST_F(TaskControllerClientConnectedTest, DeleteAtConnectGoesStraightToTheUpload
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForDeleteObjectPoolResponse);
 	receive({ 0xB1, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	EXPECT_EQ(TaskControllerClient::StateMachineState::SendRequestTransferObjectPool, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, SetValueIsAcknowledgedWithoutErrors)
+{
+	const std::vector<std::pair<std::uint8_t, std::uint8_t>> versionsAndAcknowledgedCommands = { { 0, 0xFF }, { 3, 0xFF }, { 4, 0xFA } };
+
+	for (const auto &versionAndCommand : versionsAndAcknowledgedCommands)
+	{
+		const std::string label = "TC version " + std::to_string(versionAndCommand.first);
+
+		receive({ 0x10, versionAndCommand.first, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		connect();
+		receive({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Set value and acknowledge, element 4, DDI 3
+		client->update();
+
+		const auto acknowledgements = sent_frames(0x0D);
+		ASSERT_EQ(1u, acknowledgements.size()) << label;
+
+		const std::array<std::uint8_t, 8> expected = { 0x4D, 0x00, 0x03, 0x00, 0x00, versionAndCommand.second, 0xFF, 0xFF };
+		EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label;
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MinimumThresholdSendsWhenTheValueRisesAboveIt)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive({ 0x46, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x00 }); // Minimum threshold of 16 for element 4, DDI 3
+
+	EXPECT_EQ(0u, values_sent_for(16));
+	EXPECT_EQ(1u, values_sent_for(17));
+	EXPECT_EQ(0u, values_sent_for(18));
+	EXPECT_EQ(0u, values_sent_for(16));
+	EXPECT_EQ(0u, values_sent_for(17)) << "16 is on the threshold, not below it";
+	EXPECT_EQ(0u, values_sent_for(15));
+	EXPECT_EQ(1u, values_sent_for(17));
+}
+
+TEST_F(TaskControllerClientConnectedTest, MaximumThresholdSendsWhenTheValueDropsBelowIt)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive({ 0x47, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x00 }); // Maximum threshold of 16 for element 4, DDI 3
+
+	EXPECT_EQ(0u, values_sent_for(16));
+	EXPECT_EQ(1u, values_sent_for(15));
+	EXPECT_EQ(0u, values_sent_for(14));
+	EXPECT_EQ(0u, values_sent_for(16));
+	EXPECT_EQ(0u, values_sent_for(15)) << "16 is on the threshold, not above it";
+	EXPECT_EQ(0u, values_sent_for(17));
+	EXPECT_EQ(1u, values_sent_for(15));
+}
+
+TEST_F(TaskControllerClientConnectedTest, DefaultMinimumThresholdUsesTheConfiguredValue)
+{
+	client->add_default_process_data_requested_callback(offer_minimum_threshold_of_100, nullptr);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	request_default_data();
+	client->add_request_value_callback(report_current_value, this);
+
+	EXPECT_EQ(0u, values_sent_for(50));
+	EXPECT_EQ(1u, values_sent_for(150));
+}
+
+TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheThreshold)
+{
+	constexpr std::int32_t MAX = std::numeric_limits<std::int32_t>::max();
+	constexpr std::int32_t MIN = std::numeric_limits<std::int32_t>::min();
+
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive({ 0x48, 0x00, 0x03, 0x00, 0x0A, 0x00, 0x00, 0x00 }); // Change of 10 for element 4, DDI 3
+
+	EXPECT_EQ(1u, values_sent_for(12));
+	EXPECT_EQ(0u, values_sent_for(3));
+	EXPECT_EQ(1u, values_sent_for(2));
+	EXPECT_EQ(0u, values_sent_for(0));
+	EXPECT_EQ(1u, values_sent_for(-8));
+	EXPECT_EQ(0u, values_sent_for(-9));
+	EXPECT_EQ(1u, values_sent_for(MAX));
+	EXPECT_EQ(0u, values_sent_for(MAX - 9));
+	EXPECT_EQ(1u, values_sent_for(MIN));
 }
