@@ -1611,14 +1611,31 @@ namespace isobus
 		struct AuxiliaryFunctionState
 		{
 			AuxiliaryAssignment assignment; ///< The assignment the server is making
-			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> releasedInputWorkingSet; ///< The working set of an input the function's working set may still use, nullptr if none
-			std::uint16_t releasedInputObjectID = NULL_OBJECT_ID; ///< That input's object ID, kept in use until a removal is acknowledged
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> heldInputWorkingSet; ///< The working set of the input the function's working set may use, nullptr if none
+			std::uint16_t heldInputObjectID = NULL_OBJECT_ID; ///< That input's object ID: set when it is sent, cleared when a removal is acknowledged or it is refused
 			std::uint32_t commandTimestamp_ms = 0; ///< When the last command was sent
 			std::uint8_t functionType = REMOVE_ASSIGNMENT_FUNCTION_TYPE; ///< The function type to send, cached from the object pool
 			std::uint8_t attempts = 0; ///< Commands sent for the current assignment
 			bool isAwaitingResponse = false; ///< True while a command is unanswered
 			bool isChangedWhileAwaitingResponse = false; ///< True if the unanswered command is outdated
 			bool isRemovalOfReleasedInput = false; ///< True if the unanswered command removes the released input
+
+			/// @brief Checks if the function's working set may still use an input that the function is leaving
+			/// @param[in] inputWorkingSet The working set of the input, or nullptr for any input
+			/// @param[in] inputObjectID The Auxiliary Input object ID, ignored for any input
+			/// @returns true if it is releasing that input, which needs a removal first
+			bool get_is_releasing_input(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet = nullptr, std::uint16_t inputObjectID = NULL_OBJECT_ID) const
+			{
+				const bool isReleasing = (nullptr != heldInputWorkingSet) && ((heldInputWorkingSet != assignment.inputWorkingSet) || (heldInputObjectID != assignment.inputObjectID));
+				return isReleasing && ((nullptr == inputWorkingSet) || ((inputWorkingSet == heldInputWorkingSet) && (inputObjectID == heldInputObjectID)));
+			}
+
+			/// @brief Forgets the input the function's working set may use
+			void clear_held_input()
+			{
+				heldInputWorkingSet = nullptr;
+				heldInputObjectID = NULL_OBJECT_ID;
+			}
 		};
 
 		/// @brief The progress of enabling or disabling one Auxiliary Input

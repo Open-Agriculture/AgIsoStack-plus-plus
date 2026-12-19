@@ -1212,8 +1212,7 @@ namespace isobus
 
 		for (const auto &other : auxiliaryFunctionStates)
 		{
-			retVal = retVal ||
-			  ((&other != &state) && (nullptr != inputWorkingSet) && (inputWorkingSet == other.releasedInputWorkingSet) && (inputObjectID == other.releasedInputObjectID));
+			retVal = retVal || ((&other != &state) && (nullptr != inputWorkingSet) && other.get_is_releasing_input(inputWorkingSet, inputObjectID));
 		}
 		return retVal;
 	}
@@ -1244,22 +1243,8 @@ namespace isobus
 		// Only the operator resends an unchanged assignment (ISO 11783-6 J.5 step 8)
 		if ((!isUnchanged) || isMadeByOperator)
 		{
-			// The function's working set may still use the input it leaves: it got that assignment, or it can still accept it. The input
-			// stays in use until a removal is acknowledged, so it is not enabled for, or assigned to, another function before (J.7.5)
-			const bool mayInputStillBeUsed = (nullptr != assignment.inputWorkingSet) && (!assignment.hasFailed) && (assignment.isAcknowledged || state.isAwaitingResponse);
-
-			if (mayInputStillBeUsed && (!isUnchanged) && (nullptr == state.releasedInputWorkingSet))
-			{
-				state.releasedInputWorkingSet = assignment.inputWorkingSet;
-				state.releasedInputObjectID = assignment.inputObjectID;
-			}
-			if ((nullptr != inputWorkingSet) && (inputWorkingSet == state.releasedInputWorkingSet) && (inputObjectID == state.releasedInputObjectID))
-			{
-				// Assigned back to the input it was giving up, which needs no removal
-				state.releasedInputWorkingSet = nullptr;
-				state.releasedInputObjectID = NULL_OBJECT_ID;
-			}
-
+			// The input the function's working set may still use is kept in its held input, whatever was changed since it was sent. If the new
+			// input is another one, that input stays in use until a removal is acknowledged, so it is not enabled for, or assigned to, another function before (J.7.5)
 			assignment.inputWorkingSet = inputWorkingSet;
 			assignment.inputObjectID = inputObjectID;
 			assignment.isMadeByOperator = isMadeByOperator;
@@ -1445,7 +1430,7 @@ namespace isobus
 			for (const auto &state : auxiliaryFunctionStates)
 			{
 				// An input is disabled only after the removal from it is acknowledged (ISO 11783-6 Figure J.7)
-				const bool isReleased = (input.inputWorkingSet == state.releasedInputWorkingSet) && (input.inputObjectID == state.releasedInputObjectID);
+				const bool isReleased = state.get_is_releasing_input(input.inputWorkingSet, input.inputObjectID);
 				isUsed = isUsed || isReleased || get_does_assignment_use_input(state.assignment, input.inputWorkingSet, input.inputObjectID);
 			}
 
@@ -1524,8 +1509,7 @@ namespace isobus
 					LOG_WARNING("[VT Server]: Client %u did not answer the assignment command for function %u, it is not available.", state.assignment.functionWorkingSet->get_control_function()->get_address(), state.assignment.functionObjectID);
 					state.isChangedWhileAwaitingResponse = false;
 					state.assignment.hasFailed = true;
-					state.releasedInputWorkingSet = nullptr;
-					state.releasedInputObjectID = NULL_OBJECT_ID;
+					state.clear_held_input();
 					pendingAuxiliaryAssignmentEvents.emplace_back(state.assignment, AuxiliaryAssignmentEvent::NotAvailable);
 					// Its input is disabled if no other function uses it, as for a rejected assignment
 					update_auxiliary_input_states_locked();
@@ -1542,14 +1526,14 @@ namespace isobus
 		{
 			const auto &assignment = state.assignment;
 			// A function moving to another input first gets the removal from the one it leaves (ISO 11783-6 J.7.5)
-			const bool isRemovalOfReleasedInputDue = (nullptr != state.releasedInputWorkingSet) && (!state.isAwaitingResponse);
+			const bool isRemovalOfReleasedInputDue = state.get_is_releasing_input() && (!state.isAwaitingResponse);
 			// An input is only assigned once its status message is enabled (ISO 11783-6 J.7.11), and once no other function's
 			// working set may still use it, so a Single Assignment input is never used by two functions
 			const bool isDue = isRemovalOfReleasedInputDue ||
 			  ((!assignment.isAcknowledged) &&
 			   (!assignment.hasFailed) &&
 			   (!state.isAwaitingResponse) &&
-			   (nullptr == state.releasedInputWorkingSet) &&
+			   (!state.get_is_releasing_input()) &&
 			   ((nullptr == assignment.inputWorkingSet) ||
 			    (get_is_auxiliary_input_enabled_locked(assignment.inputWorkingSet, assignment.inputObjectID) &&
 			     (!get_is_auxiliary_input_released_by_other_function_locked(state, assignment.inputWorkingSet, assignment.inputObjectID)))));
@@ -1575,6 +1559,9 @@ namespace isobus
 					command.inputUnitName = assignment.inputWorkingSet->get_control_function()->get_NAME().get_full_name();
 					command.inputObjectID = assignment.inputObjectID;
 					command.functionType = state.functionType;
+					// From now on the function's working set may use the input, until it refuses it or acknowledges a removal
+					state.heldInputWorkingSet = assignment.inputWorkingSet;
+					state.heldInputObjectID = assignment.inputObjectID;
 				}
 				commands.push_back(command);
 				state.isAwaitingResponse = true;
@@ -1672,8 +1659,7 @@ namespace isobus
 					// The function's working set no longer uses the input it left, so it is free for others (ISO 11783-6 Figure J.7)
 					state.isRemovalOfReleasedInput = false;
 					state.isChangedWhileAwaitingResponse = false;
-					state.releasedInputWorkingSet = nullptr;
-					state.releasedInputObjectID = NULL_OBJECT_ID;
+					state.clear_held_input();
 					state.attempts = 0;
 
 					if (isRejected)
@@ -1697,11 +1683,18 @@ namespace isobus
 				{
 					// It answers an outdated command, the current one is sent next
 					state.isChangedWhileAwaitingResponse = false;
+					if (isRejected)
+					{
+						// It did not take the input of the outdated command, so that input needs no removal
+						state.clear_held_input();
+						update_auxiliary_input_states_locked();
+					}
 				}
 				else if (isRejected)
 				{
 					LOG_WARNING("[VT Server]: Client %u rejected the assignment of function %u.", workingSet->get_control_function()->get_address(), functionObjectID);
 					state.assignment.hasFailed = true;
+					state.clear_held_input();
 					pendingAuxiliaryAssignmentEvents.emplace_back(state.assignment, AuxiliaryAssignmentEvent::Rejected);
 					update_auxiliary_input_states_locked();
 				}
