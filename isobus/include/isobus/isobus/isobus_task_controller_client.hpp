@@ -513,6 +513,10 @@ namespace isobus
 		/// @brief Clears all queued TC commands and responses
 		void clear_queues();
 
+		/// @brief Gets the bytes of the pool that gets uploaded to the TC, for the current upload mode
+		/// @returns The generated pool, or the one the application supplied. Empty if there is none yet.
+		CANDataSpan get_binary_ddop() const;
+
 		/// @brief Checks if a DDOP was provided via one of the configure functions
 		/// @returns true if a DDOP was provided, otherwise false
 		bool get_was_ddop_supplied() const;

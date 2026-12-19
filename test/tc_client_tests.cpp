@@ -798,11 +798,6 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	CANNetworkManager::CANNetwork.update();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendRequestTransferObjectPool);
 
-	// Test generating a null DDOP
-	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
-	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::ProcessDDOP);
-	EXPECT_DEATH(interfaceUnderTest.update(), "");
-
 	// Need a DDOP to test some states...
 	auto testDDOP = std::make_shared<DeviceDescriptorObjectPool>();
 	ASSERT_NE(nullptr, testDDOP);
@@ -2359,4 +2354,344 @@ TEST_F(TaskControllerClientTest, StatusMessagesAreAtLeast200msApartWhenOneWasLat
 	EXPECT_TRUE(status_sent_after_ms(1));
 
 	interfaceUnderTest.terminate();
+}
+
+class TaskControllerClientConnectedTest : public AgIsoStackTestFixture
+{
+protected:
+	static constexpr std::uint8_t CLIENT_ADDRESS = 0xB1;
+	static constexpr std::uint8_t TC_ADDRESS = 0xE2;
+	static constexpr std::size_t DEVICE_OBJECT_SIZE = 55; // The device object at the start of testBinaryDDOP, up to the end of its localization label
+
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		serverTC.open();
+
+		CANHardwareInterface::set_number_of_can_channels(1);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::start(false);
+
+		internalECU = test_helpers::claim_internal_control_function(CLIENT_ADDRESS, 0, time_source);
+		partnerTC = test_helpers::force_claim_partnered_control_function(TC_ADDRESS, 0);
+
+		client = std::make_unique<DerivedTestTCClient>(partnerTC, internalECU);
+		client->initialize(false);
+	}
+
+	void TearDown() override
+	{
+		client->terminate();
+		client.reset();
+		AgIsoStackTestFixture::TearDown();
+	}
+
+	void receive(std::initializer_list<std::uint8_t> data)
+	{
+		const std::uint32_t identifier = 0x18CB0000 | (static_cast<std::uint32_t>(CLIENT_ADDRESS) << 8) | TC_ADDRESS;
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(identifier, data));
+		CANNetworkManager::CANNetwork.update();
+	}
+
+	void connect()
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0xFF }));
+		CANNetworkManager::CANNetwork.update();
+		read_sent_frames();
+	}
+
+	std::vector<CANMessageFrame> read_sent_frames()
+	{
+		std::vector<CANMessageFrame> frames;
+		CANMessageFrame frame = {};
+
+		time_source.update_for_ms(5);
+		while (!serverTC.get_queue_empty())
+		{
+			serverTC.read_frame(frame);
+			frames.push_back(frame);
+		}
+		return frames;
+	}
+
+	std::vector<CANMessageFrame> sent_frames(std::uint8_t command)
+	{
+		std::vector<CANMessageFrame> processDataFrames;
+
+		for (const auto &frame : read_sent_frames())
+		{
+			if ((0xCB00 == CANIdentifier(frame.identifier).get_parameter_group_number()) && (command == (frame.data[0] & 0x0F)))
+			{
+				processDataFrames.push_back(frame);
+			}
+		}
+		return processDataFrames;
+	}
+
+	std::shared_ptr<DeviceDescriptorObjectPool> make_pool(std::uint16_t ddi)
+	{
+		constexpr std::uint16_t ELEMENT_ID = 1;
+		constexpr std::uint16_t PROCESS_DATA_ID = 2;
+		const auto properties = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet);
+		const auto triggers = static_cast<std::uint8_t>(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits) |
+		                                                static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange));
+		auto pool = std::make_shared<DeviceDescriptorObjectPool>();
+
+		EXPECT_TRUE(pool->add_device("Test", "1.0", "123", "I++1.0", { 0x01 }, std::vector<std::uint8_t>(), internalECU->get_NAME().get_full_name()));
+		EXPECT_TRUE(pool->add_device_element("Device", 0, 0, task_controller_object::DeviceElementObject::Type::Device, ELEMENT_ID));
+		EXPECT_TRUE(pool->add_device_process_data("Value", ddi, NULL_OBJECT_ID, properties, triggers, PROCESS_DATA_ID));
+		std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(ELEMENT_ID))->add_reference_to_child_object(PROCESS_DATA_ID);
+		return pool;
+	}
+
+	std::shared_ptr<std::vector<std::uint8_t>> make_binary_pool(std::uint16_t ddi)
+	{
+		auto binaryPool = std::make_shared<std::vector<std::uint8_t>>();
+
+		EXPECT_TRUE(make_pool(ddi)->generate_binary_object_pool(*binaryPool));
+		return binaryPool;
+	}
+
+	std::vector<std::uint16_t> request_default_data()
+	{
+		offeredDDIs.clear();
+		connect();
+		receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+		client->update();
+		return offeredDDIs;
+	}
+
+	std::uint32_t announced_size()
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::SendRequestTransferObjectPool);
+		client->update();
+
+		std::uint32_t size = 0;
+		for (const auto &frame : sent_frames(0x01))
+		{
+			if (0x41 == frame.data[0])
+			{
+				size = static_cast<std::uint32_t>(frame.data[1]) |
+				  (static_cast<std::uint32_t>(frame.data[2]) << 8) |
+				  (static_cast<std::uint32_t>(frame.data[3]) << 16) |
+				  (static_cast<std::uint32_t>(frame.data[4]) << 24);
+			}
+		}
+		return size;
+	}
+
+	std::vector<std::uint8_t> read_upload()
+	{
+		constexpr std::uint32_t CHUNK_SIZE = 7;
+		const std::uint32_t uploadSize = announced_size() + 1;
+		std::vector<std::uint8_t> upload;
+		std::array<std::uint8_t, CHUNK_SIZE> chunk = {};
+
+		for (std::uint32_t offset = 0; offset < uploadSize; offset += CHUNK_SIZE)
+		{
+			const std::uint32_t chunkSize = std::min(CHUNK_SIZE, uploadSize - offset);
+
+			EXPECT_TRUE(client->test_wrapper_process_internal_object_pool_upload_callback(0, offset, chunkSize, chunk.data(), client.get())) << "offset " << offset;
+			upload.insert(upload.end(), chunk.begin(), chunk.begin() + chunkSize);
+		}
+		return upload;
+	}
+
+	void expect_whole_upload_of(const std::vector<std::uint8_t> &expected, const std::string &label)
+	{
+		std::array<std::uint8_t, 2> pastTheEnd = {};
+
+		EXPECT_EQ(expected.size(), announced_size()) << label;
+
+		const auto upload = read_upload();
+		ASSERT_FALSE(upload.empty()) << label;
+		EXPECT_EQ(0x61, upload.front()) << label;
+		EXPECT_EQ(expected, std::vector<std::uint8_t>(upload.begin() + 1, upload.end())) << label;
+		EXPECT_FALSE(client->test_wrapper_process_internal_object_pool_upload_callback(0, static_cast<std::uint32_t>(expected.size()), 2, pastTheEnd.data(), client.get())) << label;
+	}
+
+	void process_pool(const std::vector<std::uint8_t> &bytes)
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(std::make_shared<std::vector<std::uint8_t>>(bytes), 1, 32, 32, true, false, true, false, true);
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+		client->update();
+	}
+
+	void connect_with_another_pool()
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_pool(0x01), 1, 32, 32, true, false, true, false, true);
+		connect();
+	}
+
+	void expect_replaced_pool_uploaded_whole(const std::vector<std::uint8_t> &expected, const std::string &label)
+	{
+		client->update();
+		receive({ 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Deactivated
+		client->update();
+		receive({ 0xB1, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Deleted
+		EXPECT_EQ(TaskControllerClient::StateMachineState::ProcessDDOP, client->test_wrapper_get_state()) << label;
+		client->update();
+		EXPECT_EQ(TaskControllerClient::StateMachineState::SendRequestTransferObjectPool, client->test_wrapper_get_state()) << label;
+		expect_whole_upload_of(expected, label);
+	}
+
+	static bool record_offered_ddi(std::uint16_t, std::uint16_t ddi, TaskControllerClient::DefaultProcessDataSettings &, void *parentPointer)
+	{
+		static_cast<TaskControllerClientConnectedTest *>(parentPointer)->offeredDDIs.push_back(ddi);
+		return false;
+	}
+
+	static bool restart_when_offered(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &, void *parentPointer)
+	{
+		static_cast<TaskControllerClient *>(parentPointer)->restart();
+		return false;
+	}
+
+	VirtualCANPlugin serverTC;
+	std::shared_ptr<InternalControlFunction> internalECU;
+	std::shared_ptr<PartneredControlFunction> partnerTC;
+	std::unique_ptr<DerivedTestTCClient> client;
+	std::vector<std::uint16_t> offeredDDIs;
+};
+
+TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
+{
+	const std::vector<std::uint16_t> expected = { 0x8D };
+	const auto bytes = make_binary_pool(0x8D);
+
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(bytes, 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(expected, request_default_data()) << "vector";
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+	client->configure(bytes->data(), static_cast<std::uint32_t>(bytes->size()), 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(expected, request_default_data()) << "pointer";
+}
+
+TEST_F(TaskControllerClientConnectedTest, DefaultDataFollowsASwitchFromAPoolObjectToBytes)
+{
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(std::vector<std::uint16_t>{ 0x8D }, request_default_data()) << "pool object";
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+	client->configure(make_binary_pool(0x01), 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(std::vector<std::uint16_t>{ 0x01 }, request_default_data()) << "bytes";
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnreadableBytesOfferNoDefaultData)
+{
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(DerivedTestTCClient::testBinaryDDOP, sizeof(DerivedTestTCClient::testBinaryDDOP), 1, 32, 32, true, false, true, false, true);
+	EXPECT_TRUE(request_default_data().empty()) << "version 3 bytes";
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+	client->configure(std::make_shared<std::vector<std::uint8_t>>(std::vector<std::uint8_t>{ 'D', 'V', 'C' }), 1, 32, 32, true, false, true, false, true);
+	EXPECT_TRUE(request_default_data().empty()) << "cut off bytes";
+}
+
+TEST_F(TaskControllerClientConnectedTest, DefaultDataCallbackCanRestartTheClient)
+{
+	client->add_default_process_data_requested_callback(restart_when_offered, client.get());
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	request_default_data();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, EveryKindOfPoolIsUploadedWhole)
+{
+	const auto bytes = make_binary_pool(0x8D);
+
+	receive({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 4, so the pool is generated as it was made
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	expect_whole_upload_of(*bytes, "pool object");
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+	client->configure(bytes->data(), static_cast<std::uint32_t>(bytes->size()), 1, 32, 32, true, false, true, false, true);
+	expect_whole_upload_of(*bytes, "pointer");
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+	client->configure(bytes, 1, 32, 32, true, false, true, false, true);
+	expect_whole_upload_of(*bytes, "vector");
+}
+
+TEST_F(TaskControllerClientConnectedTest, DeviceObjectCanBeAnywhereInThePool)
+{
+	const std::uint8_t *const pool = DerivedTestTCClient::testBinaryDDOP;
+	std::vector<std::uint8_t> deviceLast(pool + DEVICE_OBJECT_SIZE, pool + sizeof(DerivedTestTCClient::testBinaryDDOP));
+	deviceLast.insert(deviceLast.end(), pool, pool + DEVICE_OBJECT_SIZE);
+
+	// An element called "DVC" is not the device object
+	std::vector<std::uint8_t> elementCalledDVCFirst = { 'D', 'E', 'T', 0x64, 0x00, 0x02, 0x03, 'D', 'V', 'C', 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	elementCalledDVCFirst.insert(elementCalledDVCFirst.end(), deviceLast.begin(), deviceLast.end());
+
+	const std::vector<std::pair<std::string, std::vector<std::uint8_t>>> pools = { { "device object last", deviceLast }, { "element called DVC first", elementCalledDVCFirst } };
+	for (const auto &labelAndBytes : pools)
+	{
+		process_pool(labelAndBytes.second);
+		EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state()) << labelAndBytes.first;
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStructureLabelResponse);
+		receive({ 0x11, 'I', '+', '+', '1', '.', '0', ' ' });
+		EXPECT_EQ(TaskControllerClient::StateMachineState::RequestLocalizationLabel, client->test_wrapper_get_state()) << labelAndBytes.first;
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, PoolCutShortIsRefused)
+{
+	const std::uint8_t *const pool = DerivedTestTCClient::testBinaryDDOP;
+
+	for (std::size_t length = 0; length < DEVICE_OBJECT_SIZE; length++)
+	{
+		process_pool(std::vector<std::uint8_t>(pool, pool + length));
+		EXPECT_TRUE(client->test_wrapper_get_termination_requested()) << length;
+		EXPECT_NE(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state()) << length;
+		client->initialize(false);
+	}
+
+	process_pool(std::vector<std::uint8_t>(pool, pool + DEVICE_OBJECT_SIZE));
+	EXPECT_FALSE(client->test_wrapper_get_termination_requested());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, MissingPoolIsRefused)
+{
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	EXPECT_TRUE(client->test_wrapper_get_termination_requested());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::ProcessDDOP, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReplacedPoolIsUploadedWhole)
+{
+	const auto bytes = make_binary_pool(0x8D);
+
+	receive({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 4, so the pool is generated as it was made
+
+	connect_with_another_pool();
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(make_pool(0x8D)));
+	expect_replaced_pool_uploaded_whole(*bytes, "pool object");
+
+	connect_with_another_pool();
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(bytes->data(), static_cast<std::uint32_t>(bytes->size())));
+	expect_replaced_pool_uploaded_whole(*bytes, "pointer");
+
+	connect_with_another_pool();
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(bytes));
+	expect_replaced_pool_uploaded_whole(*bytes, "vector");
+}
+
+TEST_F(TaskControllerClientConnectedTest, DeleteAtConnectGoesStraightToTheUpload)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForDeleteObjectPoolResponse);
+	receive({ 0xB1, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(TaskControllerClient::StateMachineState::SendRequestTransferObjectPool, client->test_wrapper_get_state());
 }
