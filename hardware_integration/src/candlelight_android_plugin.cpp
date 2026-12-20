@@ -31,6 +31,8 @@ namespace isobus
 	constexpr unsigned int WRITE_TIMEOUT_MS = 100;
 	constexpr unsigned int CONTROL_TIMEOUT_MS = 1000;
 	constexpr unsigned int CLOSE_TIMEOUT_MS = 1000;
+	constexpr unsigned int DRAIN_READ_TIMEOUT_MS = 20;
+	constexpr unsigned int DRAIN_TIMEOUT_MS = 200;
 	constexpr std::size_t RX_TRANSFER_COUNT = 2;
 	constexpr std::size_t RX_BUFFER_SIZE = 512; // Several frames, a multiple of the packet size
 	constexpr std::size_t RX_QUEUE_LIMIT = 1024;
@@ -202,6 +204,7 @@ namespace isobus
 				error = "Resetting the CAN channel failed: " + error;
 				return false;
 			}
+			drain_stale_frames();
 
 			detail::HostConfig hostConfig = { detail::HOST_FORMAT_LITTLE_ENDIAN };
 			if (!control_transfer(detail::BM_REQUEST_OUT, detail::BREQ_HOST_FORMAT, 1, &hostConfig, sizeof(hostConfig), error))
@@ -239,6 +242,25 @@ namespace isobus
 			frameSize = hasTimestamps ? sizeof(HostFrame) : detail::HOST_FRAME_SIZE_NO_TIMESTAMP;
 			brp = bitTiming.brp;
 			return true;
+		}
+
+		/// @brief Drops what the adapter queued before this open, too old for ISOBUS timing
+		void drain_stale_frames()
+		{
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(DRAIN_TIMEOUT_MS);
+			std::array<std::uint8_t, RX_BUFFER_SIZE> buffer;
+			std::size_t dropped = 0;
+			int transferred = 0;
+
+			while ((std::chrono::steady_clock::now() < deadline) &&
+			       (LIBUSB_SUCCESS == libusb_bulk_transfer(handle, endpointIn, buffer.data(), static_cast<int>(buffer.size()), &transferred, DRAIN_READ_TIMEOUT_MS)))
+			{
+				dropped += static_cast<std::size_t>(transferred);
+			}
+			if (dropped > 0)
+			{
+				LOG_INFO("[candleLight] Dropped " + std::to_string(dropped) + " bytes the adapter queued before opening");
+			}
 		}
 
 		bool start_receiving(std::string &error)

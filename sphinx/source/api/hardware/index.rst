@@ -111,7 +111,9 @@ The plugin uses libusb, which CMake fetches and builds as the shared library
 :code:`libusb-1.0.so`. libusb is licensed under the LGPL-2.1: an app that ships it must
 include its licence and offer its source. This is not legal advice.
 
-The protocol and the bit timing are the same as for the Windows driver. When the adapter
+The protocol and the bit timing are the same as for the Windows driver. Frames that the
+adapter queued before :code:`open()`, for example while the app was disconnected, are dropped,
+because they are too old for ISOBUS timing. When the adapter
 is unplugged, :code:`get_is_valid()` returns :code:`false` and :code:`get_last_error()`
 says why; after plugging it in again, the app needs a new connection and a new plugin.
 :code:`examples/android_candlelight` is a small app that shows the received frames.
