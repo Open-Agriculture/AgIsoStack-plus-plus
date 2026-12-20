@@ -48,6 +48,7 @@ set(TEST_SRC
     candlelight_bittiming_tests.cpp
     candlelight_io_tests.cpp
     candlelight_device_list_tests.cpp
+    candlelight_protocol_tests.cpp
     socket_can_device_list_tests.cpp
     vt_client_tests.cpp
     vt_client_state_tracker_tests.cpp
