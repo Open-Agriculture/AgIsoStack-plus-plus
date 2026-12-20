@@ -16,6 +16,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -95,7 +97,17 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this)
         scroll.addView(layout)
+        scroll.setOnApplyWindowInsetsListener { view, insets -> padForSystemBars(view, insets) }
         return scroll
+    }
+
+    /** Keeps the content clear of the status bar, navigation bar and camera cutout. */
+    private fun padForSystemBars(view: View, insets: WindowInsets): WindowInsets {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        }
+        return insets
     }
 
     private fun onConnectClicked() {

@@ -3,7 +3,9 @@
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
-    <application android:label="candleLight test">
+    <application
+        android:label="candleLight test"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true"
