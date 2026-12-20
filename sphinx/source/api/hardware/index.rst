@@ -100,8 +100,9 @@ candleLight / gs_usb on Android
 Select :code:`-DCAN_DRIVER=AndroidCandleLight` in an Android NDK build and construct
 :code:`isobus::AndroidCandleLightPlugin(fileDescriptor, 250000, 0)`. Android apps can't
 reach USB devices without root, so the app opens the adapter itself with
-:code:`UsbManager.openDevice()` and passes
-:code:`UsbDeviceConnection.getFileDescriptor()`. The app keeps owning the descriptor:
+:code:`UsbManager.openDevice()`, claims its interface with
+:code:`claimInterface(intf, true)`, which detaches a kernel driver if there is one, and
+passes :code:`UsbDeviceConnection.getFileDescriptor()`. The app keeps owning the descriptor:
 keep the connection open while the plugin is open, close the plugin first (for example
 with :code:`CANHardwareInterface::stop()`), and only then close the connection.
 The plugin never closes the descriptor.

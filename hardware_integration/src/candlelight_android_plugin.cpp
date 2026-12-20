@@ -158,12 +158,11 @@ namespace isobus
 
 		bool claim_interface(std::string &error)
 		{
-			libusb_set_auto_detach_kernel_driver(handle, 1); // Not supported everywhere, claiming says if it matters
-
+			// No auto-detach: it fails with BUSY once the app claimed the interface on this fd
 			const int result = libusb_claim_interface(handle, interfaceNumber);
 			if (LIBUSB_SUCCESS != result)
 			{
-				error = describe("Could not claim USB interface " + std::to_string(interfaceNumber), result);
+				error = describe("Could not claim USB interface " + std::to_string(interfaceNumber) + "; claim it with UsbDeviceConnection.claimInterface(intf, true) first", result);
 				return false;
 			}
 			interfaceClaimed = true;

@@ -23,9 +23,10 @@
 namespace isobus
 {
 	/// @brief Classic CAN on a candleLight/gs_usb adapter on Android, without root
-	/// @details The app opens the adapter with UsbManager and passes the file descriptor of its
-	/// UsbDeviceConnection. The app keeps owning the descriptor: keep the connection open while
-	/// the plugin is open, and close the plugin first.
+	/// @details The app opens the adapter with UsbManager, claims its interface with
+	/// `claimInterface(intf, true)` and passes the connection's file descriptor. The app keeps
+	/// owning the descriptor: keep the connection open while the plugin is open, and close the
+	/// plugin first.
 	class AndroidCandleLightPlugin : public CANHardwarePlugin
 	{
 	public:
