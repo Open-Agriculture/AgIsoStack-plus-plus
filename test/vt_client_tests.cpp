@@ -3854,6 +3854,26 @@ protected:
 		client->test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0x12, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0xFF }), client.get());
 		EXPECT_EQ(State::SendStoreVersion, client->state);
 	}
+
+	/// @brief Delivers one frame from a VT with an unhandled function code and returns every Unsupported VT Function frame the client sent in answer
+	std::vector<std::vector<std::uint8_t>> send_unknown_function_and_read_replies(const CANMessageFrame &frame)
+	{
+		std::vector<std::vector<std::uint8_t>> replies;
+		CANMessageFrame reply = {};
+
+		serverVT.clear_queue();
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(frame);
+		CANNetworkManager::CANNetwork.update();
+		time_source.update_for_ms(5);
+		while (serverVT.read_frame(reply, 10))
+		{
+			if ((0xE7 == static_cast<std::uint8_t>(reply.identifier >> 16)) && (0xFD == reply.data[0]))
+			{
+				replies.emplace_back(reply.data, reply.data + 8);
+			}
+		}
+		return replies;
+	}
 };
 
 TEST_P(VirtualTerminalVersionQueryTest, UnansweredQueryUploadsObjectPool)
@@ -3900,6 +3920,25 @@ TEST_P(VirtualTerminalVersionQueryTest, LostTerminalStatusDoesNotStartAnUpload)
 	time_source.simulate_delay_ms(3001);
 	client->update();
 	EXPECT_EQ(State::Disconnected, client->state);
+}
+
+TEST_P(VirtualTerminalVersionQueryTest, OnlyDirectedUnknownFunctionsAreAnsweredAndOnlyFromVersion5)
+{
+	constexpr auto PGN = static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU);
+	const auto otherVT = test_helpers::force_claim_partnered_control_function(0xDB, 0);
+	std::vector<std::vector<std::uint8_t>> expectedReplies;
+	if (GetParam() >= 5)
+	{
+		expectedReplies.push_back({ 0xFD, 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	const auto broadcastReplies = send_unknown_function_and_read_replies(test_helpers::create_message_frame_broadcast(6, PGN, vtPartner, { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	const auto otherBroadcastReplies = send_unknown_function_and_read_replies(test_helpers::create_message_frame_broadcast(6, PGN, otherVT, { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	const auto directedReplies = send_unknown_function_and_read_replies(test_helpers::create_message_frame(6, PGN, internalECU, vtPartner, { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+
+	EXPECT_TRUE(broadcastReplies.empty());
+	EXPECT_TRUE(otherBroadcastReplies.empty());
+	EXPECT_EQ(expectedReplies, directedReplies);
 }
 
 INSTANTIATE_TEST_SUITE_P(StandardAndExtended, VirtualTerminalVersionQueryTest, ::testing::Values<std::uint8_t>(3, 4, 5, 6));

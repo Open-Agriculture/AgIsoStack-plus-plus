@@ -574,7 +574,8 @@ namespace isobus
 
 	std::uint8_t VirtualTerminalServer::get_supported_font_styles_bitfield() const
 	{
-		return 0x8F;
+		// VT version 6 has to support every font style
+		return (VTVersion::Version6 == get_version()) ? 0xFF : 0x8F;
 	}
 
 	void VirtualTerminalServer::identify_vt()
@@ -2114,7 +2115,7 @@ namespace isobus
 			{
 				std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { 0 };
 				buffer[0] = static_cast<std::uint8_t>(Function::GetNumberOfSoftKeysMessage);
-				buffer[1] = get_number_of_navigation_soft_keys(); // No navigation softkeys
+				buffer[1] = (4 <= get_vt_version_byte(get_version())) ? get_number_of_navigation_soft_keys() : 0xFF; // Reserved before VT version 4
 				buffer[2] = 0xFF; // Reserved
 				buffer[3] = 0xFF; // Reserved
 				buffer[4] = get_soft_key_descriptor_x_pixel_width(); // Width of the softkey descriptor in pixels
@@ -2247,6 +2248,17 @@ namespace isobus
 	{
 		const auto &data = message.get_data();
 		const auto function = static_cast<Function>(data.at(0));
+
+		// The extended version messages are not permitted before VT version 5
+		if (((Function::ExtendedGetVersionsMessage == function) ||
+		     (Function::ExtendedStoreVersionCommand == function) ||
+		     (Function::ExtendedLoadVersionCommand == function) ||
+		     (Function::ExtendedDeleteVersionCommand == function)) &&
+		    (get_vt_version_byte(get_version()) < 5))
+		{
+			LOG_WARNING("[VT Server]: Ignoring extended version command %u from client %u, it needs VT version 5 or later.", data.at(0), message.get_identifier().get_source_address());
+			return;
+		}
 
 		// The client must wait for the response first, and the parsing thread is still reading the pool data
 		if (((Function::ObjectPoolTransferMessage == function) ||

@@ -3292,6 +3292,7 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionSucceedsWhenNothingIsStoredUnde
 
 TEST_F(VirtualTerminalServerBusTest, StoreVersionWithoutAnObjectPoolIsAnsweredWithAnError)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 
 	CANMessageFrame storeResponse = {};
@@ -3376,8 +3377,35 @@ TEST_F(VirtualTerminalServerBusTest, StoreVersionAfterAFailedLoadVersionStoresNo
 	EXPECT_TRUE(server->deletedVersionLabels.empty());
 }
 
+TEST_F(VirtualTerminalServerBusTest, NavigationSoftKeysAreReportedFromVersion4)
+{
+	CANMessageFrame response = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version3;
+	ASSERT_TRUE(send_and_poll({ 0xC2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0xFF, response.data[1]);
+
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+	ASSERT_TRUE(send_and_poll({ 0xC2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x00, response.data[1]);
+}
+
+TEST_F(VirtualTerminalServerBusTest, AllFontStylesAreReportedByDefaultFromVersion6)
+{
+	CANMessageFrame response = {};
+
+	server->version = VirtualTerminalBase::VTVersion::Version5;
+	ASSERT_TRUE(send_and_poll({ 0xC3, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0x8F, response.data[7]);
+
+	server->version = VirtualTerminalBase::VTVersion::Version6;
+	ASSERT_TRUE(send_and_poll({ 0xC3, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, response));
+	EXPECT_EQ(0xFF, response.data[7]);
+}
+
 TEST_F(VirtualTerminalServerBusTest, ExtendedGetVersionsResponseWithNoVersionsIsPaddedToOneFrame)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	testPlugin.clear_queue();
 	receive_from_client(internalECU, client, { 0xD3, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
@@ -3392,6 +3420,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedGetVersionsResponseWithNoVersionsIs
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedGetVersionsResponseCarriesThe32ByteLabels)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	std::array<std::uint8_t, 32> label;
 	label.fill(' ');
 	std::copy_n("EXTENDED VERSION", 16, label.begin());
@@ -3413,6 +3442,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedGetVersionsResponseCarriesThe32Byte
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedLoadVersionResponseIsSentWhenARestoredObjectPoolParses)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	load_vt3_pool_into_server();
 
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
@@ -3430,6 +3460,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedLoadVersionResponseIsSentWhenAResto
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedLoadVersionResponseReportsAnUnknownLabelWhenNoPoolIsStored)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	testPlugin.clear_queue();
 	receive_tp_from_client(internalECU, client, extended_version_command(0xD5, "UNKNOWN"));
@@ -3459,6 +3490,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedLoadVersionResponseReportsPoolDataC
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedLoadVersionIsIgnoredUntilThePreviousObjectPoolIsAnswered)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	load_vt3_pool_into_server();
 
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
@@ -3478,6 +3510,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedLoadVersionIsIgnoredUntilThePreviou
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedVersionCommandTooShortForItsLabelIsIgnored)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	testPlugin.clear_queue();
 	receive_from_client(internalECU, client, { 0xD5, 'S', 'H', 'O', 'R', 'T', ' ', ' ' });
@@ -3489,8 +3522,35 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedVersionCommandTooShortForItsLabelIs
 	EXPECT_TRUE(server->lastVersionLabel.empty());
 }
 
+TEST_F(VirtualTerminalServerBusTest, ExtendedVersionCommandsAreIgnoredBeforeVersion5)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version4;
+
+	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+	for (const std::uint8_t function : { 0xD3, 0xD4, 0xD5, 0xD6 })
+	{
+		if (0xD3 == function)
+		{
+			receive_from_client(internalECU, client, { 0xD3, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		}
+		else
+		{
+			receive_tp_from_client(internalECU, client, extended_version_command(function, "EXTENDED VERSION"));
+		}
+
+		std::uint32_t responses = 0;
+		std::uint32_t nacks = 0;
+		count_responses_and_nacks(function, responses, nacks);
+		EXPECT_EQ(0U, responses) << "function " << static_cast<int>(function);
+		EXPECT_EQ(0U, nacks) << "function " << static_cast<int>(function);
+	}
+
+	EXPECT_TRUE(server->lastVersionLabel.empty());
+}
+
 TEST_F(VirtualTerminalServerBusTest, ExtendedStoreVersionStoresThePoolUnderThe32ByteLabel)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
 	receive_tp_from_client(internalECU, client, extended_version_command(0xD4, "EXTENDED VERSION"));
 
@@ -3507,6 +3567,7 @@ TEST_F(VirtualTerminalServerBusTest, ExtendedStoreVersionStoresThePoolUnderThe32
 
 TEST_F(VirtualTerminalServerBusTest, ExtendedDeleteVersionResponseReportsAnUnknownLabel)
 {
+	server->version = VirtualTerminalBase::VTVersion::Version5;
 	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	testPlugin.clear_queue();
 	receive_tp_from_client(internalECU, client, extended_version_command(0xD6, "EXTENDED VERSION"));

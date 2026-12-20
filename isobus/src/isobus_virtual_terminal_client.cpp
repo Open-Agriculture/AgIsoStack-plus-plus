@@ -3922,17 +3922,21 @@ namespace isobus
 						{
 							std::uint8_t unsupportedFunction = message.get_uint8_at(0);
 							LOG_WARNING("[VT]: Server sent function '%hu' which we do not support", unsupportedFunction);
-							std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
-								static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
-								unsupportedFunction,
-								0xFF,
-								0xFF,
-								0xFF,
-								0xFF,
-								0xFF,
-								0xFF,
-							};
-							parentVT->send_message_to_vt(buffer.data(), buffer.size());
+							// A global message must never be answered, and a VT before version 5 may not know this message
+							if (!message.is_broadcast() && parentVT->is_vt_version_supported(VTVersion::Version5))
+							{
+								std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+									static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
+									unsupportedFunction,
+									0xFF,
+									0xFF,
+									0xFF,
+									0xFF,
+									0xFF,
+									0xFF,
+								};
+								parentVT->send_message_to_vt(buffer.data(), buffer.size());
+							}
 						}
 						break;
 					}
