@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.View
 import android.view.WindowInsets
 import android.widget.AdapterView
@@ -85,7 +86,8 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun buildLayout(): ScrollView {
+    /** Fixed controls and status at the top, the frame list scrolls below them. */
+    private fun buildLayout(): LinearLayout {
         val layout = LinearLayout(this)
         layout.orientation = LinearLayout.VERTICAL
         layout.setPadding(32, 32, 32, 32)
@@ -104,13 +106,18 @@ class MainActivity : Activity() {
         connectButton.setOnClickListener { onConnectClicked() }
         framesText = TextView(this)
         framesText.typeface = Typeface.MONOSPACE
-        for (view in listOf(bitrateSpinner, devicesText, stateText, errorText, rateText, connectButton, framesText)) {
+        framesText.setTextSize(TypedValue.COMPLEX_UNIT_SP, FRAME_TEXT_SP) // One frame per line on a phone
+        for (view in listOf(bitrateSpinner, devicesText, stateText, errorText, rateText, connectButton)) {
             layout.addView(view)
         }
         val scroll = ScrollView(this)
-        scroll.addView(layout)
-        scroll.setOnApplyWindowInsetsListener { view, insets -> padForSystemBars(view, insets) }
-        return scroll
+        scroll.addView(framesText)
+        layout.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val root = LinearLayout(this)
+        root.addView(layout, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
+        root.setOnApplyWindowInsetsListener { view, insets -> padForSystemBars(view, insets) }
+        return root
     }
 
     /** Keeps the content clear of the status bar, navigation bar and camera cutout. */
@@ -251,5 +258,6 @@ class MainActivity : Activity() {
         private const val DEFAULT_BITRATE_INDEX = 1 // 250 kbit/s, ISOBUS
         private const val REFRESH_MS = 250L
         private const val MAX_FRAMES = 100
+        private const val FRAME_TEXT_SP = 12f
     }
 }
