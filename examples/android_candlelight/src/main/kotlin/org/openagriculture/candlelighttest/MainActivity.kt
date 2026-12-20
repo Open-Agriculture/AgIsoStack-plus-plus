@@ -93,7 +93,9 @@ class MainActivity : Activity() {
         layout.orientation = LinearLayout.VERTICAL
         layout.setPadding(32, 32, 32, 32)
         bitrateSpinner = Spinner(this)
-        bitrateSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, BITRATES.map { "${it / 1000} kbit/s" })
+        val bitrates = ArrayAdapter(this, android.R.layout.simple_spinner_item, BITRATES.map { "${it / 1000} kbit/s" })
+        bitrates.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        bitrateSpinner.adapter = bitrates
         bitrateSpinner.setSelection(DEFAULT_BITRATE_INDEX)
         bitrateSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = onBitrateSelected(position)
