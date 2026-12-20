@@ -2,7 +2,7 @@
 
 A one-screen app that opens a candleLight/gs_usb USB-CAN adapter on an Android phone, without root, and shows the frames it receives. It uses `AndroidCandleLightPlugin` through `CANHardwareInterface`, like a real app would.
 
-The screen shows the attached USB devices (VID:PID), the connection state, the plugin's last error, frames per second and the last 100 received frames (ID, DLC, data). The stack's log goes to logcat with the tag `AgIsoStack`.
+The screen has a bitrate selector (125 to 1000 kbit/s, 250 by default) and shows the attached USB devices (VID:PID), the connection state, the plugin's last error, frames per second and the last 100 received frames: time in seconds since the first frame, ID, DLC and data. The time comes from the adapter's clock when it has one. The stack's log goes to logcat with the tag `AgIsoStack`.
 
 ## Building
 

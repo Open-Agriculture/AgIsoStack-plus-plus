@@ -14,6 +14,7 @@
 #include <jni.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <deque>
 #include <memory>
@@ -56,6 +57,9 @@ public:
 	{
 		stop();
 		frameCount = 0;
+		startTime = std::chrono::steady_clock::now();
+		haveDeviceTime = false;
+		deviceElapsedUs = 0;
 		{
 			std::lock_guard<std::mutex> lock(framesMutex);
 			newFrames.clear();
@@ -114,10 +118,10 @@ private:
 		self->add_frame(frame);
 	}
 
-	static std::string format(const isobus::CANMessageFrame &frame)
+	static std::string format(double seconds, const isobus::CANMessageFrame &frame)
 	{
-		char text[64];
-		int length = std::snprintf(text, sizeof(text), frame.isExtendedFrame ? "%08X [%u]" : "     %03X [%u]", frame.identifier, frame.dataLength);
+		char text[80];
+		int length = std::snprintf(text, sizeof(text), frame.isExtendedFrame ? "%8.2f  %08X [%u]" : "%8.2f       %03X [%u]", seconds, frame.identifier, frame.dataLength);
 		for (std::uint8_t i = 0; (i < frame.dataLength) && (i < 8); i++)
 		{
 			length += std::snprintf(text + length, sizeof(text) - length, " %02X", frame.data[i]);
@@ -125,19 +129,43 @@ private:
 		return text;
 	}
 
+	/// @brief Seconds since the first frame on the adapter's clock, or since start without one
+	double elapsed_seconds(const isobus::CANMessageFrame &frame)
+	{
+		if (0 == frame.timestamp_us)
+		{
+			return std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
+		}
+
+		const std::uint32_t deviceTime = static_cast<std::uint32_t>(frame.timestamp_us);
+		if (!haveDeviceTime)
+		{
+			haveDeviceTime = true;
+			lastDeviceTime = deviceTime;
+		}
+		deviceElapsedUs += static_cast<std::uint32_t>(deviceTime - lastDeviceTime); // The 32 bit µs counter wraps every 71 minutes
+		lastDeviceTime = deviceTime;
+		return static_cast<double>(deviceElapsedUs) / 1000000.0;
+	}
+
 	void add_frame(const isobus::CANMessageFrame &frame)
 	{
 		frameCount++;
+		const std::string text = format(elapsed_seconds(frame), frame);
 		std::lock_guard<std::mutex> lock(framesMutex);
 		if (newFrames.size() >= MAX_NEW_FRAMES)
 		{
 			newFrames.pop_front();
 		}
-		newFrames.push_back(format(frame));
+		newFrames.push_back(text);
 	}
 
 	std::shared_ptr<isobus::AndroidCandleLightPlugin> plugin; ///< Kept after stop for its last error
 	std::atomic<std::uint64_t> frameCount = { 0 }; ///< Frames received since start
+	std::chrono::steady_clock::time_point startTime; ///< For adapters without timestamps
+	bool haveDeviceTime = false; ///< lastDeviceTime is set
+	std::uint32_t lastDeviceTime = 0; ///< Adapter clock of the last frame, µs
+	std::uint64_t deviceElapsedUs = 0; ///< Adapter time since the first frame
 	std::mutex framesMutex; ///< Guards newFrames
 	std::deque<std::string> newFrames; ///< Not shown yet
 };

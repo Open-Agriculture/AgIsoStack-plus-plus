@@ -18,9 +18,12 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 
 /** One screen: connect to a candleLight adapter and show what it receives. */
@@ -32,11 +35,13 @@ class MainActivity : Activity() {
     private lateinit var rateText: TextView
     private lateinit var framesText: TextView
     private lateinit var connectButton: Button
+    private lateinit var bitrateSpinner: Spinner
 
     private var device: UsbDevice? = null
     private var connection: UsbDeviceConnection? = null
     private var claimedInterface: UsbInterface? = null
     private var waitingForPermission = false
+    private var bitrate = BITRATES[DEFAULT_BITRATE_INDEX]
     private val frames = ArrayDeque<String>()
     private var lastCount = 0L
     private var lastTime = 0L
@@ -84,6 +89,13 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this)
         layout.orientation = LinearLayout.VERTICAL
         layout.setPadding(32, 32, 32, 32)
+        bitrateSpinner = Spinner(this)
+        bitrateSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, BITRATES.map { "${it / 1000} kbit/s" })
+        bitrateSpinner.setSelection(DEFAULT_BITRATE_INDEX)
+        bitrateSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = onBitrateSelected(position)
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
         devicesText = TextView(this)
         stateText = TextView(this)
         errorText = TextView(this)
@@ -92,7 +104,7 @@ class MainActivity : Activity() {
         connectButton.setOnClickListener { onConnectClicked() }
         framesText = TextView(this)
         framesText.typeface = Typeface.MONOSPACE
-        for (view in listOf(devicesText, stateText, errorText, rateText, connectButton, framesText)) {
+        for (view in listOf(bitrateSpinner, devicesText, stateText, errorText, rateText, connectButton, framesText)) {
             layout.addView(view)
         }
         val scroll = ScrollView(this)
@@ -108,6 +120,18 @@ class MainActivity : Activity() {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
         }
         return insets
+    }
+
+    /** Reconnects at the new bitrate if connected. */
+    private fun onBitrateSelected(position: Int) {
+        if (BITRATES[position] == bitrate) {
+            return
+        }
+        bitrate = BITRATES[position]
+        if (connection != null) {
+            disconnect()
+            connect(device ?: findAdapter())
+        }
     }
 
     private fun onConnectClicked() {
@@ -151,7 +175,7 @@ class MainActivity : Activity() {
         lastCount = 0
         lastTime = SystemClock.elapsedRealtime()
         // The connection stays open until disconnect(), after native code stopped using the fd
-        NativeBridge.start(opened.fileDescriptor, BITRATE)
+        NativeBridge.start(opened.fileDescriptor, bitrate)
     }
 
     private fun disconnect() {
@@ -186,7 +210,7 @@ class MainActivity : Activity() {
         stateText.text = when {
             waitingForPermission -> "State: waiting for USB permission"
             connection == null -> "State: disconnected"
-            NativeBridge.isValid() -> "State: open at ${BITRATE / 1000} kbit/s"
+            NativeBridge.isValid() -> "State: open at ${bitrate / 1000} kbit/s"
             else -> "State: not valid"
         }
         val error = NativeBridge.lastError()
@@ -223,7 +247,8 @@ class MainActivity : Activity() {
     companion object {
         private const val ACTION_USB_PERMISSION = "org.openagriculture.candlelighttest.USB_PERMISSION"
         private const val CANDLELIGHT_VENDOR_ID = 0x1D50
-        private const val BITRATE = 250000
+        private val BITRATES = intArrayOf(125000, 250000, 500000, 1000000)
+        private const val DEFAULT_BITRATE_INDEX = 1 // 250 kbit/s, ISOBUS
         private const val REFRESH_MS = 250L
         private const val MAX_FRAMES = 100
     }
