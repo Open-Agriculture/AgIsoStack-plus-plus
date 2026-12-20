@@ -24,12 +24,4 @@ android {
             version = '3.31.6'
         }
     }
-
-    sourceSets {
-        main {
-            manifest.srcFile 'AndroidManifest.xml'
-            res.srcDirs = ['res']
-            java.srcDirs = ['java']
-        }
-    }
 }

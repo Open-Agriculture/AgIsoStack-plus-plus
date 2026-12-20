@@ -18,7 +18,7 @@ CI builds the same APK and uploads it as the "Android candleLight test APK" arti
 
 ## How it uses the adapter
 
-1. The app starts when the adapter is plugged in (VID 0x1D50, PID 0x606F, see `res/xml/device_filter.xml`), or from the launcher. It then picks the first device with VID 0x1D50.
+1. The app starts when the adapter is plugged in (VID 0x1D50, PID 0x606F, see `src/main/res/xml/device_filter.xml`), or from the launcher. It then picks the first device with VID 0x1D50.
 2. It asks for USB permission, opens the device with `UsbManager`, and claims interface 0.
 3. It passes the connection's file descriptor to the plugin and opens it at 250 kbit/s.
 4. Disconnect, unplug and closing the app stop the native code first, then close the connection.
