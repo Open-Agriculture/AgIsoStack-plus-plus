@@ -9,5 +9,6 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../.. agisostack)
 
 add_library(candlelight_test SHARED native_bridge.cpp)
 target_compile_features(candlelight_test PRIVATE cxx_std_11)
-target_link_libraries(candlelight_test PRIVATE isobus::HardwareIntegration
-                                               isobus::Isobus log)
+target_link_libraries(
+  candlelight_test PRIVATE isobus::HardwareIntegration isobus::Utility
+                           isobus::Isobus log)
