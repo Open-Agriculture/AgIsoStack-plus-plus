@@ -1,0 +1,218 @@
+package org.openagriculture.candlelighttest
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Typeface
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/** One screen: connect to a candleLight adapter and show what it receives. */
+class MainActivity : Activity() {
+    private lateinit var usbManager: UsbManager
+    private lateinit var devicesText: TextView
+    private lateinit var stateText: TextView
+    private lateinit var errorText: TextView
+    private lateinit var rateText: TextView
+    private lateinit var framesText: TextView
+    private lateinit var connectButton: Button
+
+    private var device: UsbDevice? = null
+    private var connection: UsbDeviceConnection? = null
+    private var claimedInterface: UsbInterface? = null
+    private var waitingForPermission = false
+    private val frames = ArrayDeque<String>()
+    private var lastCount = 0L
+    private var lastTime = 0L
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val refresher = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, REFRESH_MS)
+        }
+    }
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onUsbBroadcast(intent)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        setContentView(buildLayout())
+
+        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usbReceiver, filter)
+        }
+        connect(deviceExtra(intent) ?: findAdapter())
+        handler.post(refresher)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        connect(deviceExtra(intent) ?: findAdapter())
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(refresher)
+        disconnect()
+        unregisterReceiver(usbReceiver)
+        super.onDestroy()
+    }
+
+    private fun buildLayout(): ScrollView {
+        val layout = LinearLayout(this)
+        layout.orientation = LinearLayout.VERTICAL
+        layout.setPadding(32, 32, 32, 32)
+        devicesText = TextView(this)
+        stateText = TextView(this)
+        errorText = TextView(this)
+        rateText = TextView(this)
+        connectButton = Button(this)
+        connectButton.setOnClickListener { onConnectClicked() }
+        framesText = TextView(this)
+        framesText.typeface = Typeface.MONOSPACE
+        for (view in listOf(devicesText, stateText, errorText, rateText, connectButton, framesText)) {
+            layout.addView(view)
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(layout)
+        return scroll
+    }
+
+    private fun onConnectClicked() {
+        if (connection == null) connect(findAdapter()) else disconnect()
+    }
+
+    /** The first attached device with the candleLight vendor ID, whatever its product ID. */
+    private fun findAdapter(): UsbDevice? =
+        usbManager.deviceList.values.firstOrNull { it.vendorId == CANDLELIGHT_VENDOR_ID }
+
+    private fun connect(adapter: UsbDevice?) {
+        if (adapter == null || connection != null) {
+            return
+        }
+        device = adapter
+        if (usbManager.hasPermission(adapter)) {
+            open(adapter)
+            return
+        }
+        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val request = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+        waitingForPermission = true
+        usbManager.requestPermission(adapter, PendingIntent.getBroadcast(this, 0, request, flags))
+    }
+
+    private fun open(adapter: UsbDevice) {
+        val opened = usbManager.openDevice(adapter)
+        if (opened == null) {
+            errorText.text = "Last error: UsbManager.openDevice failed"
+            return
+        }
+        val usbInterface = adapter.getInterface(0)
+        if (!opened.claimInterface(usbInterface, true)) {
+            opened.close()
+            errorText.text = "Last error: claimInterface failed"
+            return
+        }
+        connection = opened
+        claimedInterface = usbInterface
+        frames.clear()
+        lastCount = 0
+        lastTime = SystemClock.elapsedRealtime()
+        // The connection stays open until disconnect(), after native code stopped using the fd
+        NativeBridge.start(opened.fileDescriptor, BITRATE)
+    }
+
+    private fun disconnect() {
+        NativeBridge.stop()
+        val opened = connection ?: return
+        claimedInterface?.let { opened.releaseInterface(it) }
+        opened.close()
+        connection = null
+        claimedInterface = null
+    }
+
+    private fun onUsbBroadcast(intent: Intent) {
+        val adapter = deviceExtra(intent)
+        if (ACTION_USB_PERMISSION == intent.action) {
+            waitingForPermission = false
+            if (adapter != null && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                open(adapter)
+            } else {
+                errorText.text = "Last error: USB permission denied"
+            }
+        } else if (UsbManager.ACTION_USB_DEVICE_DETACHED == intent.action &&
+            adapter != null && adapter.deviceName == device?.deviceName
+        ) {
+            disconnect()
+        }
+    }
+
+    private fun refresh() {
+        devicesText.text = usbManager.deviceList.values.joinToString("\n", "USB devices:\n") {
+            String.format("  %04X:%04X %s %s", it.vendorId, it.productId, it.manufacturerName ?: "", it.productName ?: "")
+        }
+        stateText.text = when {
+            waitingForPermission -> "State: waiting for USB permission"
+            connection == null -> "State: disconnected"
+            NativeBridge.isValid() -> "State: open at ${BITRATE / 1000} kbit/s"
+            else -> "State: not valid"
+        }
+        val error = NativeBridge.lastError()
+        if (error.isNotEmpty() || connection != null) {
+            errorText.text = "Last error: $error"
+        }
+        connectButton.text = if (connection == null) "Connect" else "Disconnect"
+
+        val now = SystemClock.elapsedRealtime()
+        val count = NativeBridge.frameCount()
+        if (now > lastTime) {
+            rateText.text = "Frames/s: ${(count - lastCount) * 1000 / (now - lastTime)}  (total $count)"
+        }
+        lastCount = count
+        lastTime = now
+
+        for (frame in NativeBridge.takeFrames()) {
+            frames.addFirst(frame)
+        }
+        while (frames.size > MAX_FRAMES) {
+            frames.removeLast()
+        }
+        framesText.text = frames.joinToString("\n")
+    }
+
+    private fun deviceExtra(intent: Intent?): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+
+    companion object {
+        private const val ACTION_USB_PERMISSION = "org.openagriculture.candlelighttest.USB_PERMISSION"
+        private const val CANDLELIGHT_VENDOR_ID = 0x1D50
+        private const val BITRATE = 250000
+        private const val REFRESH_MS = 250L
+        private const val MAX_FRAMES = 100
+    }
+}
