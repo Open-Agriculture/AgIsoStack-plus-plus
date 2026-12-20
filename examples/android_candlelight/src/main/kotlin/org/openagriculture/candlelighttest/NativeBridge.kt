@@ -18,6 +18,9 @@ object NativeBridge {
 
     @JvmStatic external fun frameCount(): Long
 
+    /** Bits on the bus of the received frames, with average bit stuffing. */
+    @JvmStatic external fun bitCount(): Long
+
     /** Frames received since the last call, oldest first. */
     @JvmStatic external fun takeFrames(): Array<String>
 }

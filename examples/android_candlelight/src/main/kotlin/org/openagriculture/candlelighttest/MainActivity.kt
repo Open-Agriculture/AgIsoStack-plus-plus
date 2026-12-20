@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private var bitrate = BITRATES[DEFAULT_BITRATE_INDEX]
     private val frames = ArrayDeque<String>()
     private var lastCount = 0L
+    private var lastBits = 0L
     private var lastTime = 0L
 
     private val handler = Handler(Looper.getMainLooper())
@@ -180,6 +181,7 @@ class MainActivity : Activity() {
         claimedInterface = usbInterface
         frames.clear()
         lastCount = 0
+        lastBits = 0
         lastTime = SystemClock.elapsedRealtime()
         // The connection stays open until disconnect(), after native code stopped using the fd
         NativeBridge.start(opened.fileDescriptor, bitrate)
@@ -228,10 +230,13 @@ class MainActivity : Activity() {
 
         val now = SystemClock.elapsedRealtime()
         val count = NativeBridge.frameCount()
+        val bits = NativeBridge.bitCount()
         if (now > lastTime) {
-            rateText.text = "Frames/s: ${(count - lastCount) * 1000 / (now - lastTime)}  (total $count)"
+            val load = (bits - lastBits) * 100000.0 / ((now - lastTime) * bitrate.toDouble())
+            rateText.text = String.format("Frames/s: %d  Bus load: %.1f %%  (total %d)", (count - lastCount) * 1000 / (now - lastTime), load, count)
         }
         lastCount = count
+        lastBits = bits
         lastTime = now
 
         for (frame in NativeBridge.takeFrames()) {

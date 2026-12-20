@@ -57,6 +57,7 @@ public:
 	{
 		stop();
 		frameCount = 0;
+		bitCount = 0;
 		startTime = std::chrono::steady_clock::now();
 		haveDeviceTime = false;
 		deviceElapsedUs = 0;
@@ -99,6 +100,11 @@ public:
 	std::uint64_t get_frame_count() const
 	{
 		return frameCount;
+	}
+
+	std::uint64_t get_bit_count() const
+	{
+		return bitCount;
 	}
 
 	/// @brief Returns the frames received since the last call, oldest first
@@ -151,6 +157,7 @@ private:
 	void add_frame(const isobus::CANMessageFrame &frame)
 	{
 		frameCount++;
+		bitCount += frame.get_number_bits_in_message();
 		const std::string text = format(elapsed_seconds(frame), frame);
 		std::lock_guard<std::mutex> lock(framesMutex);
 		if (newFrames.size() >= MAX_NEW_FRAMES)
@@ -162,6 +169,7 @@ private:
 
 	std::shared_ptr<isobus::AndroidCandleLightPlugin> plugin; ///< Kept after stop for its last error
 	std::atomic<std::uint64_t> frameCount = { 0 }; ///< Frames received since start
+	std::atomic<std::uint64_t> bitCount = { 0 }; ///< Their bits on the bus, with average stuffing
 	std::chrono::steady_clock::time_point startTime; ///< For adapters without timestamps
 	bool haveDeviceTime = false; ///< lastDeviceTime is set
 	std::uint32_t lastDeviceTime = 0; ///< Adapter clock of the last frame, µs
@@ -198,6 +206,11 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_openagriculture_candlelighttest_Na
 extern "C" JNIEXPORT jlong JNICALL Java_org_openagriculture_candlelighttest_NativeBridge_frameCount(JNIEnv *, jobject)
 {
 	return static_cast<jlong>(test.get_frame_count());
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_openagriculture_candlelighttest_NativeBridge_bitCount(JNIEnv *, jobject)
+{
+	return static_cast<jlong>(test.get_bit_count());
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_org_openagriculture_candlelighttest_NativeBridge_takeFrames(JNIEnv *env, jobject)
