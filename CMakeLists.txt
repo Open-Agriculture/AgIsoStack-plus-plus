@@ -99,6 +99,7 @@ add_subdirectory("hardware_integration")
 
 option(BUILD_EXAMPLES "Set to ON to enable building of examples from top level"
        OFF)
+include(examples/common/InstallExample.cmake)
 if(BUILD_EXAMPLES AND CAN_STACK_DISABLE_THREADS)
   message(
     WARNING
