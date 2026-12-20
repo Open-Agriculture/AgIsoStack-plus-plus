@@ -49,12 +49,7 @@ class MainActivity : Activity() {
     private var lastTime = 0L
 
     private val handler = Handler(Looper.getMainLooper())
-    private val refresher = object : Runnable {
-        override fun run() {
-            refresh()
-            handler.postDelayed(this, REFRESH_MS)
-        }
-    }
+    private val refresher = Runnable { onRefreshTick() }
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = onUsbBroadcast(intent)
     }
@@ -99,7 +94,9 @@ class MainActivity : Activity() {
         bitrateSpinner.setSelection(DEFAULT_BITRATE_INDEX)
         bitrateSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = onBitrateSelected(position)
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            override fun onNothingSelected(parent: AdapterView<*>?) {
+                // The selection can't be cleared, so there's nothing to do
+            }
         }
         devicesText = TextView(this)
         stateText = TextView(this)
@@ -212,6 +209,11 @@ class MainActivity : Activity() {
         ) {
             disconnect()
         }
+    }
+
+    private fun onRefreshTick() {
+        refresh()
+        handler.postDelayed(refresher, REFRESH_MS)
     }
 
     private fun refresh() {

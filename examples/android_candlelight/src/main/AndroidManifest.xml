@@ -4,6 +4,8 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
     <application
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:label="candleLight test"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
