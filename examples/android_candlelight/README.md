@@ -33,6 +33,6 @@ The APK contains `libusb-1.0.so`, which is LGPL-2.1. If you ship an app built on
 - [ ] Permission: the permission dialog appears; after allowing it the state changes.
 - [ ] Open: the state shows "open at 250 kbit/s" and the last error is empty. `adb logcat -s AgIsoStack` shows "Opened the adapter at 250000 bit/s".
 - [ ] Receive: on a live 250 kbit/s bus the frame list fills and frames/s matches the bus load.
-- [ ] Unplug: the last error says "The adapter was disconnected" and the state shows disconnected, without a crash or hang.
+- [ ] Unplug: the state shows disconnected and the last error says the adapter was disconnected or lost, without a crash or hang.
 - [ ] Replug: the app comes to the front (or tap Connect) and receives again.
 - [ ] Background: press Home for a minute, come back; the frame total kept counting. Swipe the app away and check logcat for a clean close.

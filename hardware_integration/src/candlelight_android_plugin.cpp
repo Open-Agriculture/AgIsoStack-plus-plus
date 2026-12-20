@@ -286,7 +286,8 @@ namespace isobus
 			}
 			else if (LIBUSB_TRANSFER_CANCELLED != transfer->status)
 			{
-				set_error("Reading from the adapter failed (transfer status " + std::to_string(static_cast<int>(transfer->status)) + ")");
+				// Some phones end the read with TRANSFER_ERROR, not NO_DEVICE, on unplug
+				set_error(describe("Lost the adapter; was it unplugged?", static_cast<int>(transfer->status)));
 			}
 			activeTransfers--;
 		}
