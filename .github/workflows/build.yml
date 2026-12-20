@@ -77,6 +77,26 @@ jobs:
           cd build
           ctest -C ${{ env.BUILD_TYPE }} --rerun-failed --output-on-failure --parallel
 
+  android_candlelight_build:
+    name: Android candleLight Test App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }} # Check out the code of the PR head
+      - name: Compile
+        run: |
+          cd examples/android_candlelight
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "cmake;3.31.6"
+          JAVA_HOME=$JAVA_HOME_17_X64 ./gradlew assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: 'Android candleLight test APK'
+          path: examples/android_candlelight/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
   mac_os_build:
     name: Mac OS Build, Test
     runs-on: macos-latest
