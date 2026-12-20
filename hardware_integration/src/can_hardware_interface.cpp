@@ -1,11 +1,11 @@
 //================================================================================================
 /// @file can_hardware_interface.cpp
 ///
-/// @brief An interface for using socket CAN on linux. Mostly for testing, but it could be
-/// used in any application to get the stack hooked up to the bus.
+/// @brief The hardware abstraction layer that separates the stack from the underlying CAN driver
 /// @author Adrian Del Grosso
+/// @author Daan Steenbergen
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2024 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
@@ -13,491 +13,556 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <limits>
 
-std::unique_ptr<std::thread> CANHardwareInterface::canThread;
-std::unique_ptr<std::thread> CANHardwareInterface::periodicUpdateThread;
-std::condition_variable CANHardwareInterface::threadConditionVariable;
-std::vector<std::unique_ptr<CANHardwareInterface::CANHardware>> CANHardwareInterface::hardwareChannels;
-std::vector<CANHardwareInterface::RawCanMessageCallbackInfo> CANHardwareInterface::rxCallbacks;
-std::vector<CANHardwareInterface::CanLibUpdateCallbackInfo> CANHardwareInterface::periodicUpdateCallbacks;
-std::mutex CANHardwareInterface::hardwareChannelsMutex;
-std::mutex CANHardwareInterface::threadMutex;
-std::mutex CANHardwareInterface::rxCallbacksMutex;
-std::mutex CANHardwareInterface::periodicUpdateCallbacksMutex;
-std::atomic_bool CANHardwareInterface::threadsStarted = { false };
-std::atomic_bool CANHardwareInterface::canLibNeedsUpdate = { false };
-std::uint32_t CANHardwareInterface::canLibUpdatePeriod = PERIODIC_UPDATE_INTERVAL;
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 
-CANHardwareInterface CANHardwareInterface::SINGLETON;
-
-CANHardwareInterface::~CANHardwareInterface()
+namespace isobus
 {
-	stop_threads();
-}
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+	std::unique_ptr<std::thread> CANHardwareInterface::updateThread;
+	std::condition_variable CANHardwareInterface::updateThreadWakeupCondition;
+#endif
+	std::atomic<std::uint32_t> CANHardwareInterface::periodicUpdateInterval = { PERIODIC_UPDATE_INTERVAL };
+	std::uint32_t CANHardwareInterface::lastUpdateTimestamp;
 
-bool isobus::send_can_message_to_hardware(HardwareInterfaceCANFrame frame)
-{
-	return CANHardwareInterface::transmit_can_message(frame);
-}
+	EventDispatcher<const CANMessageFrame &> CANHardwareInterface::frameReceivedEventDispatcher;
+	EventDispatcher<const CANMessageFrame &> CANHardwareInterface::frameTransmittedEventDispatcher;
+	EventDispatcher<> CANHardwareInterface::periodicUpdateEventDispatcher;
 
-bool CANHardwareInterface::RawCanMessageCallbackInfo::operator==(const RawCanMessageCallbackInfo &obj) const
-{
-	return ((obj.callback == this->callback) && (obj.parent == this->parent));
-}
+	std::vector<std::unique_ptr<CANHardwareInterface::CANHardware>> CANHardwareInterface::hardwareChannels;
+	Mutex CANHardwareInterface::hardwareChannelsMutex;
+	Mutex CANHardwareInterface::updateMutex;
+	std::atomic_bool CANHardwareInterface::started = { false };
+	std::atomic_bool CANHardwareInterface::transmitBeforeStartLogged = { false };
 
-bool CANHardwareInterface::CanLibUpdateCallbackInfo::operator==(const CanLibUpdateCallbackInfo &obj) const
-{
-	return ((obj.callback == this->callback) && (obj.parent == this->parent));
-}
+	CANHardwareInterface CANHardwareInterface::SINGLETON;
 
-bool CANHardwareInterface::set_number_of_can_channels(uint8_t value)
-{
-	std::lock_guard<std::mutex> lock(hardwareChannelsMutex);
-
-	if (threadsStarted)
+	CANHardwareInterface::CANHardware::CANHardware(std::size_t queueCapacity) :
+	  messagesToBeTransmittedQueue(queueCapacity), receivedMessagesQueue(queueCapacity), maxFramesReceivedPerUpdate(queueCapacity)
 	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot set number of channels after interface is started.");
-		return false;
 	}
 
-	while (value > hardwareChannels.size())
+	CANHardwareInterface::CANHardware::~CANHardware()
 	{
-		hardwareChannels.push_back(std::make_unique<CANHardware>());
-		hardwareChannels.back()->receiveMessageThread = nullptr;
-		hardwareChannels.back()->frameHandler = nullptr;
-	}
-	while (value < hardwareChannels.size())
-	{
-		hardwareChannels.pop_back();
-	}
-	return true;
-}
-
-bool CANHardwareInterface::assign_can_channel_frame_handler(std::uint8_t channelIndex, std::shared_ptr<CANHardwarePlugin> driver)
-{
-	std::lock_guard<std::mutex> lock(hardwareChannelsMutex);
-
-	if (threadsStarted)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot assign frame handlers after interface is started.");
-		return false;
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+		stop_threads();
+#endif
 	}
 
-	if (channelIndex >= hardwareChannels.size())
+	bool CANHardwareInterface::CANHardware::start()
 	{
-		isobus::CANStackLogger::error("[HardwareInterface] Unable to set frame handler at channel " + isobus::to_string(channelIndex) +
-		                              ", because there are only " + isobus::to_string(hardwareChannels.size()) + " channels set. " +
-		                              "Use set_number_of_can_channels() to increase the number of channels before assigning frame handlers.");
-		return false;
-	}
-
-	if (nullptr != hardwareChannels[channelIndex]->frameHandler)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Unable to set frame handler at channel " + isobus::to_string(channelIndex) + ", because it is already assigned.");
-		return false;
-	}
-
-	hardwareChannels[channelIndex]->frameHandler = driver;
-	return true;
-}
-
-std::uint8_t CANHardwareInterface::get_number_of_can_channels()
-{
-	return static_cast<std::uint8_t>(hardwareChannels.size() & std::numeric_limits<std::uint8_t>::max());
-}
-
-bool CANHardwareInterface::unassign_can_channel_frame_handler(std::uint8_t channelIndex)
-{
-	std::lock_guard<std::mutex> lock(hardwareChannelsMutex);
-
-	if (threadsStarted)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot remove frame handlers after interface is started.");
-		return false;
-	}
-
-	if (channelIndex >= hardwareChannels.size())
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Unable to remove frame handler at channel " + isobus::to_string(channelIndex) +
-		                              ", because there are only " + isobus::to_string(hardwareChannels.size()) + " channels set.");
-		return false;
-	}
-
-	if (nullptr == hardwareChannels[channelIndex]->frameHandler)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Unable to remove frame handler at channel " + isobus::to_string(channelIndex) + ", because it is not assigned.");
-		return false;
-	}
-
-	hardwareChannels[channelIndex]->frameHandler = nullptr;
-	return true;
-}
-
-bool CANHardwareInterface::start()
-{
-	std::lock_guard<std::mutex> lock(hardwareChannelsMutex);
-
-	if (threadsStarted)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot start interface more than once.");
-		return false;
-	}
-
-	canThread = std::make_unique<std::thread>(can_thread_function);
-	periodicUpdateThread = std::make_unique<std::thread>(update_can_lib_periodic_function);
-
-	threadsStarted = true;
-
-	for (std::size_t i = 0; i < hardwareChannels.size(); i++)
-	{
-		if (nullptr != hardwareChannels[i]->frameHandler)
+		bool retVal = false;
+		if (nullptr != frameHandler)
 		{
-			hardwareChannels[i]->frameHandler->open();
-
-			if (hardwareChannels[i]->frameHandler->get_is_valid())
+			frameHandler->open();
+			if (frameHandler->get_is_valid())
 			{
-				hardwareChannels[i]->receiveMessageThread = std::make_unique<std::thread>(receive_message_thread_function, static_cast<std::uint8_t>(i));
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+				start_threads();
+#endif
+				retVal = true;
 			}
 		}
+		return retVal;
 	}
 
-	return true;
-}
-
-bool CANHardwareInterface::stop()
-{
-	if (!threadsStarted)
+	bool CANHardwareInterface::CANHardware::stop()
 	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot stop interface before it is started.");
-		return false;
-	}
-	stop_threads();
-
-	std::unique_lock<std::mutex> channelsLock(hardwareChannelsMutex);
-	std::for_each(hardwareChannels.begin(), hardwareChannels.end(), [](const std::unique_ptr<CANHardware> &channel) {
-		if (nullptr != channel->frameHandler)
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+		stop_threads();
+#endif
+		if (nullptr != frameHandler)
 		{
-			channel->frameHandler = nullptr;
+			frameHandler->close();
+			frameHandler = nullptr;
 		}
-		std::unique_lock<std::mutex> transmittingLock(channel->messagesToBeTransmittedMutex);
-		channel->messagesToBeTransmitted.clear();
-		transmittingLock.unlock();
-
-		std::unique_lock<std::mutex> receivingLock(channel->receivedMessagesMutex);
-		channel->receivedMessages.clear();
-		receivingLock.unlock();
-	});
-	channelsLock.unlock();
-
-	std::unique_lock<std::mutex> rxCallbackLock(rxCallbacksMutex);
-	rxCallbacks.clear();
-	rxCallbackLock.unlock();
-
-	std::unique_lock<std::mutex> periodicUpdateCallbackLock(periodicUpdateCallbacksMutex);
-	periodicUpdateCallbacks.clear();
-	periodicUpdateCallbackLock.unlock();
-	return true;
-}
-
-bool CANHardwareInterface::transmit_can_message(const isobus::HardwareInterfaceCANFrame &packet)
-{
-	if (!threadsStarted)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot transmit message before interface is started.");
+		messagesToBeTransmittedQueue.clear();
+		receivedMessagesQueue.clear();
 		return false;
 	}
 
-	if (packet.channel >= hardwareChannels.size())
+	bool CANHardwareInterface::CANHardware::transmit_can_frame(const CANMessageFrame &frame) const
 	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot transmit message on channel " + isobus::to_string(packet.channel) +
-		                              ", because there are only " + isobus::to_string(hardwareChannels.size()) + " channels set.");
-		return false;
-	}
-
-	const std::unique_ptr<CANHardware> &channel = hardwareChannels[packet.channel];
-	if (nullptr == channel->frameHandler)
-	{
-		isobus::CANStackLogger::error("[HardwareInterface] Cannot transmit message on channel " + isobus::to_string(packet.channel) + ", because it is not assigned.");
-		return false;
-	}
-
-	if (channel->frameHandler->get_is_valid())
-	{
-		std::lock_guard<std::mutex> lock(channel->messagesToBeTransmittedMutex);
-		channel->messagesToBeTransmitted.push_back(packet);
-
-		threadConditionVariable.notify_all();
-		return true;
-	}
-	return false;
-}
-
-bool CANHardwareInterface::add_raw_can_message_rx_callback(void (*callback)(isobus::HardwareInterfaceCANFrame &rxFrame, void *parentPointer), void *parent)
-{
-	std::lock_guard<std::mutex> lock(rxCallbacksMutex);
-
-	RawCanMessageCallbackInfo callbackInfo;
-	callbackInfo.callback = callback;
-	callbackInfo.parent = parent;
-
-	if ((nullptr != callback) && (rxCallbacks.end() == std::find(rxCallbacks.begin(), rxCallbacks.end(), callbackInfo)))
-	{
-		rxCallbacks.push_back(callbackInfo);
-		return true;
-	}
-	return false;
-}
-
-bool CANHardwareInterface::remove_raw_can_message_rx_callback(void (*callback)(isobus::HardwareInterfaceCANFrame &rxFrame, void *parentPointer), void *parent)
-{
-	std::lock_guard<std::mutex> lock(rxCallbacksMutex);
-
-	RawCanMessageCallbackInfo callbackInfo;
-	callbackInfo.callback = callback;
-	callbackInfo.parent = parent;
-
-	if (nullptr != callback)
-	{
-		auto callbackLocation = std::find(rxCallbacks.begin(), rxCallbacks.end(), callbackInfo);
-
-		if (rxCallbacks.end() != callbackLocation)
+		if ((nullptr != frameHandler) && frameHandler->get_is_valid() && frameHandler->write_frame(frame))
 		{
-			rxCallbacks.erase(callbackLocation);
 			return true;
 		}
+		return false;
 	}
 
-	return false;
-}
-
-void CANHardwareInterface::set_can_driver_update_period(std::uint32_t value)
-{
-	canLibUpdatePeriod = value;
-}
-
-bool CANHardwareInterface::add_can_lib_update_callback(void (*callback)(void *parentPointer), void *parentPointer)
-{
-	std::lock_guard<std::mutex> lock(periodicUpdateCallbacksMutex);
-
-	CanLibUpdateCallbackInfo callbackInfo;
-	callbackInfo.callback = callback;
-	callbackInfo.parent = parentPointer;
-
-	if ((nullptr != callback) && (periodicUpdateCallbacks.end() == std::find(periodicUpdateCallbacks.begin(), periodicUpdateCallbacks.end(), callbackInfo)))
+	bool CANHardwareInterface::CANHardware::receive_can_frame()
 	{
-		periodicUpdateCallbacks.push_back(callbackInfo);
-		return true;
-	}
-
-	return false;
-}
-
-bool CANHardwareInterface::remove_can_lib_update_callback(void (*callback)(void *parentPointer), void *parentPointer)
-{
-	std::lock_guard<std::mutex> lock(periodicUpdateCallbacksMutex);
-
-	CanLibUpdateCallbackInfo callbackInfo;
-	callbackInfo.callback = callback;
-	callbackInfo.parent = parentPointer;
-
-	if (nullptr != callback)
-	{
-		auto callbackLocation = std::find(periodicUpdateCallbacks.begin(), periodicUpdateCallbacks.end(), callbackInfo);
-
-		if (periodicUpdateCallbacks.end() != callbackLocation)
+		if ((nullptr != frameHandler) && frameHandler->get_is_valid() && (!receivedMessagesQueue.is_full()))
 		{
-			periodicUpdateCallbacks.erase(callbackLocation);
-			return true;
-		}
-	}
-	return false;
-}
-
-void CANHardwareInterface::can_thread_function()
-{
-	hardwareChannelsMutex.lock();
-	// Wait until everything is running
-	hardwareChannelsMutex.unlock();
-
-	while (threadsStarted)
-	{
-		std::unique_lock<std::mutex> threadLock(threadMutex);
-		threadConditionVariable.wait_for(threadLock, std::chrono::seconds(1)); // Timeout after 1 second
-
-		if (threadsStarted)
-		{
-			for (std::size_t i = 0; i < hardwareChannels.size(); i++)
+			CANMessageFrame frame;
+			if (frameHandler->read_frame(frame))
 			{
-				hardwareChannels[i]->receivedMessagesMutex.lock();
-				bool processNextMessage = (!hardwareChannels[i]->receivedMessages.empty());
-				hardwareChannels[i]->receivedMessagesMutex.unlock();
-
-				while (processNextMessage)
-				{
-					isobus::HardwareInterfaceCANFrame tempCanFrame;
-
-					hardwareChannels[i]->receivedMessagesMutex.lock();
-					tempCanFrame = hardwareChannels[i]->receivedMessages.front();
-					hardwareChannels[i]->receivedMessages.pop_front();
-					processNextMessage = (!hardwareChannels[i]->receivedMessages.empty());
-					hardwareChannels[i]->receivedMessagesMutex.unlock();
-
-					rxCallbacksMutex.lock();
-					for (std::size_t j = 0; j < rxCallbacks.size(); j++)
-					{
-						if (nullptr != rxCallbacks[j].callback)
-						{
-							rxCallbacks[j].callback(tempCanFrame, rxCallbacks[j].parent);
-						}
-					}
-					rxCallbacksMutex.unlock();
-				}
-			}
-
-			if (canLibNeedsUpdate)
-			{
-				canLibNeedsUpdate = false;
-				periodicUpdateCallbacksMutex.lock();
-				for (std::size_t j = 0; j < periodicUpdateCallbacks.size(); j++)
-				{
-					if (nullptr != periodicUpdateCallbacks[j].callback)
-					{
-						periodicUpdateCallbacks[j].callback(periodicUpdateCallbacks[j].parent);
-					}
-				}
-				periodicUpdateCallbacksMutex.unlock();
-			}
-
-			for (std::size_t i = 0; i < hardwareChannels.size(); i++)
-			{
-				hardwareChannels[i]->messagesToBeTransmittedMutex.lock();
-				isobus::HardwareInterfaceCANFrame packet;
-				bool sendPacket = false;
-
-				for (std::size_t j = 0; j < hardwareChannels[i]->messagesToBeTransmitted.size(); j++)
-				{
-					sendPacket = false;
-
-					if (0 != hardwareChannels[i]->messagesToBeTransmitted.size())
-					{
-						packet = hardwareChannels[i]->messagesToBeTransmitted.front();
-						sendPacket = true;
-					}
-
-					if (sendPacket)
-					{
-						if (transmit_can_message_from_buffer(packet))
-						{
-							hardwareChannels[i]->messagesToBeTransmitted.pop_front();
-						}
-						else
-						{
-							break;
-						}
-						// Todo, notify CAN lib that we sent, or did not send, each packet
-					}
-				}
-				hardwareChannels[i]->messagesToBeTransmittedMutex.unlock();
+				receivedMessagesQueue.push(frame);
+				return true; // Indicate that a frame was read
 			}
 		}
+		return false;
 	}
-}
 
-void CANHardwareInterface::receive_message_thread_function(std::uint8_t channelIndex)
-{
-	isobus::HardwareInterfaceCANFrame tempCanFrame;
-
-	hardwareChannelsMutex.lock();
-	// Wait until everything is running
-	hardwareChannelsMutex.unlock();
-
-	if (channelIndex < hardwareChannels.size())
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+	CANHardwareInterface::~CANHardwareInterface()
 	{
-		while ((threadsStarted) &&
-		       (nullptr != hardwareChannels[channelIndex]->frameHandler))
+		stop_threads();
+	}
+
+	void CANHardwareInterface::CANHardware::start_threads()
+	{
+		receiveThreadRunning = true;
+		if (nullptr == receiveMessageThread)
 		{
-			if (hardwareChannels[channelIndex]->frameHandler->get_is_valid())
+			receiveMessageThread.reset(new std::thread([this]() { receive_thread_function(); }));
+		}
+	}
+
+	void CANHardwareInterface::CANHardware::stop_threads()
+	{
+		receiveThreadRunning = false;
+		if (nullptr != receiveMessageThread)
+		{
+			if (receiveMessageThread->joinable())
 			{
-				// Socket or other hardware still open
-				if (hardwareChannels[channelIndex]->frameHandler->read_frame(tempCanFrame))
+				receiveMessageThread->join();
+			}
+			receiveMessageThread = nullptr;
+		}
+	}
+
+	void CANHardwareInterface::CANHardware::receive_thread_function()
+	{
+		while (receiveThreadRunning)
+		{
+			if ((nullptr != frameHandler) && frameHandler->get_is_valid())
+			{
+				if (receivedMessagesQueue.is_full())
 				{
-					tempCanFrame.channel = channelIndex;
-					hardwareChannels[channelIndex]->receivedMessagesMutex.lock();
-					hardwareChannels[channelIndex]->receivedMessages.push_back(tempCanFrame);
-					hardwareChannels[channelIndex]->receivedMessagesMutex.unlock();
-					threadConditionVariable.notify_all();
+					// Wait for the update thread to drain the queue
+#ifdef ESP_PLATFORM
+					// FreeRTOS only yields to tasks of the same or higher priority, so yielding here
+					// would starve lower priority tasks such as the idle task and trip the task watchdog
+					vTaskDelay(1);
+#else
+					std::this_thread::yield();
+#endif
+				}
+				else if (!receive_can_frame())
+				{
+					// There was no frame to receive, so if any other thread wants to do something, let it.
+					std::this_thread::yield();
+				}
+				else
+				{
+					CANHardwareInterface::updateThreadWakeupCondition.notify_all();
 				}
 			}
 			else
 			{
-				isobus::CANStackLogger::CAN_stack_log(isobus::CANStackLogger::LoggingLevel::Critical, "[CAN Rx Thread]: CAN Channel " + isobus::to_string(channelIndex) + " appears to be invalid.");
 				std::this_thread::sleep_for(std::chrono::milliseconds(1000)); // Arbitrary, but don't want to infinite loop on the validity check.
 			}
 		}
 	}
-}
+#endif
 
-bool CANHardwareInterface::transmit_can_message_from_buffer(isobus::HardwareInterfaceCANFrame &packet)
-{
-	bool retVal = false;
-	std::uint8_t lChannel = packet.channel;
-
-	if (lChannel < hardwareChannels.size())
+	bool send_can_message_frame_to_hardware(const CANMessageFrame &frame)
 	{
-		retVal = ((nullptr != hardwareChannels[lChannel]->frameHandler) &&
-		          (hardwareChannels[lChannel]->frameHandler->write_frame(packet)));
+		return CANHardwareInterface::transmit_can_frame(frame);
 	}
-	return retVal;
-}
 
-void CANHardwareInterface::update_can_lib_periodic_function()
-{
-	hardwareChannelsMutex.lock();
-	// Wait until everything is running
-	hardwareChannelsMutex.unlock();
-
-	while (threadsStarted)
+	bool CANHardwareInterface::set_number_of_can_channels(std::uint8_t value, std::size_t queueCapacity)
 	{
-		canLibNeedsUpdate = true;
-		threadConditionVariable.notify_all();
-		std::this_thread::sleep_for(std::chrono::milliseconds(canLibUpdatePeriod));
-	}
-}
+		LOCK_GUARD(Mutex, hardwareChannelsMutex);
 
-void CANHardwareInterface::stop_threads()
-{
-	threadsStarted = false;
-	if (nullptr != canThread)
-	{
-		if (canThread->joinable())
+		if (started)
 		{
-			threadConditionVariable.notify_all();
-			canThread->join();
+			LOG_ERROR("[HardwareInterface] Cannot set number of channels after interface is started.");
+			return false;
 		}
-		canThread = nullptr;
+
+		while (value > static_cast<std::uint8_t>(hardwareChannels.size()))
+		{
+			hardwareChannels.emplace_back(new CANHardware(queueCapacity));
+		}
+		while (value < static_cast<std::uint8_t>(hardwareChannels.size()))
+		{
+			hardwareChannels.pop_back();
+		}
+		return true;
 	}
 
-	if (nullptr != periodicUpdateThread)
+	bool CANHardwareInterface::assign_can_channel_frame_handler(std::uint8_t channelIndex, std::shared_ptr<CANHardwarePlugin> driver)
 	{
-		if (periodicUpdateThread->joinable())
+		LOCK_GUARD(Mutex, hardwareChannelsMutex);
+
+		if (started)
 		{
-			periodicUpdateThread->join();
+			LOG_ERROR("[HardwareInterface] Cannot assign frame handlers after interface is started.");
+			return false;
 		}
-		periodicUpdateThread = nullptr;
+
+		if (channelIndex >= static_cast<std::uint8_t>(hardwareChannels.size()))
+		{
+			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(static_cast<int>(channelIndex)) +
+			          ", because there are only " + to_string(hardwareChannels.size()) + " channels set. " +
+			          "Use set_number_of_can_channels() to increase the number of channels before assigning frame handlers.");
+			return false;
+		}
+
+		if (nullptr != hardwareChannels[channelIndex]->frameHandler)
+		{
+			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(static_cast<int>(channelIndex)) + ", because it is already assigned.");
+			return false;
+		}
+
+		// Each channel opens and closes its handler independently, so two channels sharing one would tear down hardware underneath each other
+		if ((nullptr != driver) && std::any_of(hardwareChannels.begin(), hardwareChannels.end(), [&driver](const std::unique_ptr<CANHardware> &channel) { return driver == channel->frameHandler; }))
+		{
+			LOG_ERROR("[HardwareInterface] Unable to set frame handler at channel " + to_string(static_cast<int>(channelIndex)) + ", because that driver is already assigned to another channel.");
+			return false;
+		}
+
+		hardwareChannels[channelIndex]->frameHandler = driver;
+		return true;
 	}
 
-	std::for_each(hardwareChannels.begin(), hardwareChannels.end(), [](const std::unique_ptr<CANHardware> &channel) {
-		if (nullptr != channel->frameHandler)
+	std::uint8_t CANHardwareInterface::get_number_of_can_channels()
+	{
+		return static_cast<std::uint8_t>(hardwareChannels.size() & std::numeric_limits<std::uint8_t>::max());
+	}
+
+	bool CANHardwareInterface::unassign_can_channel_frame_handler(std::uint8_t channelIndex)
+	{
+		LOCK_GUARD(Mutex, hardwareChannelsMutex);
+
+		if (started)
 		{
-			channel->frameHandler->close();
+			LOG_ERROR("[HardwareInterface] Cannot remove frame handlers after interface is started.");
+			return false;
 		}
-		if (nullptr != channel->receiveMessageThread)
+
+		if (channelIndex >= static_cast<std::uint8_t>(hardwareChannels.size()))
 		{
-			if (channel->receiveMessageThread->joinable())
+			LOG_ERROR("[HardwareInterface] Unable to remove frame handler at channel " + to_string(static_cast<int>(channelIndex)) +
+			          ", because there are only " + to_string(hardwareChannels.size()) + " channels set.");
+			return false;
+		}
+
+		if (nullptr == hardwareChannels[channelIndex]->frameHandler)
+		{
+			LOG_ERROR("[HardwareInterface] Unable to remove frame handler at channel " + to_string(static_cast<int>(channelIndex)) + ", because it is not assigned.");
+			return false;
+		}
+
+		hardwareChannels[channelIndex]->frameHandler = nullptr;
+		return true;
+	}
+
+	std::shared_ptr<CANHardwarePlugin> CANHardwareInterface::get_assigned_can_channel_frame_handler(std::uint8_t channelIndex)
+	{
+		std::shared_ptr<CANHardwarePlugin> retVal;
+
+		if (channelIndex < static_cast<std::uint8_t>(hardwareChannels.size()))
+		{
+			retVal = hardwareChannels.at(channelIndex)->frameHandler;
+		}
+		return retVal;
+	}
+
+	bool CANHardwareInterface::start(bool start_thread)
+	{
+		LOCK_GUARD(Mutex, hardwareChannelsMutex);
+
+		if (!started)
+		{
+			// A transmit that passed its started check just before stop() can still queue a frame after stop() cleared the queue.
+			// Producers are refused until started is set, so only such old frames are dropped here
+			for (const auto &channel : hardwareChannels)
 			{
-				channel->receiveMessageThread->join();
+				channel->messagesToBeTransmittedQueue.clear();
 			}
-			channel->receiveMessageThread = nullptr;
 		}
-	});
+
+		if (start_thread)
+		{
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+			start_threads();
+#else
+			// Ignored
+#endif
+		}
+		bool retVal = true;
+		for (std::uint8_t i = 0; i < hardwareChannels.size(); i++)
+		{
+			if ((nullptr != hardwareChannels[i]->frameHandler) && (!hardwareChannels[i]->start()))
+			{
+				LOG_ERROR("[HardwareInterface] Channel " + to_string(static_cast<unsigned int>(i)) + " failed to start, its driver is not valid after opening.");
+				retVal = false;
+			}
+		}
+
+		transmitBeforeStartLogged = false;
+		started = true;
+		return retVal;
+	}
+
+	bool CANHardwareInterface::stop()
+	{
+		if (!started)
+		{
+			LOG_ERROR("[HardwareInterface] Cannot stop interface before it is started.");
+			return false;
+		}
+		frameReceivedEventDispatcher.clear_listeners();
+		frameTransmittedEventDispatcher.clear_listeners();
+		periodicUpdateEventDispatcher.clear_listeners();
+
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+		stop_threads();
+#endif
+
+		started = false;
+
+		LOCK_GUARD(Mutex, hardwareChannelsMutex);
+		std::for_each(hardwareChannels.begin(), hardwareChannels.end(), [](const std::unique_ptr<CANHardware> &channel) {
+			channel->stop();
+		});
+		return true;
+	}
+
+	bool CANHardwareInterface::is_running()
+	{
+		return started;
+	}
+
+	bool CANHardwareInterface::transmit_can_frame(const CANMessageFrame &frame)
+	{
+		if (!started)
+		{
+			// Applications usually keep sending periodic messages while the interface is stopped, for example after
+			// their adapter was unplugged, so this is logged once until the next start.
+			if (!transmitBeforeStartLogged.exchange(true))
+			{
+				LOG_ERROR("[HardwareInterface] Cannot transmit message before interface is started. Further messages are dropped without logging until it is started.");
+			}
+			return false;
+		}
+
+		if (frame.channel >= static_cast<std::uint8_t>(hardwareChannels.size()))
+		{
+			LOG_ERROR("[HardwareInterface] Cannot transmit message on channel " + to_string(frame.channel) +
+			          ", because there are only " + to_string(hardwareChannels.size()) + " channels set.");
+			return false;
+		}
+
+		const std::unique_ptr<CANHardware> &channel = hardwareChannels[frame.channel];
+		if (nullptr == channel->frameHandler)
+		{
+			LOG_ERROR("[HardwareInterface] Cannot transmit message on channel " + to_string(frame.channel) + ", because it is not assigned.");
+			return false;
+		}
+
+		if ((channel->frameHandler->get_is_valid()) &&
+		    (channel->messagesToBeTransmittedQueue.push(frame)))
+		{
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+			updateThreadWakeupCondition.notify_all();
+#endif
+			return true;
+		}
+		return false;
+	}
+
+	EventDispatcher<const CANMessageFrame &> &CANHardwareInterface::get_can_frame_received_event_dispatcher()
+	{
+		return frameReceivedEventDispatcher;
+	}
+
+	EventDispatcher<const CANMessageFrame &> &CANHardwareInterface::get_can_frame_transmitted_event_dispatcher()
+	{
+		return frameTransmittedEventDispatcher;
+	}
+
+	EventDispatcher<> &CANHardwareInterface::get_periodic_update_event_dispatcher()
+	{
+		return periodicUpdateEventDispatcher;
+	}
+
+	void CANHardwareInterface::set_periodic_update_interval(std::uint32_t value)
+	{
+		periodicUpdateInterval = value;
+	}
+
+	std::uint32_t CANHardwareInterface::get_periodic_update_interval()
+	{
+		return periodicUpdateInterval;
+	}
+
+	bool CANHardwareInterface::update()
+	{
+		bool framesLeftQueued = false;
+		if (started)
+		{
+			// The lock is taken per frame and released before the frame is handed on, so
+			// callbacks run without it and may call back into this interface.
+			auto receive_next_frame = [](std::uint8_t channelIndex, CANMessageFrame &frame) {
+				LOCK_GUARD(Mutex, hardwareChannelsMutex);
+				bool retVal = (channelIndex < hardwareChannels.size()) &&
+				  hardwareChannels[channelIndex]->receivedMessagesQueue.peek(frame);
+				if (retVal)
+				{
+					hardwareChannels[channelIndex]->receivedMessagesQueue.pop();
+				}
+				return retVal;
+			};
+			auto transmit_next_frame = [](std::uint8_t channelIndex, CANMessageFrame &frame) {
+				LOCK_GUARD(Mutex, hardwareChannelsMutex);
+				bool retVal = (channelIndex < hardwareChannels.size()) &&
+				  hardwareChannels[channelIndex]->messagesToBeTransmittedQueue.peek(frame) &&
+				  hardwareChannels[channelIndex]->transmit_can_frame(frame);
+				if (retVal)
+				{
+					hardwareChannels[channelIndex]->messagesToBeTransmittedQueue.pop();
+				}
+				return retVal;
+			};
+
+			std::size_t numberOfChannels = 0;
+			{
+				LOCK_GUARD(Mutex, hardwareChannelsMutex);
+				numberOfChannels = hardwareChannels.size();
+			}
+
+			// Stage 1 - Receiving messages from hardware
+			for (std::uint8_t i = 0; i < numberOfChannels; i++)
+			{
+#if defined CAN_STACK_DISABLE_THREADS || defined ARDUINO
+				// Without threads, poll the driver here. Take every frame it holds, so a burst
+				// doesn't overflow its receive buffers, but at most one queue's worth and one
+				// update interval, since some drivers wait for the next frame.
+				if (i < hardwareChannels.size())
+				{
+					const std::uint32_t receiveStart = SystemTiming::get_timestamp_ms();
+					std::size_t framesReceived = 0;
+
+					while ((framesReceived < hardwareChannels[i]->maxFramesReceivedPerUpdate) &&
+					       hardwareChannels[i]->receive_can_frame())
+					{
+						framesReceived++;
+
+						if (SystemTiming::time_expired_ms(receiveStart, periodicUpdateInterval))
+						{
+							break;
+						}
+					}
+				}
+#endif
+
+				// Hand on at most one queue's worth per update, so a driver that keeps the queue
+				// filled can't hold off the stack update and the transmit stage
+				std::size_t maxFramesHandedOn = 0;
+				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					if (i < hardwareChannels.size())
+					{
+						maxFramesHandedOn = hardwareChannels[i]->maxFramesReceivedPerUpdate;
+					}
+				}
+				isobus::CANMessageFrame frame;
+				std::size_t framesHandedOn = 0;
+				while ((framesHandedOn < maxFramesHandedOn) && receive_next_frame(i, frame))
+				{
+					framesHandedOn++;
+					frame.channel = i;
+					frameReceivedEventDispatcher.invoke(frame);
+					receive_can_message_frame_from_hardware(frame);
+				}
+				if (framesHandedOn >= maxFramesHandedOn)
+				{
+					LOCK_GUARD(Mutex, hardwareChannelsMutex);
+					framesLeftQueued = framesLeftQueued ||
+					  ((i < hardwareChannels.size()) && hardwareChannels[i]->receivedMessagesQueue.peek(frame));
+				}
+			}
+
+			// Stage 2 - Update stack. That will fill up the transmit queues if needed
+			if (SystemTiming::time_expired_ms(lastUpdateTimestamp, periodicUpdateInterval))
+			{
+				periodicUpdateEventDispatcher.invoke();
+				periodic_update_from_hardware();
+				lastUpdateTimestamp = SystemTiming::get_timestamp_ms();
+			}
+
+			// Stage 3 - Transmitting messages to hardware
+			for (std::uint8_t i = 0; i < numberOfChannels; i++)
+			{
+				isobus::CANMessageFrame frame;
+				while (transmit_next_frame(i, frame))
+				{
+					frameTransmittedEventDispatcher.invoke(frame);
+					on_transmit_can_message_frame_from_hardware(frame);
+				}
+			}
+		}
+		return framesLeftQueued;
+	}
+
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+	void CANHardwareInterface::update_thread_function()
+	{
+		std::unique_lock<std::mutex> hardwareLock(hardwareChannelsMutex);
+		// Wait until everything is running
+		hardwareLock.unlock();
+
+		bool framesLeftQueued = false;
+		while (started)
+		{
+			if (framesLeftQueued)
+			{
+#ifdef ESP_PLATFORM
+				// update() stopped at its limit during a burst. Leave a tick to lower priority
+				// tasks, which a FreeRTOS yield would not, so the idle task can run.
+				vTaskDelay(1);
+#endif
+			}
+			else
+			{
+				// Wake up for the next received frame, or at least after the periodic interval.
+				// Don't wait when frames are left queued: their wakeup may have been sent during update().
+				std::unique_lock<std::mutex> threadLock(updateMutex);
+				updateThreadWakeupCondition.wait_for(threadLock, std::chrono::milliseconds(periodicUpdateInterval.load()));
+			}
+			framesLeftQueued = update();
+		}
+	}
+
+	void CANHardwareInterface::start_threads()
+	{
+		started = true;
+		if (nullptr == updateThread)
+		{
+			updateThread.reset(new std::thread(update_thread_function));
+		}
+	}
+
+	void CANHardwareInterface::stop_threads()
+	{
+		started = false;
+		if (nullptr != updateThread)
+		{
+			if (updateThread->joinable())
+			{
+				updateThreadWakeupCondition.notify_all();
+				updateThread->join();
+			}
+			updateThread = nullptr;
+		}
+	}
+#endif
 }

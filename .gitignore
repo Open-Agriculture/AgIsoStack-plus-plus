@@ -32,7 +32,6 @@
 *.app
 
 # Cmake
-*.cmake
 Makefile
 *.dir
 *.marks
@@ -50,3 +49,21 @@ Makefile
 
 # Doxygen
 *docs
+
+# PlatformIO
+.pio
+
+# QtCreator cmake temp files
+CMakeLists.txt.user*
+
+# KDE hidden file artifacts
+.directory
+
+# QtCreator creates this folder
+CMakeFiles
+
+*.orig
+*.rej
+
+*.cmake
+!cmake/*.cmake

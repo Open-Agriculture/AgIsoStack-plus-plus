@@ -6,23 +6,30 @@ You can build the tutorial yourself if you wish.
 
 ## Install Prerequisites
 
+Generate the [doxygen docs](https://agisostack-plus-plus.readthedocs.io/en/latest/Developer%20Guide.html#doxygen):
+
+```bash
+doxygen doxyfile
 ```
-pip install sphinx
-pip install sphinx-rtd-theme
+
+Install required python modules:
+
+```bash
+pip install -r requirements.txt
 ```
 
 ## Build the Tutorial
 
 Windows:
 
-```
-./make html
+```bash
+./make.bat html
 ```
 
 Linux:
 
-```
-make html
+```bash
+sphinx-build -M html source build
 ```
 
-Then, you can view the documentation at build\html\index.html in your web browser.
+Then, you can view the documentation at `sphinx\build\html\index.html` in your web browser.

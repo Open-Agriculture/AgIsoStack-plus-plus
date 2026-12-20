@@ -17,7 +17,7 @@ The Basics
 -----------
 
 If you've found this project, you probably already know a few things about ISO 11783 (ISOBUS) or J1939.
-It's OK if you haven't heard of those before, but this concepts overview assumes you know a bit about CAN already.
+It's OK if you haven't heard of those before, but this concepts overview assumes you know a bit about `CAN bus <https://en.wikipedia.org/wiki/CAN_bus>`_ already.
 
 Lets discuss some of the basics you'll need to know to use this library.
 
@@ -125,6 +125,7 @@ The library will handle this for you completely, but it's important to know it e
 
 Review
 ^^^^^^^
+
 So, to review, a control function is permanently identified by its NAME.
 This NAME is used during *address claiming* to assign the control function an *address*.
 This address is not permanent, and may change at any time if address claiming occurs again for some reason.
@@ -169,7 +170,7 @@ Here are the different transport layers this library provides, along with a shor
 	* ISO11783 Adopts this protocol for a subset of standard GNSS messages
 	* This protocol provides a means to stream up to 223 bytes of data, with the advantage that each frame retains the parameter group number and priority, where TP and ETP do not.
 
-In general, the ISOBUS++ library will take care of choosing which protocol to use automatically.
+In general, the AgIsoStack++ library will take care of choosing which protocol to use automatically.
 
-Now that you understand these concepts, if you've done the other :doc:`tutorials <Tutorials>`, check out the :doc:`Transport Layer Tutorial <Tutorials/Transport Layer>` and `example <https://github.com/ad3154/ISO11783-CAN-Stack/tree/main/examples/transport_layer>`_.
+Now that you understand these concepts, if you've done the other :doc:`tutorials <Tutorials>`, check out the :doc:`Transport Layer Tutorial <Tutorials/Transport Layer>` and `example <https://github.com/Open-Agriculture/AgIsoStack-plus-plus/tree/main/examples/transport_layer>`_.
 

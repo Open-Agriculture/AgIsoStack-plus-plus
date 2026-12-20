@@ -6,7 +6,7 @@
 /// are made and responded to.
 /// @author Adrian Del Grosso
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2022 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
@@ -14,74 +14,24 @@
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <cassert>
 
 namespace isobus
 {
-	std::list<ParameterGroupNumberRequestProtocol *> ParameterGroupNumberRequestProtocol::pgnRequestProtocolList;
-
-	void ParameterGroupNumberRequestProtocol::initialize(CANLibBadge<CANNetworkManager>)
+	ParameterGroupNumberRequestProtocol::ParameterGroupNumberRequestProtocol(std::shared_ptr<InternalControlFunction> internalControlFunction) :
+	  myControlFunction(internalControlFunction)
 	{
-		if (!initialized)
-		{
-			initialized = true;
-			CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest), process_message, this);
-			CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::RequestForRepetitionRate), process_message, this);
-		}
+		assert(nullptr != internalControlFunction && "ParameterGroupNumberRequestProtocol::ParameterGroupNumberRequestProtocol() called with nullptr internalControlFunction");
+		CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest), process_message, this);
+		CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::RequestForRepetitionRate), process_message, this);
 	}
 
-	bool ParameterGroupNumberRequestProtocol::assign_pgn_request_protocol_to_internal_control_function(std::shared_ptr<InternalControlFunction> internalControlFunction)
+	ParameterGroupNumberRequestProtocol::~ParameterGroupNumberRequestProtocol()
 	{
-		bool retVal = true;
-
-		for (auto protocolLocation : pgnRequestProtocolList)
-		{
-			if (protocolLocation->myControlFunction == internalControlFunction)
-			{
-				retVal = false;
-				break;
-			}
-		}
-
-		if (retVal)
-		{
-			ParameterGroupNumberRequestProtocol *newProtocol = new ParameterGroupNumberRequestProtocol(internalControlFunction);
-			pgnRequestProtocolList.push_back(newProtocol);
-		}
-		return retVal;
+		unregister_from_network();
 	}
 
-	bool ParameterGroupNumberRequestProtocol::deassign_pgn_request_protocol_to_internal_control_function(std::shared_ptr<InternalControlFunction> internalControlFunction)
-	{
-		bool retVal = false;
-
-		for (auto protocolLocation = pgnRequestProtocolList.begin(); protocolLocation != pgnRequestProtocolList.end(); protocolLocation++)
-		{
-			if ((*protocolLocation)->myControlFunction == internalControlFunction)
-			{
-				retVal = true;
-				delete *protocolLocation;
-				pgnRequestProtocolList.erase(protocolLocation);
-				break;
-			}
-		}
-		return retVal;
-	}
-
-	ParameterGroupNumberRequestProtocol *ParameterGroupNumberRequestProtocol::get_pgn_request_protocol_by_internal_control_function(std::shared_ptr<InternalControlFunction> internalControlFunction)
-	{
-		ParameterGroupNumberRequestProtocol *retVal = nullptr;
-		for (auto protocol : pgnRequestProtocolList)
-		{
-			if (protocol->myControlFunction == internalControlFunction)
-			{
-				retVal = protocol;
-				break;
-			}
-		}
-		return retVal;
-	}
-
-	bool ParameterGroupNumberRequestProtocol::request_parameter_group_number(std::uint32_t pgn, InternalControlFunction *source, ControlFunction *destination)
+	bool ParameterGroupNumberRequestProtocol::request_parameter_group_number(std::uint32_t pgn, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination)
 	{
 		std::array<std::uint8_t, PGN_REQUEST_LENGTH> buffer;
 
@@ -96,7 +46,7 @@ namespace isobus
 		                                                      destination);
 	}
 
-	bool ParameterGroupNumberRequestProtocol::request_repetition_rate(std::uint32_t pgn, std::uint16_t repetitionRate_ms, InternalControlFunction *source, ControlFunction *destination)
+	bool ParameterGroupNumberRequestProtocol::request_repetition_rate(std::uint32_t pgn, std::uint16_t repetitionRate_ms, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination)
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
@@ -120,7 +70,7 @@ namespace isobus
 	{
 		PGNRequestCallbackInfo pgnCallback(callback, pgn, parentPointer);
 		bool retVal = false;
-		const std::lock_guard<std::mutex> lock(pgnRequestMutex);
+		LOCK_GUARD(Mutex, pgnRequestMutex);
 
 		if ((nullptr != callback) && (pgnRequestCallbacks.end() == std::find(pgnRequestCallbacks.begin(), pgnRequestCallbacks.end(), pgnCallback)))
 		{
@@ -134,7 +84,7 @@ namespace isobus
 	{
 		PGNRequestForRepetitionRateCallbackInfo repetitionRateCallback(callback, pgn, parentPointer);
 		bool retVal = false;
-		const std::lock_guard<std::mutex> lock(pgnRequestMutex);
+		LOCK_GUARD(Mutex, pgnRequestMutex);
 
 		if ((nullptr != callback) && (repetitionRateCallbacks.end() == std::find(repetitionRateCallbacks.begin(), repetitionRateCallbacks.end(), repetitionRateCallback)))
 		{
@@ -148,7 +98,7 @@ namespace isobus
 	{
 		PGNRequestCallbackInfo repetitionRateCallback(callback, pgn, parentPointer);
 		bool retVal = false;
-		const std::lock_guard<std::mutex> lock(pgnRequestMutex);
+		LOCK_GUARD(Mutex, pgnRequestMutex);
 
 		auto callbackLocation = find(pgnRequestCallbacks.begin(), pgnRequestCallbacks.end(), repetitionRateCallback);
 
@@ -164,7 +114,7 @@ namespace isobus
 	{
 		PGNRequestForRepetitionRateCallbackInfo repetitionRateCallback(callback, pgn, parentPointer);
 		bool retVal = false;
-		const std::lock_guard<std::mutex> lock(pgnRequestMutex);
+		LOCK_GUARD(Mutex, pgnRequestMutex);
 
 		auto callbackLocation = find(repetitionRateCallbacks.begin(), repetitionRateCallbacks.end(), repetitionRateCallback);
 
@@ -186,10 +136,6 @@ namespace isobus
 		return repetitionRateCallbacks.size();
 	}
 
-	void ParameterGroupNumberRequestProtocol::update(CANLibBadge<CANNetworkManager>)
-	{
-	}
-
 	ParameterGroupNumberRequestProtocol::PGNRequestCallbackInfo::PGNRequestCallbackInfo(PGNRequestCallback callback, std::uint32_t parameterGroupNumber, void *parentPointer) :
 	  callbackFunction(callback),
 	  pgn(parameterGroupNumber),
@@ -204,46 +150,50 @@ namespace isobus
 	{
 	}
 
-	bool ParameterGroupNumberRequestProtocol::PGNRequestCallbackInfo::operator==(const PGNRequestCallbackInfo &obj)
+	bool ParameterGroupNumberRequestProtocol::PGNRequestCallbackInfo::operator==(const PGNRequestCallbackInfo &obj) const
 	{
 		return ((obj.callbackFunction == this->callbackFunction) && (obj.pgn == this->pgn) && (obj.parent == this->parent));
 	}
 
-	bool ParameterGroupNumberRequestProtocol::PGNRequestForRepetitionRateCallbackInfo::operator==(const PGNRequestForRepetitionRateCallbackInfo &obj)
+	bool ParameterGroupNumberRequestProtocol::PGNRequestForRepetitionRateCallbackInfo::operator==(const PGNRequestForRepetitionRateCallbackInfo &obj) const
 	{
 		return ((obj.callbackFunction == this->callbackFunction) && (obj.pgn == this->pgn) && (obj.parent == this->parent));
 	}
 
-	void ParameterGroupNumberRequestProtocol::process_message(CANMessage *const message)
+	void ParameterGroupNumberRequestProtocol::process_message(const CANMessage &message)
 	{
-		if ((nullptr != message) &&
-		    (((nullptr == message->get_destination_control_function()) &&
-		      (BROADCAST_CAN_ADDRESS == message->get_identifier().get_destination_address())) ||
-		     (message->get_destination_control_function() == myControlFunction.get())))
+		auto internalControlFunction = myControlFunction.lock();
+		// Keeps this protocol alive while a callback deactivates its control function, which resets the protocol
+		const auto keepAlive = (nullptr != internalControlFunction) ? internalControlFunction->get_pgn_request_protocol().lock() : nullptr;
+		if (((nullptr == message.get_destination_control_function()) &&
+		     (BROADCAST_CAN_ADDRESS == message.get_identifier().get_destination_address())) ||
+		    ((nullptr != internalControlFunction) && (message.get_destination_control_function() == internalControlFunction)))
 		{
-			switch (message->get_identifier().get_parameter_group_number())
+			switch (message.get_identifier().get_parameter_group_number())
 			{
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::RequestForRepetitionRate):
 				{
-					// Can't send this request to global, and must be 8 bytes. Ignore illegal message formats
-					if ((CAN_DATA_LENGTH == message->get_data_length()) && (nullptr != message->get_destination_control_function()))
+					// Can't send this request to global or from an unknown source, and must be 8 bytes. Ignore illegal message formats
+					if ((CAN_DATA_LENGTH == message.get_data_length()) &&
+					    (nullptr != message.get_destination_control_function()) &&
+					    (nullptr != message.get_source_control_function()))
 					{
-						std::vector<std::uint8_t> &data = message->get_data();
-						std::uint32_t requestedPGN = data[0];
-						requestedPGN |= (static_cast<std::uint32_t>(data[1]) << 8);
-						requestedPGN |= (static_cast<std::uint32_t>(data[2]) << 8);
-
-						std::uint16_t requestedRate = data[3];
-						requestedRate |= (static_cast<std::uint16_t>(data[4]) << 8);
-
-						const std::lock_guard<std::mutex> lock(pgnRequestMutex);
-
-						for (auto repetitionRateCallback : repetitionRateCallbacks)
+						std::uint32_t requestedPGN = message.get_uint24_at(0);
+						std::uint16_t requestedRate = message.get_uint16_at(3);
+						// Called on a copy, unlocked, so that a callback can register or remove callbacks without deadlocking.
+						std::vector<PGNRequestForRepetitionRateCallbackInfo> callbacksCopy;
+						{
+							LOCK_GUARD(Mutex, pgnRequestMutex);
+							callbacksCopy = repetitionRateCallbacks;
+						}
+						for (const auto &repetitionRateCallback : callbacksCopy)
 						{
 							if (((repetitionRateCallback.pgn == requestedPGN) ||
 							     (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any) == repetitionRateCallback.pgn)) &&
-							    (repetitionRateCallback.callbackFunction(requestedPGN, message->get_source_control_function(), requestedRate, repetitionRateCallback.parent)))
+							    is_registered(pgnRequestMutex, repetitionRateCallbacks, repetitionRateCallback) &&
+							    (repetitionRateCallback.callbackFunction(requestedPGN, message.get_source_control_function(), message.get_destination_control_function(), requestedRate, repetitionRateCallback.parent)))
 							{
+								// If the callback was able to process the PGN request, stop processing more.
 								break;
 							}
 						}
@@ -255,30 +205,32 @@ namespace isobus
 					}
 					else
 					{
-						CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[PR]: Received a malformed or broadcast request for repetition rate message. The message will not be processed.");
+						LOG_WARNING("[PR]: Received a malformed, broadcast or unknown-source request for repetition rate message. The message will not be processed.");
 					}
 				}
 				break;
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest):
 				{
-					if (message->get_data_length() >= PGN_REQUEST_LENGTH)
+					if (message.get_data_length() >= PGN_REQUEST_LENGTH)
 					{
 						bool shouldAck = false;
 						AcknowledgementType ackType = AcknowledgementType::Negative;
 						bool anyCallbackProcessed = false;
-						std::vector<std::uint8_t> &data = message->get_data();
-						std::uint32_t requestedPGN = data[0];
-						requestedPGN |= (static_cast<std::uint32_t>(data[1]) << 8);
-						requestedPGN |= (static_cast<std::uint32_t>(data[2]) << 8);
 
-						const std::lock_guard<std::mutex> lock(pgnRequestMutex);
+						std::uint32_t requestedPGN = message.get_uint24_at(0);
 
-						for (auto pgnRequestCallback : pgnRequestCallbacks)
+						std::vector<PGNRequestCallbackInfo> callbacksCopy;
+						{
+							LOCK_GUARD(Mutex, pgnRequestMutex);
+							callbacksCopy = pgnRequestCallbacks;
+						}
+						for (const auto &pgnRequestCallback : callbacksCopy)
 						{
 							if (((pgnRequestCallback.pgn == requestedPGN) ||
 							     (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any) == pgnRequestCallback.pgn)) &&
-							    (pgnRequestCallback.callbackFunction(requestedPGN, message->get_source_control_function(), shouldAck, ackType, pgnRequestCallback.parent)))
+							    is_registered(pgnRequestMutex, pgnRequestCallbacks, pgnRequestCallback) &&
+							    (pgnRequestCallback.callbackFunction(requestedPGN, message.get_source_control_function(), message.get_destination_control_function(), shouldAck, ackType, pgnRequestCallback.parent)))
 							{
 								// If we're here, the callback was able to process the PGN request.
 								anyCallbackProcessed = true;
@@ -286,57 +238,44 @@ namespace isobus
 								// Now we need to know if we shoulc ACK it.
 								// We should not ACK messages that send the actual PGN as a result of requesting it. This behavior is up to
 								// the application layer to do properly.
-								if ((shouldAck) && (nullptr != message->get_destination_control_function()))
+								if (shouldAck && (nullptr != message.get_destination_control_function()))
 								{
 									send_acknowledgement(ackType,
 									                     requestedPGN,
-									                     reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()),
-									                     message->get_source_control_function());
+									                     message.get_source_control_function());
 								}
 								// If this callback was able to process the PGN request, stop processing more.
 								break;
 							}
 						}
 
-						if ((!anyCallbackProcessed) && (nullptr != message->get_destination_control_function()))
+						// The network manager answers a Request for Address Claimed itself, so it must not be NACKed here
+						if ((!anyCallbackProcessed) &&
+						    (nullptr != message.get_destination_control_function()) &&
+						    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) != requestedPGN))
 						{
 							send_acknowledgement(AcknowledgementType::Negative,
 							                     requestedPGN,
-							                     reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()),
-							                     message->get_source_control_function());
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[PR]: NACK-ing PGN request for PGN " + isobus::to_string(requestedPGN) + " because no callback could handle it.");
+							                     message.get_source_control_function());
+							LOG_WARNING("[PR]: NACK-ing PGN request for PGN " +
+							            isobus::to_string(requestedPGN) +
+							            " because no callback could handle it.");
 						}
 					}
 					else
 					{
-						CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[PR]: Received a malformed PGN request message. The message will not be processed.");
+						LOG_WARNING("[PR]: Received a malformed PGN request message. The message will not be processed.");
 					}
 				}
 				break;
 
 				default:
-				{
-				}
-				break;
+					break;
 			}
 		}
 	}
 
-	ParameterGroupNumberRequestProtocol::ParameterGroupNumberRequestProtocol(std::shared_ptr<InternalControlFunction> internalControlFunction) :
-	  myControlFunction(internalControlFunction)
-	{
-	}
-
-	ParameterGroupNumberRequestProtocol ::~ParameterGroupNumberRequestProtocol()
-	{
-		if (initialized)
-		{
-			CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest), process_message, this);
-			CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::RequestForRepetitionRate), process_message, this);
-		}
-	}
-
-	void ParameterGroupNumberRequestProtocol::process_message(CANMessage *const message, void *parent)
+	void ParameterGroupNumberRequestProtocol::process_message(const CANMessage &message, void *parent)
 	{
 		if (nullptr != parent)
 		{
@@ -344,23 +283,11 @@ namespace isobus
 		}
 	}
 
-	bool ParameterGroupNumberRequestProtocol::protocol_transmit_message(std::uint32_t,
-	                                                                    const std::uint8_t *,
-	                                                                    std::uint32_t,
-	                                                                    ControlFunction *,
-	                                                                    ControlFunction *,
-	                                                                    TransmitCompleteCallback,
-	                                                                    void *,
-	                                                                    DataChunkCallback)
-	{
-		return false; // This protocol is not a transport layer, so just return false
-	}
-
-	bool ParameterGroupNumberRequestProtocol::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, InternalControlFunction *source, ControlFunction *destination)
+	bool ParameterGroupNumberRequestProtocol::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination) const
 	{
 		bool retVal = false;
 
-		if ((nullptr != source) && (nullptr != destination))
+		if (nullptr != destination)
 		{
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
@@ -376,10 +303,20 @@ namespace isobus
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
-			                                                        source,
-			                                                        nullptr);
+			                                                        myControlFunction.lock(),
+			                                                        destination);
 		}
 		return retVal;
+	}
+
+	void ParameterGroupNumberRequestProtocol::unregister_from_network()
+	{
+		if (registeredWithNetwork)
+		{
+			CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest), process_message, this);
+			CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::RequestForRepetitionRate), process_message, this);
+			registeredWithNetwork = false;
+		}
 	}
 
 } // namespace isobus

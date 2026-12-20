@@ -26,12 +26,9 @@ In this example, we'll define a function that will process all received propriet
 
 .. code-block:: c++
 
-   void propa_callback(isobus::CANMessage *CANMessage, void *parent)
+   void propa_callback(const isobus::CANMessage &CANMessage, void *)
    {
-      if (nullptr != CANMessage)
-      {
-         std::cout << CANMessage->get_data_length() << std::endl;
-      }
+     std::cout << CANMessage.get_data_length() << std::endl;
    }
 
 This callback isn't particularly useful, but it does illustrate how to use the callback system.
@@ -54,13 +51,14 @@ Feel free to review the API docs for this function `here <https://delgrossoengin
 How Do We Test It?
 ^^^^^^^^^^^^^^^^^^^^
 
-Our example program has to stay running for us to receive messages, so if we want to test our latest changes, we'll want to add an infinite sleep into the program, so that it runs until we press control+c.
+Our example program has to stay running for us to receive messages, so if we want to test our latest changes, we'll want to keep the program running until we specifically want to exit.
+To do this we'll put our main thread to sleep on a timed interval, and wake it up from time to time to see if the program should exit or keep running.
 
 .. code-block:: c++
 
-   while (true)
+   while (running)
    {
-      // CAN stack runs in other threads. Do nothing forever.
+      // CAN stack runs in other threads. Do nothing for a while.
       std::this_thread::sleep_for(std::chrono::milliseconds(1000));
    }
 
@@ -73,32 +71,22 @@ So, our updated tutorial program now should look like this:
    #include "isobus/hardware_integration/can_hardware_interface.hpp"
    #include "isobus/isobus/can_partnered_control_function.hpp"
 
-   #include <memory>
+   #include <atomic>
    #include <csignal>
    #include <iostream>
-
+   #include <memory>
+   
+   // This helps us handle control+c and other requests to terminate the program
+   static std::atomic_bool running = { true };
+   
    void signal_handler(int)
    {
-      CANHardwareInterface::stop(); // Clean up the threads
-		_exit(EXIT_FAILURE);
+   	running = false;
    }
 
-   void update_CAN_network()
+   void propa_callback(const isobus::CANMessage &CANMessage, void *)
    {
-      isobus::CANNetworkManager::CANNetwork.update();
-   }
-
-   void raw_can_glue(isobus::HardwareInterfaceCANFrame &rawFrame, void *parentPointer)
-   {
-      isobus::CANNetworkManager::CANNetwork.can_lib_process_rx_message(rawFrame, parentPointer);
-   }
-
-   void propa_callback(isobus::CANMessage *CANMessage, void *parent)
-   {
-      if (nullptr != CANMessage)
-      {
-         std::cout << CANMessage->get_data_length() << std::endl;
-      }
+     std::cout << CANMessage.get_data_length() << std::endl;
    }
 
    int main()
@@ -109,11 +97,11 @@ So, our updated tutorial program now should look like this:
       std::shared_ptr<isobus::PartneredControlFunction> myPartner = nullptr; // A pointer to hold a partner
 
       // Set up the hardware layer to use SocketCAN interface on channel "can0"
-      std::shared_ptr<SocketCANInterface> canDriver = std::make_shared<SocketCANInterface>("can0");
-      CANHardwareInterface::set_number_of_can_channels(1);
-      CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
+      std::shared_ptr<isobus::SocketCANInterface> canDriver = std::make_shared<isobus::SocketCANInterface>("can0");
+      isobus::CANHardwareInterface::set_number_of_can_channels(1);
+      isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
 
-      if ((!CANHardwareInterface::start()) || (!canDriver->get_is_valid()))
+      if ((!isobus::CANHardwareInterface::start()) || (!canDriver->get_is_valid()))
       {
          std::cout << "Failed to start hardware interface. The CAN driver might be invalid." << std::endl;
          return -1;
@@ -122,11 +110,7 @@ So, our updated tutorial program now should look like this:
       // Handle control+c
       std::signal(SIGINT, signal_handler);
 
-      CANHardwareInterface::add_can_lib_update_callback(update_CAN_network, nullptr);
-      CANHardwareInterface::add_raw_can_message_rx_callback(raw_can_glue, nullptr);
-
-      //! Make sure you change these for your device!!!!
-      //! This is an example device that is using a manufacturer code that is currently unused at time of writing
+      //! Consider customizing some of these fields, like the function code, to be representative of your device
       myNAME.set_arbitrary_address_capable(true);
       myNAME.set_industry_group(1);
       myNAME.set_device_class(0);
@@ -135,10 +119,10 @@ So, our updated tutorial program now should look like this:
       myNAME.set_ecu_instance(0);
       myNAME.set_function_instance(0);
       myNAME.set_device_class_instance(0);
-      myNAME.set_manufacturer_code(64);
+      myNAME.set_manufacturer_code(1407);
 
       // Create our InternalControlFunction
-      myECU = std::make_shared<isobus::InternalControlFunction>(myNAME, 0x1C, 0);
+      myECU = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(myNAME, 0);
 
       // Define a NAME filter for our partner
       std::vector<isobus::NAMEFilter> myPartnerFilter;
@@ -149,26 +133,26 @@ So, our updated tutorial program now should look like this:
       isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(0xEF00, propa_callback, nullptr);
 
       // Create our PartneredControlFunction
-      myPartner = std::make_shared<isobus::PartneredControlFunction>(0, myPartnerFilter);
+      myPartner = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, myPartnerFilter);
 
       std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 
       std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> messageData = {0}; // Data is just all zeros
 
       // Send a message to the broadcast address
-      isobus::CANNetworkManager::CANNetwork.send_can_message(0xEF00, messageData.data(), isobus::CAN_DATA_LENGTH, myECU.get());
+      isobus::CANNetworkManager::CANNetwork.send_can_message(0xEF00, messageData.data(), isobus::CAN_DATA_LENGTH, myECU);
 
       // Send a message to our partner (if it is present)
-      isobus::CANNetworkManager::CANNetwork.send_can_message(0xEF00, messageData.data(), isobus::CAN_DATA_LENGTH, myECU.get(), myPartner.get());
+      isobus::CANNetworkManager::CANNetwork.send_can_message(0xEF00, messageData.data(), isobus::CAN_DATA_LENGTH, myECU, myPartner);
 
-      while (true)
+      while (running)
       {
-         // CAN stack runs in other threads. Do nothing forever.
+         // CAN stack runs in other threads. Do nothing for a while.
          std::this_thread::sleep_for(std::chrono::milliseconds(1000));
       }
 
       // Clean up the threads
-      CANHardwareInterface::stop();
+      isobus::CANHardwareInterface::stop();
 
       return 0;
    }

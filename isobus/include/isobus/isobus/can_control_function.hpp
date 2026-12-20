@@ -3,24 +3,24 @@
 ///
 /// @brief Defines a base class to represent a generic ISOBUS control function.
 /// @author Adrian Del Grosso
+/// @author Daan Steenbergen
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2024 The Open-Agriculture Developers
 //================================================================================================
 
 #ifndef CAN_CONTROL_FUNCTION_HPP
 #define CAN_CONTROL_FUNCTION_HPP
 
 #include "isobus/isobus/can_NAME.hpp"
+#include "isobus/utility/thread_synchronization.hpp"
 
-#include <mutex>
+#include <atomic>
+#include <memory>
+#include <string>
 
 namespace isobus
 {
-	//================================================================================================
-	/// @class ControlFunction
-	///
 	/// @brief A class that describes an ISO11783 control function, which includes a NAME and address.
-	//================================================================================================
 	class ControlFunction
 	{
 	public:
@@ -32,14 +32,15 @@ namespace isobus
 			Partnered ///< An external control function that you explicitly want to talk to
 		};
 
-		/// @brief The base class constructor for a control function
+		/// @brief The constructor of a control function. In most cases use `CANNetworkManager::create_internal_control_function()` or
+		/// `CANNetworkManager::create_partnered_control_function()` instead, only use this constructor if you have advanced needs.
 		/// @param[in] NAMEValue The NAME of the control function
 		/// @param[in] addressValue The current address of the control function
 		/// @param[in] CANPort The CAN channel index that the control function communicates on
-		ControlFunction(NAME NAMEValue, std::uint8_t addressValue, std::uint8_t CANPort);
+		/// @param[in] type The 'Type' of control function to create
+		ControlFunction(NAME NAMEValue, std::uint8_t addressValue, std::uint8_t CANPort, Type type = Type::External);
 
-		/// @brief The base class destructor for a control function
-		virtual ~ControlFunction();
+		virtual ~ControlFunction() = default;
 
 		/// @brief Returns the current address of the control function
 		/// @returns The current address of the control function
@@ -61,13 +62,18 @@ namespace isobus
 		/// @returns The control function type
 		Type get_type() const;
 
+		///@brief Returns the 'Type' of the control function as a string
+		///@returns The control function type as a string
+		std::string get_type_string() const;
+
 	protected:
-		friend class CANNetworkManager;
-		static std::mutex controlFunctionProcessingMutex; ///< Protects the control function tables
+		friend class CANNetworkManager; ///< The network manager needs access to the control function's internals
+		const Type controlFunctionType; ///< The Type of the control function
 		NAME controlFunctionNAME; ///< The NAME of the control function
-		Type controlFunctionType; ///< The Type of the control function
-		std::uint8_t address; ///< The address of the control function
-		std::uint8_t canPortIndex; ///< The CAN channel index of the control function
+		bool claimedAddressSinceLastAddressClaimRequest = false; ///< Used to mark CFs as stale if they don't claim within a certain time
+		std::uint8_t missedAddressClaimRequests = 0; ///< Requests for address claim in a row this CF did not answer, reset whenever it claims
+		std::atomic<std::uint8_t> address; ///< The address of the control function
+		const std::uint8_t canPortIndex; ///< The CAN channel index of the control function
 	};
 
 } // namespace isobus

@@ -5,7 +5,7 @@
 /// at compile time. A neat trick from Serenity OS :^)
 /// @author Adrian Del Grosso
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2022 The Open-Agriculture Developers
 //================================================================================================
 
 #ifndef CAN_BADGE_HPP
@@ -31,7 +31,7 @@ namespace isobus
 	private:
 		friend T; ///< Our best friend, T
 		//! @brief An empty function for our best friend <T>
-		CANLibBadge(){};
+		CANLibBadge() = default;
 	};
 	//! @endcond
 

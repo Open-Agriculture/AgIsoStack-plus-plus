@@ -3,9 +3,13 @@
 ///
 /// @brief A protocol that handles the NMEA 2000 fast packet protocol.
 ///
-/// @author Adrian Del Grosso
+/// @note This library and its authors are not affiliated with the National Marine
+/// Electronics Association in any way.
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @author Adrian Del Grosso
+/// @author Daan Steenbergen
+///
+/// @copyright 2024 The Open-Agriculture Developers
 //================================================================================================
 
 #include "isobus/isobus/nmea2000_fast_packet_protocol.hpp"
@@ -16,142 +20,219 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <iterator>
 
 namespace isobus
 {
-	FastPacketProtocol FastPacketProtocol::Protocol;
-
-	FastPacketProtocol::FastPacketProtocolSession::FastPacketProtocolSession(Direction sessionDirection, std::uint8_t canPortIndex) :
-	  sessionMessage(canPortIndex),
-	  sessionCompleteCallback(nullptr),
-	  frameChunkCallback(nullptr),
-	  timestamp_ms(0),
-	  lastPacketNumber(0),
-	  packetCount(0),
-	  processedPacketsThisSession(0),
-	  sequenceNumber(0),
-	  sessionDirection(sessionDirection)
+	FastPacketProtocol::FastPacketProtocolSession::FastPacketProtocolSession(TransportProtocolSessionBase::Direction direction,
+	                                                                         std::unique_ptr<CANMessageData> data,
+	                                                                         std::uint32_t parameterGroupNumber,
+	                                                                         std::uint16_t totalMessageSize,
+	                                                                         std::uint8_t sequenceNumber,
+	                                                                         CANIdentifier::CANPriority priority,
+	                                                                         std::shared_ptr<ControlFunction> source,
+	                                                                         std::shared_ptr<ControlFunction> destination,
+	                                                                         TransmitCompleteCallback sessionCompleteCallback,
+	                                                                         void *parentPointer) :
+	  TransportProtocolSessionBase(direction, std::move(data), parameterGroupNumber, totalMessageSize, source, destination, sessionCompleteCallback, parentPointer),
+	  sequenceNumber(sequenceNumber),
+	  priority(priority)
 	{
 	}
 
-	bool FastPacketProtocol::FastPacketProtocolSession::operator==(const FastPacketProtocolSession &obj)
+	std::uint8_t FastPacketProtocol::FastPacketProtocolSession::get_message_length() const
 	{
-		return ((sessionMessage.get_source_control_function() == obj.sessionMessage.get_source_control_function()) &&
-		        (sessionMessage.get_destination_control_function() == obj.sessionMessage.get_destination_control_function()) &&
-		        (sessionMessage.get_identifier().get_parameter_group_number() == obj.sessionMessage.get_identifier().get_parameter_group_number()));
+		// We know that this session can only be used to transfer 223 bytes of data, so we can safely cast to a uint8_t
+		return static_cast<std::uint8_t>(TransportProtocolSessionBase::get_message_length());
 	}
 
-	FastPacketProtocol::FastPacketProtocolSession::~FastPacketProtocolSession()
+	bool FastPacketProtocol::FastPacketProtocolSession::is_broadcast() const
 	{
+		return (nullptr == get_destination());
 	}
 
-	void FastPacketProtocol::initialize(CANLibBadge<CANNetworkManager>)
+	std::uint32_t FastPacketProtocol::FastPacketProtocolSession::get_total_bytes_transferred() const
 	{
-		if (!initialized)
+		return numberOfBytesTransferred;
+	}
+
+	std::uint8_t FastPacketProtocol::FastPacketProtocolSession::get_last_packet_number() const
+	{
+		// We know that this session can only be used to transfer 223 bytes of data, so we can safely cast to a uint8_t
+		std::uint8_t numberOfFrames = calculate_number_of_frames(static_cast<std::uint8_t>(get_total_bytes_transferred()));
+		if (numberOfFrames > 0)
 		{
-			initialized = true;
+			return numberOfFrames;
+		}
+		else
+		{
+			return 0;
 		}
 	}
 
-	void FastPacketProtocol::register_multipacket_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent)
+	std::uint8_t FastPacketProtocol::FastPacketProtocolSession::get_number_of_remaining_packets() const
 	{
-		parameterGroupNumberCallbacks.push_back(ParameterGroupNumberCallbackData(parameterGroupNumber, callback, parent));
-		CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(parameterGroupNumber, process_message, this);
+		return get_total_number_of_packets() - get_last_packet_number();
 	}
 
-	void FastPacketProtocol::remove_multipacket_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent)
+	std::uint8_t FastPacketProtocol::FastPacketProtocolSession::get_total_number_of_packets() const
 	{
-		ParameterGroupNumberCallbackData tempObject(parameterGroupNumber, callback, parent);
+		return calculate_number_of_frames(get_message_length());
+	}
+
+	void FastPacketProtocol::FastPacketProtocolSession::add_number_of_bytes_transferred(std::uint8_t bytes)
+	{
+		numberOfBytesTransferred += bytes;
+		update_timestamp();
+	}
+
+	std::uint8_t FastPacketProtocol::calculate_number_of_frames(std::uint8_t messageLength)
+	{
+		std::uint8_t numberOfFrames = 0;
+		// Account for the 6 bytes of data in the first frame
+		if (messageLength > 6)
+		{
+			messageLength -= 6;
+			numberOfFrames++;
+		}
+		numberOfFrames += (messageLength / PROTOCOL_BYTES_PER_FRAME);
+		if (0 != (messageLength % PROTOCOL_BYTES_PER_FRAME))
+		{
+			numberOfFrames++;
+		}
+		return numberOfFrames;
+	}
+
+	FastPacketProtocol::FastPacketProtocol(const CANMessageFrameCallback &sendCANFrameCallback) :
+	  sendCANFrameCallback(sendCANFrameCallback)
+	{
+	}
+
+	void FastPacketProtocol::register_multipacket_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent, std::shared_ptr<InternalControlFunction> internalControlFunction)
+	{
+		LOCK_GUARD(Mutex, callbacksMutex);
+		parameterGroupNumberCallbacks.emplace_back(parameterGroupNumber, callback, parent, internalControlFunction);
+	}
+
+	void FastPacketProtocol::remove_multipacket_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent, std::shared_ptr<InternalControlFunction> internalControlFunction)
+	{
+		ParameterGroupNumberCallbackData tempObject(parameterGroupNumber, callback, parent, internalControlFunction);
+		LOCK_GUARD(Mutex, callbacksMutex);
 		auto callbackLocation = std::find(parameterGroupNumberCallbacks.begin(), parameterGroupNumberCallbacks.end(), tempObject);
 		if (parameterGroupNumberCallbacks.end() != callbackLocation)
 		{
 			parameterGroupNumberCallbacks.erase(callbackLocation);
 		}
-		CANNetworkManager::CANNetwork.remove_protocol_parameter_group_number_callback(parameterGroupNumber, process_message, this);
+	}
+
+	void FastPacketProtocol::allow_any_control_function(bool allow)
+	{
+		allowAnyControlFunction = allow;
 	}
 
 	bool FastPacketProtocol::send_multipacket_message(std::uint32_t parameterGroupNumber,
-	                                                  const std::uint8_t *data,
+	                                                  const std::uint8_t *messageData,
 	                                                  std::uint8_t messageLength,
-	                                                  InternalControlFunction *source,
-	                                                  ControlFunction *destination,
+	                                                  std::shared_ptr<InternalControlFunction> source,
+	                                                  std::shared_ptr<ControlFunction> destination,
 	                                                  CANIdentifier::CANPriority priority,
 	                                                  TransmitCompleteCallback txCompleteCallback,
 	                                                  void *parentPointer,
 	                                                  DataChunkCallback frameChunkCallback)
 	{
-		bool retVal = false;
-
-		if ((nullptr != source) &&
-		    (source->get_address_valid()) &&
-		    (parameterGroupNumber >= FP_MIN_PARAMETER_GROUP_NUMBER) &&
-		    (parameterGroupNumber <= FP_MAX_PARAMETER_GROUP_NUMBER) &&
-		    (messageLength <= MAX_PROTOCOL_MESSAGE_LENGTH) &&
-		    ((nullptr != data) ||
-		     (nullptr != frameChunkCallback)))
+		std::unique_ptr<CANMessageData> data;
+		if (nullptr != frameChunkCallback)
 		{
-			FastPacketProtocolSession *tempSession = nullptr;
+			data.reset(new CANMessageDataCallback(messageLength, frameChunkCallback, parentPointer));
+		}
+		else if (nullptr != messageData)
+		{
+			// Make a copy of the data as it could go out of scope
+			data.reset(new CANMessageDataVector(messageData, messageLength));
+		}
 
-			if (!get_session(tempSession, parameterGroupNumber, source, destination))
+		// Return false early if we can't send the message
+		if ((nullptr == data) || (data->size() <= CAN_DATA_LENGTH) || (data->size() > MAX_PROTOCOL_MESSAGE_LENGTH))
+		{
+			LOG_ERROR("[FP]: Unable to send multipacket message, data is invalid or has invalid length.");
+			return false;
+		}
+		else if ((nullptr == source) || (!source->get_address_valid()))
+		{
+			LOG_ERROR("[FP]: Unable to send multipacket message, source is invalid.");
+			return false;
+		}
+		else if ((parameterGroupNumber < FP_MIN_PARAMETER_GROUP_NUMBER) || (parameterGroupNumber > FP_MAX_PARAMETER_GROUP_NUMBER))
+		{
+			LOG_ERROR("[FP]: Unable to send multipacket message, PGN is unsupported by this protocol.");
+			return false;
+		}
+		else if ((nullptr != destination) && (!destination->get_address_valid()))
+		{
+			LOG_ERROR("[FP]: Unable to send multipacket message, destination is invalid.");
+			return false;
+		}
+
+		// One lock for the duplicate check and the push, so two sends can not open the same session
+		LOCK_GUARD(Mutex, sessionMutex);
+		if (has_session(parameterGroupNumber, source, destination))
+		{
+			LOG_ERROR("[FP]: Unable to send multipacket message, already in a session for the PGN.");
+			return false;
+		}
+		activeSessions.push_back(std::make_shared<FastPacketProtocolSession>(FastPacketProtocolSession::Direction::Transmit,
+		                                                                     std::move(data),
+		                                                                     parameterGroupNumber,
+		                                                                     messageLength,
+		                                                                     get_new_sequence_number(source->get_NAME(), parameterGroupNumber),
+		                                                                     priority,
+		                                                                     source,
+		                                                                     destination,
+		                                                                     txCompleteCallback,
+		                                                                     parentPointer));
+		return true;
+	}
+
+	void FastPacketProtocol::update()
+	{
+		// Updated on a copy, unlocked, so that a transmit complete callback can send again without deadlocking.
+		std::vector<std::shared_ptr<FastPacketProtocolSession>> sessions;
+		{
+			LOCK_GUARD(Mutex, sessionMutex);
+			sessions = activeSessions;
+		}
+		for (const auto &session : sessions)
+		{
+			if (!session->get_source()->get_address_valid())
 			{
-				tempSession = new FastPacketProtocolSession(FastPacketProtocolSession::Direction::Transmit, source->get_can_port());
-				tempSession->sessionMessage.set_source_control_function(source);
-				tempSession->sessionMessage.set_destination_control_function(destination);
-				tempSession->sessionMessage.set_identifier(CANIdentifier(CANIdentifier::Type::Extended, parameterGroupNumber, priority, (destination == nullptr ? 0xFF : destination->get_address()), source->get_address()));
-				tempSession->sessionMessage.set_data(data, messageLength);
-				tempSession->frameChunkCallback = frameChunkCallback;
-				tempSession->parent = parentPointer;
-				tempSession->packetCount = ((messageLength - 6) / PROTOCOL_BYTES_PER_FRAME);
-				tempSession->timestamp_ms = SystemTiming::get_timestamp_ms();
-				tempSession->processedPacketsThisSession = 0;
-				tempSession->sessionCompleteCallback = txCompleteCallback;
-				tempSession->sequenceNumber = get_new_sequence_number(tempSession);
-
-				if (0 != (messageLength % PROTOCOL_BYTES_PER_FRAME))
-				{
-					tempSession->packetCount++;
-				}
-
-				std::unique_lock<std::mutex> lock(sessionMutex);
-
-				activeSessions.push_back(tempSession);
-				retVal = true;
+				LOG_WARNING("[FP]: Closing active session as the source control function is no longer valid");
+				close_session(session, false);
+			}
+			else if (!session->is_broadcast() && !session->get_destination()->get_address_valid())
+			{
+				LOG_WARNING("[FP]: Closing active session as the destination control function is no longer valid");
+				close_session(session, false);
 			}
 			else
 			{
-				// Already in a matching session, can't start another.
-				CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[FP]: Can't send fast packet message, already in matching session.");
+				update_session(session);
 			}
 		}
-		else
-		{
-			CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[FP]: Can't send fast packet message, bad parameters or ICF is invalid");
-		}
-		return retVal;
 	}
 
-	void FastPacketProtocol::update(CANLibBadge<CANNetworkManager>)
-	{
-		std::unique_lock<std::mutex> lock(sessionMutex);
-
-		for (auto i : activeSessions)
-		{
-			update_state_machine(i);
-		}
-	}
-
-	void FastPacketProtocol::add_session_history(FastPacketProtocolSession *session)
+	void FastPacketProtocol::add_session_history(const std::shared_ptr<FastPacketProtocolSession> &session)
 	{
 		if (nullptr != session)
 		{
 			bool formerSessionMatched = false;
 
-			for (std::size_t i = 0; i < sessionHistory.size(); i++)
+			for (auto &formerSessions : sessionHistory)
 			{
-				if ((sessionHistory[i].isoName == session->sessionMessage.get_source_control_function()->get_NAME()) &&
-				    (sessionHistory[i].parameterGroupNumber == session->sessionMessage.get_identifier().get_parameter_group_number()))
+				if ((formerSessions.isoName == session->get_source()->get_NAME()) &&
+				    (formerSessions.parameterGroupNumber == session->get_parameter_group_number()))
 				{
-					sessionHistory[i].sequenceNumber++;
+					formerSessions.sequenceNumber = session->sequenceNumber;
 					formerSessionMatched = true;
 					break;
 				}
@@ -160,352 +241,335 @@ namespace isobus
 			if (!formerSessionMatched)
 			{
 				FastPacketHistory history{
-					session->sessionMessage.get_source_control_function()->get_NAME(),
-					session->sessionMessage.get_identifier().get_parameter_group_number(),
+					session->get_source()->get_NAME(),
+					session->get_parameter_group_number(),
 					session->sequenceNumber
 				};
-				history.sequenceNumber++;
 				sessionHistory.push_back(history);
 			}
 		}
 	}
 
-	void FastPacketProtocol::close_session(FastPacketProtocolSession *session, bool successfull)
+	void FastPacketProtocol::close_session(std::shared_ptr<FastPacketProtocolSession> session, bool successful)
 	{
 		if (nullptr != session)
 		{
-			process_session_complete_callback(session, successfull);
-			for (auto currentSession = activeSessions.begin(); currentSession != activeSessions.end(); currentSession++)
 			{
-				if (session == *currentSession)
+				LOCK_GUARD(Mutex, sessionMutex);
+				add_session_history(session);
+				auto sessionLocation = std::find(activeSessions.begin(), activeSessions.end(), session);
+				if (activeSessions.end() != sessionLocation)
 				{
-					activeSessions.erase(currentSession);
-					delete session;
-					break;
+					activeSessions.erase(sessionLocation);
 				}
 			}
+			// Completed after the erase, so that the callback can start a new session for the same PGN.
+			session->complete(successful);
 		}
 	}
 
-	std::uint8_t FastPacketProtocol::get_new_sequence_number(FastPacketProtocolSession *session)
+	std::uint8_t FastPacketProtocol::get_new_sequence_number(NAME name, std::uint32_t parameterGroupNumber) const
 	{
-		std::uint8_t retVal = 0;
-
-		if (nullptr != session)
+		std::uint8_t sequenceNumber = 0;
+		for (const auto &formerSessions : sessionHistory)
 		{
-			for (auto formerSessions : sessionHistory)
+			if ((formerSessions.isoName == name) && (formerSessions.parameterGroupNumber == parameterGroupNumber))
 			{
-				if ((formerSessions.isoName == session->sessionMessage.get_source_control_function()->get_NAME()) &&
-				    (formerSessions.parameterGroupNumber == session->sessionMessage.get_identifier().get_parameter_group_number()))
-				{
-					retVal = formerSessions.sequenceNumber;
-					break;
-				}
-			}
-		}
-		return retVal;
-	}
-
-	bool FastPacketProtocol::get_session(FastPacketProtocolSession *&returnedSession, std::uint32_t parameterGroupNumber, ControlFunction *source, ControlFunction *destination)
-	{
-		returnedSession = nullptr;
-		std::unique_lock<std::mutex> lock(sessionMutex);
-
-		for (auto session : activeSessions)
-		{
-			if ((session->sessionMessage.get_identifier().get_parameter_group_number() == parameterGroupNumber) &&
-			    (session->sessionMessage.get_source_control_function() == source) &&
-			    (session->sessionMessage.get_destination_control_function() == destination))
-			{
-				returnedSession = session;
+				sequenceNumber = formerSessions.sequenceNumber + 1;
 				break;
 			}
 		}
-		return (nullptr != returnedSession);
+		return sequenceNumber;
 	}
 
-	void FastPacketProtocol::process_message(CANMessage *const message, void *parent)
+	void FastPacketProtocol::process_message(const CANMessage &message)
 	{
-		if (nullptr != parent)
+		if ((CAN_DATA_LENGTH != message.get_data_length()) ||
+		    (message.get_source_control_function() == nullptr) ||
+		    (message.get_identifier().get_parameter_group_number() < FP_MIN_PARAMETER_GROUP_NUMBER) ||
+		    (message.get_identifier().get_parameter_group_number() > FP_MAX_PARAMETER_GROUP_NUMBER))
 		{
-			reinterpret_cast<FastPacketProtocol *>(parent)->process_message(message);
+			// Not a valid message for this protocol
+			return;
 		}
-	}
 
-	void FastPacketProtocol::process_message(CANMessage *const message)
-	{
-		if ((nullptr != message) &&
-		    (CAN_DATA_LENGTH == message->get_data_length()) &&
-		    (message->get_identifier().get_parameter_group_number() >= FP_MIN_PARAMETER_GROUP_NUMBER) &&
-		    (message->get_identifier().get_parameter_group_number() <= FP_MAX_PARAMETER_GROUP_NUMBER))
+		if ((!message.is_destination_our_device()) && (!allowAnyControlFunction) && (!message.is_broadcast()))
 		{
-			// See if we care about parsing this message
-			if (parameterGroupNumberCallbacks.size() > 0)
-			{
-				bool pgnNeedsParsing = false;
+			// Destined for someone else, no need to process the message
+			return;
+		}
 
-				for (auto callback : parameterGroupNumberCallbacks)
+		// Check if we have any callbacks for this PGN
+		auto callbackMatches = [&message](const ParameterGroupNumberCallbackData &callback) {
+			return (callback.get_parameter_group_number() == message.get_identifier().get_parameter_group_number()) &&
+			  ((nullptr == callback.get_internal_control_function()) ||
+			   (callback.get_internal_control_function() == message.get_destination_control_function()));
+		};
+		{
+			LOCK_GUARD(Mutex, callbacksMutex);
+			if (!std::any_of(parameterGroupNumberCallbacks.begin(), parameterGroupNumberCallbacks.end(), callbackMatches))
+			{
+				return;
+			}
+		}
+
+		std::shared_ptr<FastPacketProtocolSession> session = get_session(message.get_identifier().get_parameter_group_number(),
+		                                                                 message.get_source_control_function(),
+		                                                                 message.get_destination_control_function());
+		std::uint8_t actualFrameCount = (message.get_uint8_at(0) & FRAME_COUNTER_BIT_MASK);
+
+		if (nullptr != session)
+		{
+			// We have a matching active session
+			if (0 == actualFrameCount)
+			{
+				// This is the beginning of a new message, but we already have a session
+				LOG_ERROR("[FP]: Existing session matched new frame counter, aborting the matching session.");
+				close_session(session, false);
+			}
+			else
+			{
+				// Correct sequence number, copy the data (hybrid optimization)
+				// Convert data type to a vector to allow for manipulation
+				auto &data = static_cast<CANMessageDataVector &>(session->get_data());
+
+				// Defensive bounds check to prevent potential buffer overflow
+				if (session->numberOfBytesTransferred >= session->get_message_length())
 				{
-					if (callback.get_parameter_group_number() == message->get_identifier().get_parameter_group_number())
-					{
-						pgnNeedsParsing = true;
-						break;
-					}
+					LOG_ERROR("[FP]: Protocol violation - bytes transferred %u exceeds message length %u",
+					          session->numberOfBytesTransferred,
+					          session->get_message_length());
+					close_session(session, false);
+					return;
 				}
 
-				if (pgnNeedsParsing)
+				std::size_t bytes_to_copy = std::min(
+				  static_cast<std::size_t>(PROTOCOL_BYTES_PER_FRAME),
+				  static_cast<std::size_t>(session->get_message_length() - session->numberOfBytesTransferred));
+
+				if (bytes_to_copy > 0)
 				{
-					FastPacketProtocolSession *currentSession = nullptr;
-					std::vector<std::uint8_t> messageData = message->get_data();
-					std::uint8_t frameCount = (messageData[0] & FRAME_COUNTER_BIT_MASK);
-
-					// Check for a valid session
-					if (get_session(currentSession, message->get_identifier().get_parameter_group_number(), message->get_source_control_function(), message->get_destination_control_function()))
+					if (bytes_to_copy <= 4)
 					{
-						// Matched a session
-						if (0 != frameCount)
+						// Use byte-by-byte for small copies (better for tiny data)
+						for (std::size_t i = 0; i < bytes_to_copy; i++)
 						{
-							// Continue processing the message
-							for (std::uint8_t i = 0; i < PROTOCOL_BYTES_PER_FRAME; i++)
-							{
-								currentSession->sessionMessage.set_data(messageData[1 + i], i + (currentSession->processedPacketsThisSession * PROTOCOL_BYTES_PER_FRAME) - 1);
-							}
-							currentSession->processedPacketsThisSession++;
-
-							// Currently counting one by index and one by value, so add 1 to expected packet count
-							if (currentSession->processedPacketsThisSession >= currentSession->packetCount + 1)
-							{
-								// Complete
-								// Find the appropriate callback and let them know
-								for (auto callback : parameterGroupNumberCallbacks)
-								{
-									if (callback.get_parameter_group_number() == currentSession->sessionMessage.get_identifier().get_parameter_group_number())
-									{
-										callback.get_callback()(&currentSession->sessionMessage, callback.get_parent());
-									}
-								}
-								close_session(currentSession, true); // All done
-							}
-						}
-						else
-						{
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[FP]: Existing session matched new frame counter, aborting the matching session.");
-							close_session(currentSession, false);
+							data[session->numberOfBytesTransferred + i] = message.get_data().data()[1 + i];
 						}
 					}
 					else
 					{
-						// No matching session. See if we need to start a new session
-						if (0 == frameCount)
+						// Use memcpy for larger copies (better for bulk data)
+						memcpy(&data[session->numberOfBytesTransferred], message.get_data().data() + 1, bytes_to_copy);
+					}
+					session->add_number_of_bytes_transferred(static_cast<std::uint8_t>(bytes_to_copy));
+				}
+
+				if (session->numberOfBytesTransferred >= session->get_message_length())
+				{
+					// Complete
+					CANMessage completedMessage(CANMessage::Type::Receive,
+					                            message.get_identifier(),
+					                            std::move(data),
+					                            message.get_source_control_function(),
+					                            message.get_destination_control_function(),
+					                            message.get_can_port_index(),
+					                            message.get_timestamp_us());
+
+					// Called on a copy, unlocked, so that a callback can register or remove callbacks without deadlocking.
+					std::vector<ParameterGroupNumberCallbackData> matchingCallbacks;
+					{
+						LOCK_GUARD(Mutex, callbacksMutex);
+						std::copy_if(parameterGroupNumberCallbacks.begin(), parameterGroupNumberCallbacks.end(), std::back_inserter(matchingCallbacks), callbackMatches);
+					}
+
+					// Find the appropriate callback and let them know
+					for (const auto &callback : matchingCallbacks)
+					{
+						if (is_callback_registered(callback))
 						{
-							if (messageData[1] <= MAX_PROTOCOL_MESSAGE_LENGTH)
-							{
-								// This is the beginning of a new message
-								currentSession = new FastPacketProtocolSession(FastPacketProtocolSession::Direction::Receive, message->get_can_port_index());
-								currentSession->frameChunkCallback = nullptr;
-								if (messageData[1] >= PROTOCOL_BYTES_PER_FRAME - 1)
-								{
-									currentSession->packetCount = ((messageData[1] - 6) / PROTOCOL_BYTES_PER_FRAME);
-								}
-								else
-								{
-									currentSession->packetCount = 1;
-								}
-								currentSession->lastPacketNumber = ((messageData[0] >> SEQUENCE_NUMBER_BIT_OFFSET) & SEQUENCE_NUMBER_BIT_MASK);
-								currentSession->processedPacketsThisSession = 1;
-								currentSession->sessionMessage.set_data_size(messageData[1]);
-								currentSession->sessionMessage.set_identifier(message->get_identifier());
-								currentSession->sessionMessage.set_source_control_function(message->get_source_control_function());
-								currentSession->sessionMessage.set_destination_control_function(message->get_destination_control_function());
-								currentSession->timestamp_ms = SystemTiming::get_timestamp_ms();
-
-								if (0 != (messageData[1] % PROTOCOL_BYTES_PER_FRAME))
-								{
-									currentSession->packetCount++;
-								}
-
-								// Save the 6 bytes of payload in this first message
-								for (std::uint8_t i = 0; i < (PROTOCOL_BYTES_PER_FRAME - 1); i++)
-								{
-									currentSession->sessionMessage.set_data(messageData[2 + i], i);
-								}
-
-								std::unique_lock<std::mutex> lock(sessionMutex);
-
-								activeSessions.push_back(currentSession);
-							}
-							else
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[FP]: Ignoring possible new FP session with advertised length > 233.");
-							}
-						}
-						else
-						{
-							// This is the middle of some message that we have no context for.
-							// Ignore the message.
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[FP]: Ignoring FP message, no context available.");
+							callback.get_callback()(completedMessage, callback.get_parent());
 						}
 					}
+					close_session(session, true);
 				}
+			}
+		}
+		else
+		{
+			// No matching session. See if we need to start a new session
+			if (0 != actualFrameCount)
+			{
+				// This is the middle of some message that we have no context for.
+				// Ignore the message for now until we receive it with a fresh packet counter.
+				LOG_WARNING("[FP]: Ignoring FP message with PGN %u, no context available. The message may be processed when packet count returns to zero.",
+				            message.get_identifier().get_parameter_group_number());
+			}
+			else
+			{
+				// This is the beginning of a new message
+				std::uint8_t messageLength = message.get_uint8_at(1);
+				if (messageLength > MAX_PROTOCOL_MESSAGE_LENGTH)
+				{
+					LOG_WARNING("[FP]: Ignoring possible new FP session with advertised length > 233.");
+					return;
+				}
+				else if (messageLength <= CAN_DATA_LENGTH)
+				{
+					LOG_WARNING("[FP]: Ignoring possible new FP session with advertised length <= 8.");
+					return;
+				}
+
+				// Create a new session
+				session = std::make_shared<FastPacketProtocolSession>(FastPacketProtocolSession::Direction::Receive,
+				                                                      std::unique_ptr<CANMessageData>(new CANMessageDataVector(messageLength)),
+				                                                      message.get_identifier().get_parameter_group_number(),
+				                                                      messageLength,
+				                                                      (message.get_uint8_at(0) & SEQUENCE_NUMBER_BIT_MASK),
+				                                                      message.get_identifier().get_priority(),
+				                                                      message.get_source_control_function(),
+				                                                      message.get_destination_control_function(),
+				                                                      nullptr, // No callback
+				                                                      nullptr);
+
+				// Save the 6 bytes of payload in this first message (hybrid optimization)
+				// Convert data type to a vector to allow for manipulation
+				auto &data = static_cast<CANMessageDataVector &>(session->get_data());
+
+				// Defensive bounds check to prevent potential buffer overflow
+				if (session->numberOfBytesTransferred >= session->get_message_length())
+				{
+					LOG_ERROR("[FP]: Protocol violation - bytes transferred %u exceeds message length %u",
+					          session->numberOfBytesTransferred,
+					          session->get_message_length());
+					close_session(session, false);
+					return;
+				}
+
+				std::size_t bytes_to_copy = std::min(
+				  static_cast<std::size_t>(PROTOCOL_BYTES_PER_FRAME - 1),
+				  static_cast<std::size_t>(session->get_message_length() - session->numberOfBytesTransferred));
+
+				if (bytes_to_copy > 0)
+				{
+					if (bytes_to_copy <= 4)
+					{
+						// Use byte-by-byte for small copies (better for tiny data)
+						for (std::size_t i = 0; i < bytes_to_copy; i++)
+						{
+							data[session->numberOfBytesTransferred + i] = message.get_data().data()[2 + i];
+						}
+					}
+					else
+					{
+						// Use memcpy for larger copies (better for bulk data)
+						memcpy(&data[session->numberOfBytesTransferred], message.get_data().data() + 2, bytes_to_copy);
+					}
+					session->add_number_of_bytes_transferred(static_cast<std::uint8_t>(bytes_to_copy));
+				}
+
+				LOCK_GUARD(Mutex, sessionMutex);
+				activeSessions.push_back(session);
 			}
 		}
 	}
 
-	void FastPacketProtocol::process_session_complete_callback(FastPacketProtocolSession *session, bool success)
+	void FastPacketProtocol::update_session(const std::shared_ptr<FastPacketProtocolSession> &session)
 	{
-		if ((nullptr != session) &&
-		    (nullptr != session->sessionCompleteCallback) &&
-		    (nullptr != session->sessionMessage.get_source_control_function()) &&
-		    (ControlFunction::Type::Internal == session->sessionMessage.get_source_control_function()->get_type()))
+		if (nullptr == session)
 		{
-			session->sessionCompleteCallback(session->sessionMessage.get_identifier().get_parameter_group_number(),
-			                                 session->sessionMessage.get_data_length(),
-			                                 reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_source_control_function()),
-			                                 session->sessionMessage.get_destination_control_function(),
-			                                 success,
-			                                 session->parent);
+			return;
 		}
-	}
 
-	bool FastPacketProtocol::protocol_transmit_message(std::uint32_t,
-	                                                   const std::uint8_t *,
-	                                                   std::uint32_t,
-	                                                   ControlFunction *,
-	                                                   ControlFunction *,
-	                                                   TransmitCompleteCallback,
-	                                                   void *,
-	                                                   DataChunkCallback)
-	{
-		return false;
-	}
-
-	void FastPacketProtocol::update_state_machine(FastPacketProtocolSession *session)
-	{
-		if (nullptr != session)
+		if (session->get_direction() == FastPacketProtocolSession::Direction::Receive)
 		{
-			switch (session->sessionDirection)
+			// We are receiving a message, only need to check for timeouts
+			if (session->get_time_since_last_update() > FP_TIMEOUT_MS)
 			{
-				case FastPacketProtocolSession::Direction::Receive:
+				LOG_ERROR("[FP]: Rx session timed out.");
+				close_session(session, false);
+			}
+		}
+		else
+		{
+			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
+			// We are transmitting a message, let's try and send remaining packets
+			for (std::uint8_t i = 0; i < session->get_number_of_remaining_packets(); i++)
+			{
+				buffer[0] = session->get_last_packet_number();
+				buffer[0] |= (session->sequenceNumber << SEQUENCE_NUMBER_BIT_OFFSET);
+
+				std::uint8_t startIndex = 1;
+				std::uint8_t bytesThisFrame = PROTOCOL_BYTES_PER_FRAME;
+				if (0 == session->get_total_bytes_transferred())
 				{
-					if (SystemTiming::time_expired_ms(session->timestamp_ms, FP_TIMEOUT_MS))
+					// This is the first frame, so we need to send the message length
+					buffer[1] = session->get_message_length();
+					startIndex++;
+					bytesThisFrame--;
+				}
+
+				for (std::uint8_t j = 0; j < bytesThisFrame; j++)
+				{
+					std::uint8_t index = static_cast<std::uint8_t>(session->get_total_bytes_transferred()) + j;
+					if (index < session->get_message_length())
 					{
-						CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[FP]: Rx session timed out.");
+						buffer[startIndex + j] = session->get_data().get_byte(index);
+					}
+					else
+					{
+						buffer[startIndex + j] = 0xFF;
+					}
+				}
+
+				if (sendCANFrameCallback(session->get_parameter_group_number(),
+				                         CANDataSpan(buffer.data(), buffer.size()),
+				                         std::static_pointer_cast<InternalControlFunction>(session->get_source()),
+				                         session->get_destination(),
+				                         session->priority))
+				{
+					session->add_number_of_bytes_transferred(bytesThisFrame);
+				}
+				else
+				{
+					if (session->get_time_since_last_update() > FP_TIMEOUT_MS)
+					{
+						LOG_ERROR("[FP]: Tx session timed out.");
 						close_session(session, false);
 					}
+					break;
 				}
-				break;
+			}
 
-				case FastPacketProtocolSession::Direction::Transmit:
-				{
-					std::array<std::uint8_t, CAN_DATA_LENGTH> dataBuffer;
-					std::vector<std::uint8_t> messageData;
-					bool txSessionCancelled = false;
-
-					for (std::uint8_t i = session->processedPacketsThisSession; i <= session->packetCount; i++)
-					{
-						std::uint8_t bytesProcessedSoFar = (session->processedPacketsThisSession > 0 ? 6 : 0);
-
-						if (0 != bytesProcessedSoFar)
-						{
-							bytesProcessedSoFar += (PROTOCOL_BYTES_PER_FRAME * (session->processedPacketsThisSession - 1));
-						}
-
-						std::uint16_t numberBytesLeft = (session->sessionMessage.get_data_length() - bytesProcessedSoFar);
-
-						if (numberBytesLeft > PROTOCOL_BYTES_PER_FRAME)
-						{
-							numberBytesLeft = PROTOCOL_BYTES_PER_FRAME;
-						}
-
-						if (nullptr != session->frameChunkCallback)
-						{
-							std::uint8_t callbackBuffer[CAN_DATA_LENGTH] = { 0 }; // Only need 7 but give them 8 in case they make a mistake
-							bool callbackSuccessful = session->frameChunkCallback(dataBuffer[0], (PROTOCOL_BYTES_PER_FRAME * session->processedPacketsThisSession), numberBytesLeft, callbackBuffer, session->parent);
-
-							if (callbackSuccessful)
-							{
-								for (std::uint8_t j = 0; j < PROTOCOL_BYTES_PER_FRAME; j++)
-								{
-									dataBuffer[1 + j] = callbackBuffer[j];
-								}
-							}
-							else
-							{
-								close_session(session, false);
-								break;
-							}
-						}
-						else
-						{
-							messageData = session->sessionMessage.get_data();
-							if (0 == session->processedPacketsThisSession)
-							{
-								dataBuffer[0] = session->processedPacketsThisSession;
-								dataBuffer[0] |= (session->sequenceNumber << SEQUENCE_NUMBER_BIT_OFFSET);
-								dataBuffer[1] = session->sessionMessage.get_data_length();
-								dataBuffer[2] = messageData[0];
-								dataBuffer[3] = messageData[1];
-								dataBuffer[4] = messageData[2];
-								dataBuffer[5] = messageData[3];
-								dataBuffer[6] = messageData[4];
-								dataBuffer[7] = messageData[5];
-							}
-							else
-							{
-								dataBuffer[0] = session->processedPacketsThisSession;
-								dataBuffer[0] |= (session->sequenceNumber << SEQUENCE_NUMBER_BIT_OFFSET);
-
-								if (numberBytesLeft < PROTOCOL_BYTES_PER_FRAME)
-								{
-									dataBuffer[1] = 0xFF;
-									dataBuffer[2] = 0xFF;
-									dataBuffer[3] = 0xFF;
-									dataBuffer[4] = 0xFF;
-									dataBuffer[5] = 0xFF;
-									dataBuffer[6] = 0xFF;
-									dataBuffer[7] = 0xFF;
-								}
-
-								for (std::uint8_t j = 0; j < numberBytesLeft; j++)
-								{
-									dataBuffer[1 + j] = messageData[6 + ((i - 1) * PROTOCOL_BYTES_PER_FRAME) + j];
-								}
-							}
-						}
-						if (CANNetworkManager::CANNetwork.send_can_message(session->sessionMessage.get_identifier().get_parameter_group_number(),
-						                                                   dataBuffer.data(),
-						                                                   CAN_DATA_LENGTH,
-						                                                   reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_source_control_function()),
-						                                                   session->sessionMessage.get_destination_control_function(),
-						                                                   session->sessionMessage.get_identifier().get_priority(),
-						                                                   nullptr,
-						                                                   nullptr))
-						{
-							session->processedPacketsThisSession++;
-							session->timestamp_ms = SystemTiming::get_timestamp_ms();
-						}
-						else
-						{
-							if (SystemTiming::time_expired_ms(session->timestamp_ms, FP_TIMEOUT_MS))
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[FP]: Tx session timed out.");
-								close_session(session, false);
-								txSessionCancelled = true;
-							}
-							break;
-						}
-					}
-
-					if ((!txSessionCancelled) &&
-					    (session->processedPacketsThisSession >= session->packetCount))
-					{
-						add_session_history(session);
-						close_session(session, true); // Session is done!
-					}
-				}
-				break;
+			if (session->get_number_of_remaining_packets() == 0)
+			{
+				close_session(session, true);
 			}
 		}
+	}
+
+	bool FastPacketProtocol::is_callback_registered(const ParameterGroupNumberCallbackData &callback)
+	{
+		LOCK_GUARD(Mutex, callbacksMutex);
+		return (parameterGroupNumberCallbacks.end() != std::find(parameterGroupNumberCallbacks.begin(), parameterGroupNumberCallbacks.end(), callback));
+	}
+
+	bool FastPacketProtocol::has_session(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> source, std::shared_ptr<ControlFunction> destination)
+	{
+		return std::any_of(activeSessions.begin(), activeSessions.end(), [&](const std::shared_ptr<FastPacketProtocolSession> &session) {
+			return session->matches(source, destination) && (session->get_parameter_group_number() == parameterGroupNumber);
+		});
+	}
+
+	std::shared_ptr<FastPacketProtocol::FastPacketProtocolSession> FastPacketProtocol::get_session(std::uint32_t parameterGroupNumber,
+	                                                                                               std::shared_ptr<ControlFunction> source,
+	                                                                                               std::shared_ptr<ControlFunction> destination)
+	{
+		LOCK_GUARD(Mutex, sessionMutex);
+		auto result = std::find_if(activeSessions.begin(), activeSessions.end(), [&](const std::shared_ptr<FastPacketProtocolSession> &session) {
+			return session->matches(source, destination) && (session->get_parameter_group_number() == parameterGroupNumber);
+		});
+		return (activeSessions.end() != result) ? (*result) : nullptr;
 	}
 
 } // namespace isobus

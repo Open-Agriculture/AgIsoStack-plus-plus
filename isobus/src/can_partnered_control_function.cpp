@@ -4,81 +4,41 @@
 /// @brief A class that describes a control function on the bus that the stack should communicate
 /// with. Use these to describe ECUs you want to send messages to.
 /// @author Adrian Del Grosso
+/// @author Daan Steenbergen
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2022 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/isobus/can_partnered_control_function.hpp"
 
 #include "isobus/isobus/can_constants.hpp"
-#include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/can_internal_control_function.hpp"
 
 #include <algorithm>
 #include <cassert>
 
 namespace isobus
 {
-	std::vector<PartneredControlFunction *> PartneredControlFunction::partneredControlFunctionList;
-	bool PartneredControlFunction::anyPartnerNeedsInitializing = false;
-
-	PartneredControlFunction::PartneredControlFunction(std::uint8_t CANPort, const std::vector<NAMEFilter> NAMEFilters) :
-	  ControlFunction(NAME(0), NULL_CAN_ADDRESS, CANPort),
-	  NAMEFilterList(NAMEFilters),
-	  initialized(false)
+	PartneredControlFunction::PartneredControlFunction(std::uint8_t CANPort, const std::vector<NAMEFilter> &NAMEFilters) :
+	  ControlFunction(NAME(0), NULL_CAN_ADDRESS, CANPort, Type::Partnered),
+	  NAMEFilterList(NAMEFilters)
 	{
-		const std::lock_guard<std::mutex> lock(ControlFunction::controlFunctionProcessingMutex);
-		bool emptyPartnerSlotFound = false;
-		controlFunctionType = Type::Partnered;
-
-		for (auto &partner : partneredControlFunctionList)
-		{
-			if (nullptr == partner)
-			{
-				partner = this;
-				emptyPartnerSlotFound = true;
-				break;
-			}
-		}
-
-		if (!emptyPartnerSlotFound)
-		{
-			partneredControlFunctionList.push_back(this);
-		}
-		anyPartnerNeedsInitializing = true;
 	}
 
-	PartneredControlFunction::~PartneredControlFunction()
+	void PartneredControlFunction::add_parameter_group_number_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent, std::shared_ptr<InternalControlFunction> internalControlFunction)
 	{
-		const std::lock_guard<std::mutex> lock(ControlFunction::controlFunctionProcessingMutex);
-		if (0 != partneredControlFunctionList.size())
-		{
-			auto thisObject = std::find(partneredControlFunctionList.begin(), partneredControlFunctionList.end(), this);
-
-			if (partneredControlFunctionList.end() != thisObject)
-			{
-				*thisObject = nullptr; // Don't erase, in case the object was already deleted. Just make room for a new partner.
-				CANNetworkManager::CANNetwork.on_partner_deleted(this, {}); // Tell the network manager to purge this partner from all tables
-			}
-		}
+		LOCK_GUARD(Mutex, parameterGroupNumberCallbacksMutex);
+		parameterGroupNumberCallbacks.emplace_back(parameterGroupNumber, callback, parent, internalControlFunction);
 	}
 
-	void PartneredControlFunction::add_parameter_group_number_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent)
+	void PartneredControlFunction::remove_parameter_group_number_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent, std::shared_ptr<InternalControlFunction> internalControlFunction)
 	{
-		parameterGroupNumberCallbacks.push_back(ParameterGroupNumberCallbackData(parameterGroupNumber, callback, parent));
-	}
-
-	void PartneredControlFunction::remove_parameter_group_number_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent)
-	{
-		ParameterGroupNumberCallbackData tempObject(parameterGroupNumber, callback, parent);
+		ParameterGroupNumberCallbackData tempObject(parameterGroupNumber, callback, parent, internalControlFunction);
+		LOCK_GUARD(Mutex, parameterGroupNumberCallbacksMutex);
 		auto callbackLocation = std::find(parameterGroupNumberCallbacks.begin(), parameterGroupNumberCallbacks.end(), tempObject);
 		if (parameterGroupNumberCallbacks.end() != callbackLocation)
 		{
 			parameterGroupNumberCallbacks.erase(callbackLocation);
 		}
-	}
-
-	std::size_t PartneredControlFunction::get_number_parameter_group_number_callbacks() const
-	{
-		return parameterGroupNumberCallbacks.size();
 	}
 
 	std::size_t PartneredControlFunction::get_number_name_filters() const
@@ -99,13 +59,13 @@ namespace isobus
 		return retVal;
 	}
 
-	std::size_t PartneredControlFunction::get_number_name_filters_with_parameter_type(NAME::NAMEParameters parameter)
+	std::size_t PartneredControlFunction::get_number_name_filters_with_parameter_type(NAME::NAMEParameters parameter) const
 	{
 		std::size_t retVal = 0;
 
-		for (std::size_t i = 0; i < NAMEFilterList.size(); i++)
+		for (const auto &filter : NAMEFilterList)
 		{
-			if (parameter == NAMEFilterList[i].get_parameter())
+			if (parameter == filter.get_parameter())
 			{
 				retVal++;
 			}
@@ -199,29 +159,27 @@ namespace isobus
 		return retVal;
 	}
 
-	PartneredControlFunction *PartneredControlFunction::get_partnered_control_function(std::size_t index)
+	void PartneredControlFunction::dispatch_parameter_group_number_callback(const CANMessage &message)
 	{
-		PartneredControlFunction *retVal = nullptr;
+		const auto message_parameter_group_number = message.get_identifier().get_parameter_group_number();
 
-		if (index < get_number_partnered_control_functions())
+		std::vector<ParameterGroupNumberCallbackData> callbacksCopy;
 		{
-			auto listPosition = partneredControlFunctionList.begin();
-
-			std::advance(listPosition, index);
-			retVal = *listPosition;
+			LOCK_GUARD(Mutex, parameterGroupNumberCallbacksMutex);
+			callbacksCopy = parameterGroupNumberCallbacks;
 		}
-		return retVal;
-	}
 
-	std::size_t PartneredControlFunction::get_number_partnered_control_functions()
-	{
-		return partneredControlFunctionList.size();
-	}
-
-	ParameterGroupNumberCallbackData &PartneredControlFunction::get_parameter_group_number_callback(std::size_t index)
-	{
-		assert(index < get_number_parameter_group_number_callbacks());
-		return parameterGroupNumberCallbacks[index];
+		for (const auto &callback : callbacksCopy)
+		{
+			if ((message_parameter_group_number == callback.get_parameter_group_number()) &&
+			    (nullptr != callback.get_callback()) &&
+			    ((nullptr == callback.get_internal_control_function()) ||
+			     (callback.get_internal_control_function()->get_address() == message.get_identifier().get_destination_address())) &&
+			    is_registered(parameterGroupNumberCallbacksMutex, parameterGroupNumberCallbacks, callback))
+			{
+				callback.get_callback()(message, callback.get_parent());
+			}
+		}
 	}
 
 } // namespace isobus

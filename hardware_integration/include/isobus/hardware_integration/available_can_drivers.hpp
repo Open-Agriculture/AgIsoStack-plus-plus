@@ -5,13 +5,17 @@
 /// used for testing purposes.
 /// @author Daan Steenbergen
 ///
-/// @copyright 2023 Adrian Del Grosso
+/// @copyright 2023 The Open-Agriculture Developers
 //================================================================================================
 #ifndef AVAILABLE_CAN_DRIVERS_HPP
 #define AVAILABLE_CAN_DRIVERS_HPP
 
 #ifdef ISOBUS_SOCKETCAN_AVAILABLE
 #include "isobus/hardware_integration/socket_can_interface.hpp"
+#endif
+
+#ifdef ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE
+#include "isobus/hardware_integration/candlelight_windows_plugin.hpp"
 #endif
 
 #ifdef ISOBUS_WINDOWSPCANBASIC_AVAILABLE
@@ -36,6 +40,34 @@
 
 #ifdef ISOBUS_MACCANPCAN_AVAILABLE
 #include "isobus/hardware_integration/mac_can_pcan_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_TOUCAN_AVAILABLE
+#include "isobus/hardware_integration/toucan_vscp_canal.hpp"
+#endif
+
+#ifdef ISOBUS_SYS_TEC_AVAILABLE
+#include "isobus/hardware_integration/sys_tec_windows_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE
+#include "isobus/hardware_integration/kvaser_canlib_windows_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_NTCAN_AVAILABLE
+#include "isobus/hardware_integration/ntcan_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_SILKIT_AVAILABLE
+#include "isobus/hardware_integration/sil_kit_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_CANSUB_AVAILABLE
+#include "isobus/hardware_integration/cansub_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_PROEMIONCANLINK_AVAILABLE
+#include "isobus/hardware_integration/proemion_canlink_interface.hpp"
 #endif
 
 #endif // AVAILABLE_CAN_DRIVERS_HPP

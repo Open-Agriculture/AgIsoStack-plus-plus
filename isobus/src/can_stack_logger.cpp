@@ -5,29 +5,20 @@
 /// derived class of logger and inject it into the CAN stack to get helpful debug logging.
 /// @author Adrian Del Grosso
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2022 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/isobus/can_stack_logger.hpp"
 
-#include <iostream>
-
 namespace isobus
 {
-	CANStackLogger *CANStackLogger::logger = nullptr;
-	CANStackLogger::LoggingLevel CANStackLogger::currentLogLevel = LoggingLevel::Info;
-	std::mutex CANStackLogger::loggerMutex;
+	std::atomic<CANStackLogger *> CANStackLogger::logger{ nullptr };
+	std::atomic<CANStackLogger::LoggingLevel> CANStackLogger::currentLogLevel{ LoggingLevel::Info };
+	Mutex CANStackLogger::loggerMutex;
 
-	CANStackLogger::CANStackLogger()
-	{
-	}
-
-	CANStackLogger::~CANStackLogger()
-	{
-	}
-
+#ifndef DISABLE_CAN_STACK_LOGGER
 	void CANStackLogger::CAN_stack_log(LoggingLevel level, const std::string &logText)
 	{
-		const std::lock_guard<std::mutex> lock(loggerMutex);
+		LOCK_GUARD(Mutex, loggerMutex);
 		CANStackLogger *canStackLogger = nullptr;
 
 		if ((get_can_stack_logger(canStackLogger)) &&
@@ -62,6 +53,8 @@ namespace isobus
 		CAN_stack_log(LoggingLevel::Critical, logText);
 	}
 
+#endif // DISABLE_CAN_STACK_LOGGER
+
 	void CANStackLogger::set_can_stack_logger_sink(CANStackLogger *logSink)
 	{
 		logger = logSink;
@@ -75,6 +68,11 @@ namespace isobus
 	void CANStackLogger::set_log_level(LoggingLevel newLogLevel)
 	{
 		currentLogLevel = newLogLevel;
+	}
+
+	bool CANStackLogger::is_logged(LoggingLevel level)
+	{
+		return (nullptr != logger) && (level >= currentLogLevel);
 	}
 
 	void CANStackLogger::sink_CAN_stack_log(LoggingLevel, const std::string &)

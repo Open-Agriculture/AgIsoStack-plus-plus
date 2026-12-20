@@ -1,17 +1,17 @@
 cmake_minimum_required(VERSION 3.16)
 project(diagnostic_protocol_example)
 
-set(CMAKE_CXX_STANDARD 14)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
 if(NOT BUILD_EXAMPLES)
   find_package(isobus REQUIRED)
 endif()
 find_package(Threads REQUIRED)
 
-add_executable(DiagnosticProtocolExampleTarget main.cpp)
+add_executable(DiagnosticProtocolExample main.cpp
+                                         ../common/create_can_driver.cpp)
+
+target_compile_features(DiagnosticProtocolExample PUBLIC cxx_std_11)
+set_target_properties(DiagnosticProtocolExample PROPERTIES CXX_EXTENSIONS OFF)
 
 target_link_libraries(
-  DiagnosticProtocolExampleTarget
-  PRIVATE isobus::Isobus isobus::HardwareIntegration Threads::Threads
-          isobus::Utility)
+  DiagnosticProtocolExample PRIVATE isobus::Isobus isobus::HardwareIntegration
+                                    Threads::Threads isobus::Utility)

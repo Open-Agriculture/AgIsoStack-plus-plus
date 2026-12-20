@@ -6,24 +6,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
       - name: Run clang-format style check for C/C++/Protobuf programs.
-        uses: jidicula/clang-format-action@v4.10.1
+        uses: jidicula/clang-format-action@v4.18.0
         with:
+          clang-format-version: 19
           # Some files can be excluded from the clang-format style check, like 3rd party driver files,
           # as their licenses may not allow us to modify them, such as if they are LGPL licensed.
           # The exclude-regex option can be used to exclude these files from the style check:
-          exclude-regex: ^.*(PCANBasic\.h|libusb\.h|InnoMakerUsb2CanLib\.h)$
+          exclude-regex: ^.*(PCANBasic\.h|libusb\.h|InnoMakerUsb2CanLib\.h|arduino_example\.ino|imxrt_flexcan\.hpp|kinetis_flexcan\.hpp)$
   cmake-format:
     name: cmake-format style
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v6
         with:
           python-version: 3.11
+          cache: "pip"
       - name: Install lint tool
         run: |
           python -m pip install --upgrade pip
@@ -34,3 +36,13 @@ jobs:
         run: find . -name CMakeLists.txt | xargs cmake-format -i
       - name: Check cmake-format
         run: git diff --patch-with-stat --exit-code
+  doxygen:
+    name: verify doxygen
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Generate Doxygen Documentation
+        uses: mattnotmitt/doxygen-action@edge
+        with:
+          doxyfile-path: "doxyfile"

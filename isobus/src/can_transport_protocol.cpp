@@ -4,858 +4,1173 @@
 /// @brief A protocol that handles the ISO11783/J1939 transport protocol.
 /// It handles both the broadcast version (BAM) and and the connection mode version.
 /// @author Adrian Del Grosso
+/// @author Daan Steenbergen
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2023 The Open-Agriculture Developers
 //================================================================================================
 
 #include "isobus/isobus/can_transport_protocol.hpp"
 
 #include "isobus/isobus/can_general_parameter_group_numbers.hpp"
-#include "isobus/isobus/can_network_configuration.hpp"
-#include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/can_internal_control_function.hpp"
+#include "isobus/isobus/can_message.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/system_timing.hpp"
 #include "isobus/utility/to_string.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <memory>
 
 namespace isobus
 {
-	TransportProtocolManager::TransportProtocolSession::TransportProtocolSession(Direction sessionDirection, std::uint8_t canPortIndex) :
-	  state(StateMachineState::None),
-	  sessionMessage(canPortIndex),
-	  sessionCompleteCallback(nullptr),
-	  frameChunkCallback(nullptr),
-	  timestamp_ms(0),
-	  lastPacketNumber(0),
-	  packetCount(0),
-	  processedPacketsThisSession(0),
-	  clearToSendPacketMax(0),
-	  sessionDirection(sessionDirection)
+	TransportProtocolManager::TransportProtocolSession::TransportProtocolSession(Direction direction, std::unique_ptr<CANMessageData> data, std::uint32_t parameterGroupNumber, std::uint16_t totalMessageSize, std::uint8_t clearToSendPacketMax, std::shared_ptr<ControlFunction> source, std::shared_ptr<ControlFunction> destination, TransmitCompleteCallback sessionCompleteCallback, void *parentPointer) :
+	  TransportProtocolSessionBase(direction, std::move(data), parameterGroupNumber, totalMessageSize, source, destination, sessionCompleteCallback, parentPointer),
+	  clearToSendPacketCountMax(clearToSendPacketMax)
 	{
 	}
 
-	bool TransportProtocolManager::TransportProtocolSession::operator==(const TransportProtocolSession &obj)
+	TransportProtocolManager::StateMachineState TransportProtocolManager::TransportProtocolSession::get_state() const
 	{
-		return ((sessionMessage.get_source_control_function() == obj.sessionMessage.get_source_control_function()) &&
-		        (sessionMessage.get_destination_control_function() == obj.sessionMessage.get_destination_control_function()) &&
-		        (sessionMessage.get_identifier().get_parameter_group_number() == obj.sessionMessage.get_identifier().get_parameter_group_number()));
+		return state;
 	}
 
-	TransportProtocolManager::TransportProtocolSession::~TransportProtocolSession()
+	std::uint16_t TransportProtocolManager::TransportProtocolSession::get_message_length() const
 	{
+		// We know that this session can only be used to transfer 1785 bytes of data, so we can safely cast to a uint16_t
+		return static_cast<std::uint16_t>(TransportProtocolSessionBase::get_message_length());
 	}
 
-	TransportProtocolManager::TransportProtocolManager()
+	bool TransportProtocolManager::TransportProtocolSession::is_broadcast() const
 	{
+		return (nullptr == get_destination());
 	}
 
-	TransportProtocolManager::~TransportProtocolManager()
+	std::uint32_t TransportProtocolManager::TransportProtocolSession::get_total_bytes_transferred() const
 	{
-		// No need to clean up, as this object is a member of the network manager
-		// so its callbacks will be cleared at destruction time
-	}
-
-	void TransportProtocolManager::initialize(CANLibBadge<CANNetworkManager>)
-	{
-		if (!initialized)
+		std::uint32_t transferred = get_last_packet_number() * PROTOCOL_BYTES_PER_FRAME;
+		if (transferred > get_message_length())
 		{
-			initialized = true;
-			CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand), process_message, this);
-			CANNetworkManager::CANNetwork.add_protocol_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolData), process_message, this);
+			transferred = get_message_length();
+		}
+		return transferred;
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::set_state(StateMachineState value)
+	{
+		// Timestamp first, so a thread that sees the new state doesn't time it out from the old timestamp
+		update_timestamp();
+		state = value;
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_cts_number_of_packets_remaining() const
+	{
+		std::uint8_t packetsSinceCTS = get_last_packet_number() - lastAcknowledgedPacketNumber;
+		return clearToSendPacketCount - packetsSinceCTS;
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::set_cts_number_of_packets(std::uint8_t value)
+	{
+		clearToSendPacketCount = value;
+		update_timestamp();
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::set_connection_on_hold(bool value)
+	{
+		connectionOnHold = value;
+	}
+
+	bool TransportProtocolManager::TransportProtocolSession::get_connection_on_hold() const
+	{
+		return connectionOnHold;
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_cts_number_of_packets() const
+	{
+		return clearToSendPacketCount;
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_rts_number_of_packet_limit() const
+	{
+		return clearToSendPacketCountMax;
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_last_sequence_number() const
+	{
+		return lastSequenceNumber;
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_last_packet_number() const
+	{
+		return lastSequenceNumber;
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_highest_packet_number() const
+	{
+		return highestPacketNumber;
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::set_last_sequency_number(std::uint8_t value)
+	{
+		lastSequenceNumber = value;
+		update_timestamp();
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::update_highest_packet_number()
+	{
+		highestPacketNumber = std::max(highestPacketNumber, get_last_packet_number());
+	}
+
+	void TransportProtocolManager::TransportProtocolSession::set_acknowledged_packet_number(std::uint8_t value)
+	{
+		lastAcknowledgedPacketNumber = value;
+		update_timestamp();
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_number_of_remaining_packets() const
+	{
+		return get_total_number_of_packets() - get_last_packet_number();
+	}
+
+	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_total_number_of_packets() const
+	{
+		auto totalNumberOfPackets = static_cast<std::uint8_t>(get_message_length() / PROTOCOL_BYTES_PER_FRAME);
+		if ((get_message_length() % PROTOCOL_BYTES_PER_FRAME) > 0)
+		{
+			totalNumberOfPackets++;
+		}
+		return totalNumberOfPackets;
+	}
+
+	TransportProtocolManager::TransportProtocolManager(const CANMessageFrameCallback &sendCANFrameCallback,
+	                                                   const CANMessageCallback &canMessageReceivedCallback,
+	                                                   const CANNetworkConfiguration *configuration) :
+	  sendCANFrameCallback(sendCANFrameCallback),
+	  canMessageReceivedCallback(canMessageReceivedCallback),
+	  configuration(configuration)
+	{
+	}
+
+	void TransportProtocolManager::process_broadcast_announce_message(const std::shared_ptr<ControlFunction> source,
+	                                                                  std::uint32_t parameterGroupNumber,
+	                                                                  std::uint16_t totalMessageSize,
+	                                                                  std::uint8_t totalNumberOfPackets)
+	{
+		// The standard defines that we may not send aborts for messages with a global destination, we can only ignore them if we need to
+		if (get_sessions_count() >= configuration->get_max_number_transport_protocol_sessions())
+		{
+			// TODO: consider using maximum memory instead of maximum number of sessions
+			LOG_WARNING("[TP]: Ignoring Broadcast Announcement Message (BAM) for 0x%05X, configured maximum number of sessions reached.",
+			            parameterGroupNumber);
+		}
+		else if ((totalMessageSize <= CAN_DATA_LENGTH) || (totalMessageSize > MAX_PROTOCOL_DATA_LENGTH))
+		{
+			LOG_WARNING("[TP]: Ignoring Broadcast Announcement Message (BAM) for 0x%05X, message size (%hu) is outside 9 to %u bytes.",
+			            parameterGroupNumber,
+			            totalMessageSize,
+			            MAX_PROTOCOL_DATA_LENGTH);
+		}
+		else
+		{
+			auto oldSession = get_session(source, nullptr);
+			if (nullptr != oldSession)
+			{
+				LOG_WARNING("[TP]: Received Broadcast Announcement Message (BAM) while a session already existed for this source (%hu), overwriting for 0x%05X...",
+				            source->get_address(),
+				            parameterGroupNumber);
+				close_session(oldSession, false);
+			}
+
+			auto newSession = std::make_shared<TransportProtocolSession>(TransportProtocolSession::Direction::Receive,
+			                                                             std::unique_ptr<CANMessageData>(new CANMessageDataVector(totalMessageSize)),
+			                                                             parameterGroupNumber,
+			                                                             totalMessageSize,
+			                                                             0xFF, // Arbitrary - unused for broadcast
+			                                                             source,
+			                                                             nullptr, // Global destination
+			                                                             nullptr, // No callback
+			                                                             nullptr);
+
+			if (newSession->get_total_number_of_packets() != totalNumberOfPackets)
+			{
+				LOG_WARNING("[TP]: Received Broadcast Announcement Message (BAM) for 0x%05X with a bad number of packets, aborting...", parameterGroupNumber);
+			}
+			else
+			{
+				newSession->set_state(StateMachineState::WaitForDataTransferPacket);
+
+				{
+					LOCK_GUARD(Mutex, activeSessionsMutex);
+					activeSessions.push_back(newSession);
+				}
+
+				update_state_machine(newSession);
+				LOG_DEBUG("[TP]: New rx broadcast message session for 0x%05X. Source: %hu", parameterGroupNumber, source->get_address());
+			}
 		}
 	}
 
-	void TransportProtocolManager::process_message(CANMessage *const message)
+	void TransportProtocolManager::process_request_to_send(const std::shared_ptr<ControlFunction> source,
+	                                                       const std::shared_ptr<ControlFunction> destination,
+	                                                       std::uint32_t parameterGroupNumber,
+	                                                       std::uint16_t totalMessageSize,
+	                                                       std::uint8_t totalNumberOfPackets,
+	                                                       std::uint8_t clearToSendPacketMax)
 	{
-		if ((nullptr != message) &&
-		    ((nullptr == message->get_destination_control_function()) ||
-		     (nullptr != CANNetworkManager::CANNetwork.get_internal_control_function(message->get_destination_control_function()))))
+		auto oldSession = get_session(source, destination);
+		if ((nullptr == oldSession) && (get_sessions_count() >= configuration->get_max_number_transport_protocol_sessions()))
 		{
-			switch (message->get_identifier().get_parameter_group_number())
+			// TODO: consider using maximum memory instead of maximum number of sessions
+			LOG_WARNING("[TP]: Replying with abort to Request To Send (RTS) for 0x%05X, configured maximum number of sessions reached.", parameterGroupNumber);
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession, ConnectionAbortSenderRole::Receiver);
+		}
+		else if ((totalMessageSize <= CAN_DATA_LENGTH) || (totalMessageSize > MAX_PROTOCOL_DATA_LENGTH))
+		{
+			LOG_WARNING("[TP]: Replying with abort to Request To Send (RTS) for 0x%05X, message size (%hu) is outside 9 to %u bytes.",
+			            parameterGroupNumber,
+			            totalMessageSize,
+			            MAX_PROTOCOL_DATA_LENGTH);
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::TotalMessageSizeTooBig, ConnectionAbortSenderRole::Receiver);
+		}
+		else if ((nullptr != oldSession) && (oldSession->get_parameter_group_number() != parameterGroupNumber))
+		{
+			LOG_ERROR("[TP]: Received Request To Send (RTS) while a session already existed for this source and destination, rejecting the one for 0x%05X...",
+			          parameterGroupNumber);
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession, ConnectionAbortSenderRole::Receiver);
+		}
+		else
+		{
+			if (nullptr != oldSession)
 			{
-				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand):
+				LOG_WARNING("[TP]: Received Request To Send (RTS) while a session already existed for this source and destination and parameterGroupNumber, overwriting for 0x%05X...",
+				            parameterGroupNumber);
+				close_session(oldSession, false);
+			}
+
+			if (clearToSendPacketMax > configuration->get_number_of_packets_per_cts_message())
+			{
+				LOG_DEBUG("[TP]: Received Request To Send (RTS) with a CTS packet count of %hu, which is greater than the configured maximum of %hu, using the configured maximum instead.",
+				          clearToSendPacketMax,
+				          configuration->get_number_of_packets_per_cts_message());
+				clearToSendPacketMax = configuration->get_number_of_packets_per_cts_message();
+			}
+
+			auto newSession = std::make_shared<TransportProtocolSession>(TransportProtocolSession::Direction::Receive,
+			                                                             std::unique_ptr<CANMessageData>(new CANMessageDataVector(totalMessageSize)),
+			                                                             parameterGroupNumber,
+			                                                             totalMessageSize,
+			                                                             clearToSendPacketMax,
+			                                                             source,
+			                                                             destination,
+			                                                             nullptr, // No callback
+			                                                             nullptr);
+
+			if (newSession->get_total_number_of_packets() != totalNumberOfPackets)
+			{
+				LOG_ERROR("[TP]: Received Request To Send (RTS) for 0x%05X with a bad number of packets, aborting...", parameterGroupNumber);
+				abort_session(newSession, ConnectionAbortReason::AnyOtherError);
+			}
+			else
+			{
+				newSession->set_state(StateMachineState::SendClearToSend);
+
 				{
-					TransportProtocolSession *session;
-					std::vector<std::uint8_t> &data = message->get_data();
-					const std::uint32_t pgn = (static_cast<std::uint32_t>(data[5]) | (static_cast<std::uint32_t>(data[6]) << 8) | (static_cast<std::uint32_t>(data[7]) << 16));
-					switch (data[0])
-					{
-						case BROADCAST_ANNOUNCE_MESSAGE_MULTIPLEXOR:
-						{
-							if (CAN_DATA_LENGTH == message->get_data_length())
-							{
-								if ((nullptr == message->get_destination_control_function()) &&
-								    (activeSessions.size() < CANNetworkConfiguration::get_max_number_transport_protcol_sessions()) &&
-								    (!get_session(session, message->get_source_control_function(), message->get_destination_control_function(), pgn)))
-								{
-									TransportProtocolSession *newSession = new TransportProtocolSession(TransportProtocolSession::Direction::Receive, message->get_can_port_index());
-									CANIdentifier tempIdentifierData(CANIdentifier::Type::Extended, pgn, CANIdentifier::CANPriority::PriorityLowest7, BROADCAST_CAN_ADDRESS, message->get_source_control_function()->get_address());
-									newSession->sessionMessage.set_data_size(static_cast<std::uint16_t>(data[1]) | static_cast<std::uint16_t>(data[2] << 8));
-									newSession->sessionMessage.set_source_control_function(message->get_source_control_function());
-									newSession->sessionMessage.set_destination_control_function(nullptr);
-									newSession->packetCount = data[3];
-									newSession->sessionMessage.set_identifier(tempIdentifierData);
-									newSession->state = StateMachineState::RxDataSession;
-									newSession->timestamp_ms = SystemTiming::get_timestamp_ms();
-									activeSessions.push_back(newSession);
-									CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Debug,
-									                              "[TP]: New Rx BAM Session. Source: " +
-									                                isobus::to_string(static_cast<int>(newSession->sessionMessage.get_source_control_function()->get_address())));
-								}
-								else
-								{
-									// Don't send an abort, they're probably expecting a CTS so it'll timeout
-									// Or maybe if we already had a session they sent a second BAM? Also bad
-									CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Can't Create an Rx BAM session");
-								}
-							}
-							else
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Bad BAM Message Length");
-							}
-						}
-						break;
-
-						case REQUEST_TO_SEND_MULTIPLEXOR:
-						{
-							if (CAN_DATA_LENGTH == message->get_data_length())
-							{
-								if ((nullptr != message->get_destination_control_function()) &&
-								    (activeSessions.size() < CANNetworkConfiguration::get_max_number_transport_protcol_sessions()) &&
-								    (!get_session(session, message->get_source_control_function(), message->get_destination_control_function(), pgn)))
-								{
-									TransportProtocolSession *newSession = new TransportProtocolSession(TransportProtocolSession::Direction::Receive, message->get_can_port_index());
-									CANIdentifier tempIdentifierData(CANIdentifier::Type::Extended, pgn, CANIdentifier::CANPriority::PriorityLowest7, message->get_destination_control_function()->get_address(), message->get_source_control_function()->get_address());
-									newSession->sessionMessage.set_data_size(static_cast<std::uint16_t>(data[1]) | static_cast<std::uint16_t>(data[2] << 8));
-									newSession->sessionMessage.set_source_control_function(message->get_source_control_function());
-									newSession->sessionMessage.set_destination_control_function(message->get_destination_control_function());
-									newSession->packetCount = data[3];
-									newSession->clearToSendPacketMax = data[4];
-									newSession->sessionMessage.set_identifier(tempIdentifierData);
-									newSession->state = StateMachineState::ClearToSend;
-									newSession->timestamp_ms = SystemTiming::get_timestamp_ms();
-									activeSessions.push_back(newSession);
-								}
-								else if ((get_session(session, message->get_source_control_function(), message->get_destination_control_function(), pgn)) &&
-								         (nullptr != message->get_destination_control_function()) &&
-								         (ControlFunction::Type::Internal == message->get_destination_control_function()->get_type()))
-								{
-									abort_session(pgn, ConnectionAbortReason::AlreadyInCMSession, reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()), message->get_source_control_function());
-									CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Sent abort, RTS when already in CM session");
-								}
-								else if ((activeSessions.size() >= CANNetworkConfiguration::get_max_number_transport_protcol_sessions()) &&
-								         (nullptr != message->get_destination_control_function()) &&
-								         (ControlFunction::Type::Internal == message->get_destination_control_function()->get_type()))
-								{
-									abort_session(pgn, ConnectionAbortReason::SystemResourcesNeeded, reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()), message->get_source_control_function());
-									CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Sent abort, No Sessions Available");
-								}
-							}
-							else
-							{
-								// Bad RTS message length. Can't really abort? Not sure what the PGN is if length < 8
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Received Bad Message Length for an RTS");
-							}
-						}
-						break;
-
-						case CLEAR_TO_SEND_MULTIPLEXOR:
-						{
-							// Can't happen when doing a BAM session, make sure the session type is correct
-							if ((CAN_DATA_LENGTH == message->get_data_length()) &&
-							    (nullptr != message->get_destination_control_function()) &&
-							    (nullptr != message->get_source_control_function()))
-							{
-								const std::uint8_t packetsToBeSent = data[1];
-
-								if (get_session(session, message->get_destination_control_function(), message->get_source_control_function(), pgn))
-								{
-									if (StateMachineState::WaitForClearToSend == session->state)
-									{
-										session->packetCount = packetsToBeSent;
-										session->timestamp_ms = SystemTiming::get_timestamp_ms();
-										// If 0 was sent as the packet number, they want us to wait.
-										// Just sit here in this state until we get a non-zero packet count
-										if (0 != packetsToBeSent)
-										{
-											session->lastPacketNumber = 0;
-											session->state = StateMachineState::TxDataSession;
-										}
-									}
-									else
-									{
-										// The session exists, but we're probably already in the TxDataSession state. Need to abort
-										// In the case of Rx'ing a CTS, we're the source in the session
-										abort_session(pgn, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress, reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()), message->get_source_control_function());
-										CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Sent abort, CTS while in data session, PGN: " + isobus::to_string(pgn));
-									}
-								}
-								else
-								{
-									// We got a CTS but no session exists. Aborting clears up the situation faster than waiting for them to timeout
-									// In the case of Rx'ing a CTS, we're the source in the session
-									abort_session(pgn, ConnectionAbortReason::AnyOtherError, reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()), message->get_source_control_function());
-									CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Sent abort, CTS With no matching session, PGN: " + isobus::to_string(pgn));
-								}
-							}
-							else
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Received an Invalid CTS");
-							}
-						}
-						break;
-
-						case END_OF_MESSAGE_ACKNOWLEDGE_MULTIPLEXOR:
-						{
-							// Can't happen when doing a BAM session, make sure the session type is correct
-							if ((CAN_DATA_LENGTH == message->get_data_length()) &&
-							    (nullptr != message->get_destination_control_function()) &&
-							    (nullptr != message->get_source_control_function()))
-							{
-								if (get_session(session, message->get_destination_control_function(), message->get_source_control_function(), pgn))
-								{
-									if (StateMachineState::WaitForEndOfMessageAcknowledge == session->state)
-									{
-										// We completed our Tx session!
-										session->state = StateMachineState::None;
-										close_session(session, true);
-									}
-									else
-									{
-										abort_session(pgn, ConnectionAbortReason::AnyOtherError, reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()), message->get_source_control_function());
-										close_session(session, false);
-										CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Sent abort, received EOM in wrong session state, PGN: " + isobus::to_string(pgn));
-									}
-								}
-								else
-								{
-									abort_session(pgn, ConnectionAbortReason::AnyOtherError, reinterpret_cast<InternalControlFunction *>(message->get_destination_control_function()), message->get_source_control_function());
-									CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Sent abort, received EOM without matching session, PGN: " + isobus::to_string(pgn));
-								}
-							}
-							else
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Bad EOM received");
-							}
-						}
-						break;
-
-						case CONNECTION_ABORT_MULTIPLEXOR:
-						{
-							if (get_session(session, message->get_destination_control_function(), message->get_source_control_function(), pgn))
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Received an abort for an session with PGN: " + isobus::to_string(pgn));
-								close_session(session, false);
-							}
-							else
-							{
-								CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Received an abort with no matching session with PGN: " + isobus::to_string(pgn));
-							}
-						}
-						break;
-
-						default:
-						{
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Bad Mux in Transport Protocol Command");
-						}
-						break;
-					}
+					LOCK_GUARD(Mutex, activeSessionsMutex);
+					activeSessions.push_back(newSession);
 				}
-				break;
 
-				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolData):
+				LOG_DEBUG("[TP]: New rx session for 0x%05X. Source: %hu, destination: %hu", parameterGroupNumber, source->get_address(), destination->get_address());
+				update_state_machine(newSession);
+			}
+		}
+	}
+
+	void TransportProtocolManager::process_clear_to_send(const std::shared_ptr<ControlFunction> source,
+	                                                     const std::shared_ptr<ControlFunction> destination,
+	                                                     std::uint32_t parameterGroupNumber,
+	                                                     std::uint8_t packetsToBeSent,
+	                                                     std::uint8_t nextPacketNumber)
+	{
+		auto session = get_session(destination, source);
+		if (nullptr != session)
+		{
+			if (session->get_parameter_group_number() != parameterGroupNumber)
+			{
+				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X while a session already existed for this source and destination, sending abort for both...", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
+				// The CTS was sent to us as the originator of a transfer of this PGN
+				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress, ConnectionAbortSenderRole::Originator);
+			}
+			else if ((StateMachineState::WaitForClearToSend != session->state) &&
+			         (StateMachineState::WaitForEndOfMessageAcknowledge != session->state))
+			{
+				// The session exists, but we're not in the right state to receive a CTS, so we must abort
+				LOG_WARNING("[TP]: Received a Clear To Send (CTS) message for 0x%05X, but not expecting one, aborting session.", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
+			}
+			// A CTS with 0 packets holds the connection open; its next packet number is not a sequence number then
+			else if ((0 != packetsToBeSent) &&
+			         ((nextPacketNumber > session->get_total_number_of_packets()) ||
+			          (0 == nextPacketNumber) ||
+			          (nextPacketNumber > session->get_highest_packet_number() + 1)))
+			{
+				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
+			}
+			else
+			{
+				// If 0 was sent as the packet number, they want us to wait.
+				// Just sit here in this state until we get a non-zero packet count
+				if (0 != packetsToBeSent)
 				{
-					TransportProtocolSession *tempSession = nullptr;
-
-					if ((CAN_DATA_LENGTH == message->get_data_length()) &&
-					    (get_session(tempSession, message->get_source_control_function(), message->get_destination_control_function())) &&
-					    (StateMachineState::RxDataSession == tempSession->state))
+					// The receiver may ask again for packets we already sent (retransmission),
+					// so continue with the packet it asks for instead of the one after our last packet.
+					session->set_last_sequency_number(nextPacketNumber - 1);
+					session->set_acknowledged_packet_number(nextPacketNumber - 1);
+					// Limited to the packets left, or frames past the end of the message would be sent
+					session->set_cts_number_of_packets(std::min(packetsToBeSent, session->get_number_of_remaining_packets()));
+					session->set_connection_on_hold(false);
+					session->set_state(StateMachineState::SendDataTransferPackets);
+				}
+				else
+				{
+					// Connection on hold: wait for the next CTS; every hold CTS restarts T4
+					session->set_cts_number_of_packets(0);
+					session->set_connection_on_hold(true);
+					if (session->get_highest_packet_number() == session->get_total_number_of_packets())
 					{
-						// Check for valid sequence number
-						if (message->get_data()[SEQUENCE_NUMBER_DATA_INDEX] == (tempSession->lastPacketNumber + 1))
-						{
-							for (std::uint8_t i = SEQUENCE_NUMBER_DATA_INDEX; i < PROTOCOL_BYTES_PER_FRAME; i++)
-							{
-								std::uint16_t currentDataIndex = (PROTOCOL_BYTES_PER_FRAME * tempSession->lastPacketNumber) + i;
-								tempSession->sessionMessage.set_data(message->get_data()[1 + SEQUENCE_NUMBER_DATA_INDEX + i], currentDataIndex);
-							}
-							tempSession->lastPacketNumber++;
-							tempSession->processedPacketsThisSession++;
-							if ((tempSession->lastPacketNumber * PROTOCOL_BYTES_PER_FRAME) >= tempSession->sessionMessage.get_data_length())
-							{
-								// Send EOM Ack for CM sessions only
-								if (nullptr != tempSession->sessionMessage.get_destination_control_function())
-								{
-									send_end_of_session_acknowledgement(tempSession);
-								}
-								CANNetworkManager::CANNetwork.process_any_control_function_pgn_callbacks(tempSession->sessionMessage);
-								CANNetworkManager::CANNetwork.protocol_message_callback(&tempSession->sessionMessage);
-								close_session(tempSession, true);
-							}
-							tempSession->timestamp_ms = SystemTiming::get_timestamp_ms();
-						}
-						else if (message->get_data()[SEQUENCE_NUMBER_DATA_INDEX] == (tempSession->lastPacketNumber))
-						{
-							// Sequence number is duplicate of the last one
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Aborting session due to duplciate sequence number");
-							abort_session(tempSession, ConnectionAbortReason::DuplicateSequenceNumber);
-							close_session(tempSession, false);
-						}
-						else
-						{
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Aborting session due to bad sequence number");
-							abort_session(tempSession, ConnectionAbortReason::BadSequenceNumber);
-							close_session(tempSession, false);
-						}
+						// All packets were sent: the connection stays open until the EOMA, so keep waiting for it (with T4)
+						session->set_state(StateMachineState::WaitForEndOfMessageAcknowledge);
 					}
 					else
 					{
-						CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Invalid BAM TP Data Received");
-						if (get_session(tempSession, message->get_source_control_function(), message->get_destination_control_function()))
-						{
-							// If a session matches and ther was an error, get rid of the session
-							close_session(tempSession, false);
-						}
+						session->set_state(StateMachineState::WaitForClearToSend);
 					}
 				}
-				break;
-
-				default:
-				{
-					// This is not a runtime error, should never happen.
-					// Bad PGN passed to protocol. Check PGN registrations.
-					CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Received an unexpected PGN");
-				}
-				break;
-			}
-		}
-	}
-
-	void TransportProtocolManager::process_message(CANMessage *const message, void *parent)
-	{
-		if (nullptr != parent)
-		{
-			reinterpret_cast<TransportProtocolManager *>(parent)->process_message(message);
-		}
-	}
-
-	bool TransportProtocolManager::protocol_transmit_message(std::uint32_t parameterGroupNumber,
-	                                                         const std::uint8_t *dataBuffer,
-	                                                         std::uint32_t messageLength,
-	                                                         ControlFunction *source,
-	                                                         ControlFunction *destination,
-	                                                         TransmitCompleteCallback sessionCompleteCallback,
-	                                                         void *parentPointer,
-	                                                         DataChunkCallback frameChunkCallback)
-	{
-		TransportProtocolSession *session;
-		bool retVal = false;
-
-		if ((messageLength <= MAX_PROTOCOL_DATA_LENGTH) &&
-		    (messageLength > CAN_DATA_LENGTH) &&
-		    ((nullptr != dataBuffer) ||
-		     (nullptr != frameChunkCallback)) &&
-		    (nullptr != source) &&
-		    (true == source->get_address_valid()) &&
-		    ((nullptr == destination) ||
-		     (destination->get_address_valid())) &&
-		    (!get_session(session, source, destination, parameterGroupNumber)))
-		{
-			TransportProtocolSession *newSession = new TransportProtocolSession(TransportProtocolSession::Direction::Transmit,
-			                                                                    source->get_can_port());
-			std::uint8_t destinationAddress;
-
-			newSession->sessionMessage.set_data(dataBuffer, messageLength);
-			newSession->sessionMessage.set_source_control_function(source);
-			newSession->sessionMessage.set_destination_control_function(destination);
-			newSession->packetCount = (messageLength / PROTOCOL_BYTES_PER_FRAME);
-			newSession->lastPacketNumber = 0;
-			newSession->processedPacketsThisSession = 0;
-			newSession->sessionCompleteCallback = sessionCompleteCallback;
-			newSession->frameChunkCallback = frameChunkCallback;
-			newSession->parent = parentPointer;
-			if (0 != (messageLength % PROTOCOL_BYTES_PER_FRAME))
-			{
-				newSession->packetCount++;
-			}
-
-			if (nullptr != destination)
-			{
-				// CM Message
-				destinationAddress = destination->get_address();
-				set_state(newSession, StateMachineState::RequestToSend);
-			}
-			else
-			{
-				// BAM message
-				destinationAddress = BROADCAST_CAN_ADDRESS;
-				set_state(newSession, StateMachineState::BroadcastAnnounce);
-			}
-
-			CANIdentifier messageVirtualID(CANIdentifier::Type::Extended,
-			                               parameterGroupNumber,
-			                               CANIdentifier::CANPriority::PriorityDefault6,
-			                               destinationAddress,
-			                               source->get_address());
-
-			newSession->sessionMessage.set_identifier(messageVirtualID);
-
-			activeSessions.push_back(newSession);
-			retVal = true;
-		}
-		return retVal;
-	}
-
-	void TransportProtocolManager::update(CANLibBadge<CANNetworkManager>)
-	{
-		for (auto i : activeSessions)
-		{
-			update_state_machine(i);
-		}
-	}
-
-	bool TransportProtocolManager::abort_session(TransportProtocolSession *session, ConnectionAbortReason reason)
-	{
-		bool retVal = false;
-
-		if (nullptr != session)
-		{
-			InternalControlFunction *myControlFunction;
-			ControlFunction *partnerControlFunction;
-			std::array<std::uint8_t, CAN_DATA_LENGTH> data;
-			std::uint32_t pgn = session->sessionMessage.get_identifier().get_parameter_group_number();
-
-			if (TransportProtocolSession::Direction::Transmit == session->sessionDirection)
-			{
-				myControlFunction = CANNetworkManager::CANNetwork.get_internal_control_function(session->sessionMessage.get_source_control_function());
-				partnerControlFunction = session->sessionMessage.get_destination_control_function();
-			}
-			else
-			{
-				myControlFunction = CANNetworkManager::CANNetwork.get_internal_control_function(session->sessionMessage.get_destination_control_function());
-				partnerControlFunction = session->sessionMessage.get_source_control_function();
-			}
-
-			data[0] = CONNECTION_ABORT_MULTIPLEXOR;
-			data[1] = static_cast<std::uint8_t>(reason);
-			data[2] = 0xFF;
-			data[3] = 0xFF;
-			data[4] = 0xFF;
-			data[5] = static_cast<std::uint8_t>(pgn & 0xFF);
-			data[6] = static_cast<std::uint8_t>((pgn >> 8) & 0xFF);
-			data[7] = static_cast<std::uint8_t>((pgn >> 16) & 0xFF);
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand),
-			                                                        data.data(),
-			                                                        8,
-			                                                        myControlFunction,
-			                                                        partnerControlFunction,
-			                                                        CANIdentifier::CANPriority::PriorityDefault6);
-		}
-		return retVal;
-	}
-
-	bool TransportProtocolManager::abort_session(std::uint32_t parameterGroupNumber, ConnectionAbortReason reason, InternalControlFunction *source, ControlFunction *destination)
-	{
-		std::array<std::uint8_t, 8> data;
-
-		data[0] = CONNECTION_ABORT_MULTIPLEXOR;
-		data[1] = static_cast<std::uint8_t>(reason);
-		data[2] = 0xFF;
-		data[3] = 0xFF;
-		data[4] = 0xFF;
-		data[5] = static_cast<std::uint8_t>(parameterGroupNumber & 0xFF);
-		data[6] = static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF);
-		data[7] = static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF);
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand),
-		                                                      data.data(),
-		                                                      8,
-		                                                      source,
-		                                                      destination,
-		                                                      CANIdentifier::CANPriority::PriorityDefault6);
-	}
-
-	void TransportProtocolManager::close_session(TransportProtocolSession *session, bool successfull)
-	{
-		if (nullptr != session)
-		{
-			process_session_complete_callback(session, successfull);
-			auto sessionLocation = std::find(activeSessions.begin(), activeSessions.end(), session);
-			if (activeSessions.end() != sessionLocation)
-			{
-				activeSessions.erase(sessionLocation);
-				delete session;
-				CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Debug, "[TP]: Session Closed");
-			}
-		}
-	}
-
-	void TransportProtocolManager::process_session_complete_callback(TransportProtocolSession *session, bool success)
-	{
-		if ((nullptr != session) &&
-		    (nullptr != session->sessionCompleteCallback) &&
-		    (nullptr != session->sessionMessage.get_source_control_function()) &&
-		    (ControlFunction::Type::Internal == session->sessionMessage.get_source_control_function()->get_type()))
-		{
-			session->sessionCompleteCallback(session->sessionMessage.get_identifier().get_parameter_group_number(),
-			                                 session->sessionMessage.get_data_length(),
-			                                 reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_source_control_function()),
-			                                 session->sessionMessage.get_destination_control_function(),
-			                                 success,
-			                                 session->parent);
-		}
-	}
-
-	bool TransportProtocolManager::send_broadcast_announce_message(TransportProtocolSession *session)
-	{
-		bool retVal = false;
-
-		if (nullptr != session)
-		{
-			const std::uint8_t dataBuffer[CAN_DATA_LENGTH] = { BROADCAST_ANNOUNCE_MESSAGE_MULTIPLEXOR,
-				                                                 static_cast<std::uint8_t>(session->sessionMessage.get_data_length() & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_data_length() >> 8) & 0xFF),
-				                                                 session->packetCount,
-				                                                 0xFF,
-				                                                 static_cast<std::uint8_t>(session->sessionMessage.get_identifier().get_parameter_group_number() & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_identifier().get_parameter_group_number() >> 8) & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_identifier().get_parameter_group_number() >> 16) & 0xFF) };
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand),
-			                                                        dataBuffer,
-			                                                        CAN_DATA_LENGTH,
-			                                                        reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_source_control_function()),
-			                                                        nullptr,
-			                                                        CANIdentifier::CANPriority::PriorityDefault6);
-		}
-		return retVal;
-	}
-
-	bool TransportProtocolManager::send_clear_to_send(TransportProtocolSession *session)
-	{
-		bool retVal = false;
-
-		if (nullptr != session)
-		{
-			std::uint8_t packetsRemaining = (session->packetCount - session->processedPacketsThisSession);
-			std::uint8_t packetsThisSegment;
-
-			if (session->clearToSendPacketMax < packetsRemaining)
-			{
-				packetsThisSegment = session->clearToSendPacketMax;
-			}
-			else
-			{
-				packetsThisSegment = packetsRemaining;
-			}
-
-			const std::uint8_t dataBuffer[CAN_DATA_LENGTH] = { CLEAR_TO_SEND_MULTIPLEXOR,
-				                                                 packetsThisSegment,
-				                                                 static_cast<std::uint8_t>(session->processedPacketsThisSession + 1),
-				                                                 0xFF,
-				                                                 0xFF,
-				                                                 static_cast<std::uint8_t>(session->sessionMessage.get_identifier().get_parameter_group_number() & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_identifier().get_parameter_group_number() >> 8) & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_identifier().get_parameter_group_number() >> 16) & 0xFF) };
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand),
-			                                                        dataBuffer,
-			                                                        CAN_DATA_LENGTH,
-			                                                        reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_destination_control_function()),
-			                                                        session->sessionMessage.get_source_control_function(),
-			                                                        CANIdentifier::CANPriority::PriorityDefault6);
-		}
-		return retVal;
-	}
-
-	bool TransportProtocolManager::send_request_to_send(TransportProtocolSession *session)
-	{
-		bool retVal = false;
-
-		if (nullptr != session)
-		{
-			const std::uint8_t dataBuffer[CAN_DATA_LENGTH] = { REQUEST_TO_SEND_MULTIPLEXOR,
-				                                                 static_cast<std::uint8_t>(session->sessionMessage.get_data_length() & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_data_length() >> 8) & 0xFF),
-				                                                 session->packetCount,
-				                                                 0xFF,
-				                                                 static_cast<std::uint8_t>(session->sessionMessage.get_identifier().get_parameter_group_number() & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_identifier().get_parameter_group_number() >> 8) & 0xFF),
-				                                                 static_cast<std::uint8_t>((session->sessionMessage.get_identifier().get_parameter_group_number() >> 16) & 0xFF) };
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand),
-			                                                        dataBuffer,
-			                                                        CAN_DATA_LENGTH,
-			                                                        reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_source_control_function()),
-			                                                        session->sessionMessage.get_destination_control_function(),
-			                                                        CANIdentifier::CANPriority::PriorityDefault6);
-		}
-		return retVal;
-	}
-
-	bool TransportProtocolManager::send_end_of_session_acknowledgement(TransportProtocolSession *session)
-	{
-		bool retVal = false;
-
-		if (nullptr != session)
-		{
-			std::uint8_t dataBuffer[CAN_DATA_LENGTH] = { 0 };
-			std::uint32_t messageLength = session->sessionMessage.get_data_length();
-			std::uint32_t pgn = session->sessionMessage.get_identifier().get_parameter_group_number();
-
-			dataBuffer[0] = END_OF_MESSAGE_ACKNOWLEDGE_MULTIPLEXOR;
-			dataBuffer[1] = static_cast<std::uint8_t>(messageLength);
-			dataBuffer[2] = static_cast<std::uint8_t>(messageLength >> 8);
-			dataBuffer[3] = (static_cast<std::uint8_t>((messageLength - 1) / 7) + 1);
-			dataBuffer[4] = 0xFF;
-			dataBuffer[5] = static_cast<std::uint8_t>(pgn);
-			dataBuffer[6] = static_cast<std::uint8_t>(pgn >> 8);
-			dataBuffer[7] = static_cast<std::uint8_t>(pgn >> 16);
-
-			// This message only needs to be sent if we're the recipient. Sanity check the destination is us
-			if (ControlFunction::Type::Internal == session->sessionMessage.get_destination_control_function()->get_type())
-			{
-				retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolCommand),
-				                                                        dataBuffer,
-				                                                        CAN_DATA_LENGTH,
-				                                                        reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_destination_control_function()),
-				                                                        session->sessionMessage.get_source_control_function(),
-				                                                        CANIdentifier::CANPriority::PriorityDefault6);
 			}
 		}
 		else
 		{
-			CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Warning, "[TP]: Attempted to send EOM to null session");
+			// We got a CTS but no session exists, by the standard we must ignore it
+			LOG_WARNING("[TP]: Received Clear To Send (CTS) for 0x%05X while no session existed for this source and destination, ignoring...", parameterGroupNumber);
 		}
-		return retVal;
 	}
 
-	void TransportProtocolManager::set_state(TransportProtocolSession *session, StateMachineState value)
+	void TransportProtocolManager::process_end_of_session_acknowledgement(const std::shared_ptr<ControlFunction> source,
+	                                                                      const std::shared_ptr<ControlFunction> destination,
+	                                                                      std::uint32_t parameterGroupNumber)
 	{
+		auto session = get_session(destination, source);
 		if (nullptr != session)
 		{
-			session->timestamp_ms = SystemTiming::get_timestamp_ms();
-			session->state = value;
-		}
-	}
-
-	bool TransportProtocolManager::get_session(TransportProtocolSession *&session, ControlFunction *source, ControlFunction *destination)
-	{
-		session = nullptr;
-
-		for (auto i : activeSessions)
-		{
-			if ((i->sessionMessage.get_source_control_function() == source) &&
-			    (i->sessionMessage.get_destination_control_function() == destination))
+			if (session->get_parameter_group_number() != parameterGroupNumber)
 			{
-				session = i;
-				break;
+				LOG_WARNING("[TP]: Received an End Of Message Acknowledgement message for 0x%05X while a session for another PGN exists for this source and destination, ignoring.", parameterGroupNumber);
+			}
+			else if (session->get_highest_packet_number() == session->get_total_number_of_packets())
+			{
+				session->state = StateMachineState::None;
+				close_session(session, true);
+				LOG_DEBUG("[TP]: Completed tx session for 0x%05X from %hu", parameterGroupNumber, source->get_address());
+			}
+			else
+			{
+				// The session exists, but not all packets were sent yet, by the standard we must ignore it
+				LOG_WARNING("[TP]: Received an End Of Message Acknowledgement message for 0x%05X, but not expecting one, ignoring.", parameterGroupNumber);
 			}
 		}
-		return (nullptr != session);
-	}
-
-	bool TransportProtocolManager::get_session(TransportProtocolSession *&session, ControlFunction *source, ControlFunction *destination, std::uint32_t parameterGroupNumber)
-	{
-		bool retVal = false;
-		session = nullptr;
-
-		if ((get_session(session, source, destination)) &&
-		    (session->sessionMessage.get_identifier().get_parameter_group_number() == parameterGroupNumber))
+		else
 		{
-			retVal = true;
+			LOG_WARNING("[TP]: Received End Of Message Acknowledgement for 0x%05X while no session existed for this source and destination, ignoring.", parameterGroupNumber);
 		}
-		return retVal;
 	}
 
-	void TransportProtocolManager::update_state_machine(TransportProtocolSession *session)
+	void TransportProtocolManager::process_abort(const std::shared_ptr<ControlFunction> source,
+	                                             const std::shared_ptr<ControlFunction> destination,
+	                                             std::uint32_t parameterGroupNumber,
+	                                             TransportProtocolManager::ConnectionAbortReason reason,
+	                                             ConnectionAbortSenderRole role)
 	{
+		bool foundSession = false;
+
+		// ISO 11783-3:2026 5.9.4.5: the role tells which of two sessions of the same PGN in opposite directions to close.
+		// A role that is not specified, as from a device built to an earlier edition, closes both.
+		const bool closesSessionFromSource = (ConnectionAbortSenderRole::Receiver != role);
+		const bool closesSessionToSource = (ConnectionAbortSenderRole::Originator != role);
+
+		auto session = get_session(source, destination);
+		if (closesSessionFromSource && (nullptr != session) && (session->get_parameter_group_number() == parameterGroupNumber))
+		{
+			foundSession = true;
+			LOG_ERROR("[TP]: Received an abort (reason=%hu) for an rx session for parameterGroupNumber 0x%05X",
+			          static_cast<std::uint8_t>(reason),
+			          parameterGroupNumber);
+			close_session(session, false);
+		}
+		session = get_session(destination, source);
+		if (closesSessionToSource && (nullptr != session) && (session->get_parameter_group_number() == parameterGroupNumber))
+		{
+			foundSession = true;
+			LOG_ERROR("[TP]: Received an abort (reason=%hu) for a tx session for parameterGroupNumber 0x%05X",
+			          static_cast<std::uint8_t>(reason),
+			          parameterGroupNumber);
+			close_session(session, false);
+		}
+
+		if (!foundSession)
+		{
+			LOG_WARNING("[TP]: Received an abort (reason=%hu) with no matching session for parameterGroupNumber 0x%05X",
+			            static_cast<std::uint8_t>(reason),
+			            parameterGroupNumber);
+		}
+	}
+
+	void TransportProtocolManager::process_connection_management_message(const CANMessage &message)
+	{
+		if (CAN_DATA_LENGTH != message.get_data_length())
+		{
+			LOG_WARNING("[TP]: Received a Connection Management message of invalid length %hu", message.get_data_length());
+			return;
+		}
+
+		const auto parameterGroupNumber = message.get_uint24_at(5);
+
+		switch (message.get_uint8_at(0))
+		{
+			case BROADCAST_ANNOUNCE_MESSAGE_MULTIPLEXOR:
+			{
+				if (message.is_broadcast())
+				{
+					const auto totalMessageSize = message.get_uint16_at(1);
+					const auto totalNumberOfPackets = message.get_uint8_at(3);
+					process_broadcast_announce_message(message.get_source_control_function(),
+					                                   parameterGroupNumber,
+					                                   totalMessageSize,
+					                                   totalNumberOfPackets);
+				}
+				else
+				{
+					LOG_WARNING("[TP]: Received a Broadcast Announcement Message (BAM) with a non-global destination, ignoring");
+				}
+			}
+			break;
+
+			case REQUEST_TO_SEND_MULTIPLEXOR:
+			{
+				if (message.is_broadcast())
+				{
+					LOG_WARNING("[TP]: Received a Request to Send (RTS) message with a global destination, ignoring");
+				}
+				else
+				{
+					const auto totalMessageSize = message.get_uint16_at(1);
+					const auto totalNumberOfPackets = message.get_uint8_at(3);
+					const auto clearToSendPacketMax = message.get_uint8_at(4);
+					process_request_to_send(message.get_source_control_function(),
+					                        message.get_destination_control_function(),
+					                        parameterGroupNumber,
+					                        totalMessageSize,
+					                        totalNumberOfPackets,
+					                        clearToSendPacketMax);
+				}
+			}
+			break;
+
+			case CLEAR_TO_SEND_MULTIPLEXOR:
+			{
+				if (message.is_broadcast())
+				{
+					LOG_WARNING("[TP]: Received a Clear to Send (CTS) message with a global destination, ignoring");
+				}
+				else
+				{
+					const auto packetsToBeSent = message.get_uint8_at(1);
+					const auto nextPacketNumber = message.get_uint8_at(2);
+					process_clear_to_send(message.get_source_control_function(),
+					                      message.get_destination_control_function(),
+					                      parameterGroupNumber,
+					                      packetsToBeSent,
+					                      nextPacketNumber);
+				}
+			}
+			break;
+
+			case END_OF_MESSAGE_ACKNOWLEDGE_MULTIPLEXOR:
+			{
+				if (message.is_broadcast())
+				{
+					LOG_WARNING("[TP]: Received an End of Message Acknowledge message with a global destination, ignoring");
+				}
+				else
+				{
+					process_end_of_session_acknowledgement(message.get_source_control_function(),
+					                                       message.get_destination_control_function(),
+					                                       parameterGroupNumber);
+				}
+			}
+			break;
+
+			case CONNECTION_ABORT_MULTIPLEXOR:
+			{
+				if (message.is_broadcast())
+				{
+					LOG_WARNING("[TP]: Received an Abort message with a global destination, ignoring");
+				}
+				else
+				{
+					const auto reason = static_cast<ConnectionAbortReason>(message.get_uint8_at(1));
+					const auto role = static_cast<ConnectionAbortSenderRole>(message.get_uint8_at(2) & 0x03);
+					process_abort(message.get_source_control_function(),
+					              message.get_destination_control_function(),
+					              parameterGroupNumber,
+					              reason,
+					              role);
+				}
+			}
+			break;
+
+			default:
+			{
+				LOG_WARNING("[TP]: Bad Mux in Transport Protocol Connection Management message");
+			}
+			break;
+		}
+	}
+
+	void TransportProtocolManager::process_data_transfer_message(const CANMessage &message)
+	{
+		if (CAN_DATA_LENGTH != message.get_data_length())
+		{
+			LOG_WARNING("[TP]: Received a Data Transfer message of invalid length %hu", message.get_data_length());
+			return;
+		}
+
+		auto source = message.get_source_control_function();
+		auto destination = message.is_broadcast() ? nullptr : message.get_destination_control_function();
+
+		auto sequenceNumber = message.get_uint8_at(SEQUENCE_NUMBER_DATA_INDEX);
+
+		auto session = get_session(source, destination);
 		if (nullptr != session)
 		{
-			switch (session->state)
+			if (StateMachineState::WaitForDataTransferPacket != session->state)
 			{
-				case StateMachineState::None:
+				LOG_WARNING("[TP]: Received a Data Transfer message from %hu while not expecting one, sending abort", source->get_address());
+				abort_session(session, ConnectionAbortReason::UnexpectedDataTransferPacketReceived);
+			}
+			else if (sequenceNumber == session->get_last_sequence_number())
+			{
+				LOG_ERROR("[TP]: Aborting rx session for 0x%05X due to duplicate sequence number", session->get_parameter_group_number());
+				abort_session(session, ConnectionAbortReason::DuplicateSequenceNumber);
+			}
+			else if (sequenceNumber == (session->get_last_sequence_number() + 1))
+			{
+				// Convert data type to a vector to allow for manipulation
+				auto &data = static_cast<CANMessageDataVector &>(session->get_data());
+
+				// Correct sequence number, copy the data (hybrid optimization)
+				std::uint32_t currentDataIndex = PROTOCOL_BYTES_PER_FRAME * session->get_last_packet_number();
+
+				// Defensive bounds check to prevent potential buffer overflow
+				if (currentDataIndex >= session->get_message_length())
 				{
+					LOG_ERROR("[TP]: Protocol violation - packet index %u exceeds message length %u", currentDataIndex, session->get_message_length());
+					abort_session(session, ConnectionAbortReason::AnyOtherError);
+					return;
 				}
-				break;
 
-				case StateMachineState::ClearToSend:
+				std::size_t bytes_to_copy = std::min(
+				  static_cast<std::size_t>(PROTOCOL_BYTES_PER_FRAME),
+				  static_cast<std::size_t>(session->get_message_length() - currentDataIndex));
+
+				if (bytes_to_copy > 0)
 				{
-					if (send_clear_to_send(session))
+					if (bytes_to_copy <= 4)
 					{
-						set_state(session, StateMachineState::RxDataSession);
-					}
-				}
-				break;
-
-				case StateMachineState::WaitForClearToSend:
-				case StateMachineState::WaitForEndOfMessageAcknowledge:
-				{
-					if (SystemTiming::time_expired_ms(session->timestamp_ms, T2_T3_TIMEOUT_MS))
-					{
-						CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: Timeout");
-						abort_session(session, ConnectionAbortReason::Timeout);
-						close_session(session, false);
-					}
-				}
-				break;
-
-				case StateMachineState::RequestToSend:
-				{
-					if (send_request_to_send(session))
-					{
-						set_state(session, StateMachineState::WaitForClearToSend);
-					}
-				}
-				break;
-
-				case StateMachineState::BroadcastAnnounce:
-				{
-					if (send_broadcast_announce_message(session))
-					{
-						set_state(session, StateMachineState::TxDataSession);
-					}
-				}
-				break;
-
-				case StateMachineState::TxDataSession:
-				{
-					bool sessionStillValid = true;
-
-					if ((nullptr != session->sessionMessage.get_destination_control_function()) || (SystemTiming::time_expired_ms(session->timestamp_ms, CANNetworkConfiguration::get_minimum_time_between_transport_protocol_bam_frames())))
-					{
-						std::uint8_t dataBuffer[CAN_DATA_LENGTH];
-
-						// Try and send packets
-						for (std::uint8_t i = session->lastPacketNumber; i < session->packetCount; i++)
+						// Use byte-by-byte for small copies (better for tiny data)
+						for (std::size_t i = 0; i < bytes_to_copy; i++)
 						{
-							dataBuffer[0] = (session->processedPacketsThisSession + 1);
-
-							if (nullptr != session->frameChunkCallback)
-							{
-								// Use the callback to get this frame's data
-								std::uint8_t callbackBuffer[7] = {
-									0xFF,
-									0xFF,
-									0xFF,
-									0xFF,
-									0xFF,
-									0xFF,
-									0xFF
-								};
-								std::uint16_t numberBytesLeft = (session->sessionMessage.get_data_length() - (PROTOCOL_BYTES_PER_FRAME * session->processedPacketsThisSession));
-
-								if (numberBytesLeft > PROTOCOL_BYTES_PER_FRAME)
-								{
-									numberBytesLeft = PROTOCOL_BYTES_PER_FRAME;
-								}
-
-								bool callbackSuccessful = session->frameChunkCallback(dataBuffer[0], (PROTOCOL_BYTES_PER_FRAME * session->processedPacketsThisSession), numberBytesLeft, callbackBuffer, session->parent);
-
-								if (callbackSuccessful)
-								{
-									for (std::uint8_t j = 0; j < PROTOCOL_BYTES_PER_FRAME; j++)
-									{
-										dataBuffer[1 + j] = callbackBuffer[j];
-									}
-								}
-								else
-								{
-									abort_session(session, ConnectionAbortReason::AnyOtherError);
-									close_session(session, false);
-									sessionStillValid = false;
-									break;
-								}
-							}
-							else
-							{
-								// Use the data buffer to get the data for this frame
-								for (std::uint8_t j = 0; j < PROTOCOL_BYTES_PER_FRAME; j++)
-								{
-									std::uint32_t index = (j + (PROTOCOL_BYTES_PER_FRAME * session->processedPacketsThisSession));
-									if (index < session->sessionMessage.get_data_length())
-									{
-										dataBuffer[1 + j] = session->sessionMessage.get_data()[j + (PROTOCOL_BYTES_PER_FRAME * session->processedPacketsThisSession)];
-									}
-									else
-									{
-										dataBuffer[1 + j] = 0xFF;
-									}
-								}
-							}
-
-							if (CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolData),
-							                                                   dataBuffer,
-							                                                   CAN_DATA_LENGTH,
-							                                                   reinterpret_cast<InternalControlFunction *>(session->sessionMessage.get_source_control_function()),
-							                                                   session->sessionMessage.get_destination_control_function(),
-							                                                   CANIdentifier::CANPriority::PriorityLowest7))
-							{
-								session->lastPacketNumber++;
-								session->processedPacketsThisSession++;
-								session->timestamp_ms = SystemTiming::get_timestamp_ms();
-
-								if (nullptr == session->sessionMessage.get_destination_control_function())
-								{
-									// Need to wait for the frame delay time before continuing BAM session
-									break;
-								}
-							}
-							else
-							{
-								// Process more next time protocol is updated
-								break;
-							}
-						}
-					}
-
-					if (sessionStillValid)
-					{
-						if ((session->lastPacketNumber == (session->packetCount)) &&
-						    (session->sessionMessage.get_data_length() <= (PROTOCOL_BYTES_PER_FRAME * session->processedPacketsThisSession)))
-						{
-							if (nullptr == session->sessionMessage.get_destination_control_function())
-							{
-								// BAM is complete
-								close_session(session, true);
-							}
-							else
-							{
-								set_state(session, StateMachineState::WaitForEndOfMessageAcknowledge);
-								session->timestamp_ms = SystemTiming::get_timestamp_ms();
-							}
-						}
-						else if (session->lastPacketNumber == session->packetCount)
-						{
-							set_state(session, StateMachineState::WaitForClearToSend);
-							session->timestamp_ms = SystemTiming::get_timestamp_ms();
-						}
-					}
-				}
-				break;
-
-				case StateMachineState::RxDataSession:
-				{
-					if (nullptr == session->sessionMessage.get_destination_control_function())
-					{
-						// BAM Timeout check
-						if (SystemTiming::time_expired_ms(session->timestamp_ms, T1_TIMEOUT_MS))
-						{
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: BAM Rx Timeout");
-							close_session(session, false);
+							data[currentDataIndex + i] = message.get_data().data()[1 + i];
 						}
 					}
 					else
 					{
-						// CM TP Timeout check
-						if (SystemTiming::time_expired_ms(session->timestamp_ms, MESSAGE_TR_TIMEOUT_MS))
-						{
-							CANStackLogger::CAN_stack_log(CANStackLogger::LoggingLevel::Error, "[TP]: CM Rx Timeout");
-							abort_session(session, ConnectionAbortReason::Timeout);
-							close_session(session, false);
-						}
+						// Use memcpy for larger copies (better for bulk data)
+						memcpy(&data[currentDataIndex], message.get_data().data() + 1, bytes_to_copy);
 					}
 				}
+
+				if (0 == currentDataIndex)
+				{
+					session->set_first_data_byte(message.get_data().data()[1]);
+				}
+
+				session->set_last_sequency_number(sequenceNumber);
+				if (session->get_number_of_remaining_packets() == 0)
+				{
+					// Send End of Message Acknowledgement for sessions with specific destination only
+					const bool isAcknowledged = message.is_broadcast() || send_end_of_session_acknowledgement(session);
+					if (!isAcknowledged)
+					{
+						// Set before the delivery, so that a slow callback counts towards the timeout
+						session->set_state(StateMachineState::SendEndOfMessageAcknowledge);
+					}
+
+					// Construct the completed message
+					CANIdentifier identifier(CANIdentifier::Type::Extended,
+					                         session->get_parameter_group_number(),
+					                         CANIdentifier::CANPriority::PriorityDefault6,
+					                         session->is_broadcast() ? CANIdentifier::GLOBAL_ADDRESS : destination->get_address(),
+					                         source->get_address());
+					CANMessage completedMessage(CANMessage::Type::Receive,
+					                            identifier,
+					                            std::move(data),
+					                            source,
+					                            destination,
+					                            message.get_can_port_index(),
+					                            message.get_timestamp_us());
+
+					canMessageReceivedCallback(completedMessage);
+					if (isAcknowledged)
+					{
+						close_session(session, true);
+					}
+					LOG_DEBUG("[TP]: Completed rx session for 0x%05X from %hu", session->get_parameter_group_number(), source->get_address());
+				}
+				else if (session->get_cts_number_of_packets_remaining() == 0)
+				{
+					session->set_state(StateMachineState::SendClearToSend);
+					update_state_machine(session);
+				}
+			}
+			else
+			{
+				LOG_ERROR("[TP]: Aborting rx session for 0x%05X due to bad sequence number", session->get_parameter_group_number());
+				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
+			}
+		}
+		else if (!message.is_broadcast())
+		{
+			LOG_WARNING("[TP]: Received a Data Transfer message from %hu with no matching session, ignoring...", source->get_address());
+		}
+	}
+
+	void TransportProtocolManager::process_message(const CANMessage &message)
+	{
+		// Connections between other control functions go to TransportProtocolSniffer, since this state machine would answer them
+		if (message.has_valid_source_control_function() && (message.is_destination_our_device() || message.is_broadcast()))
+		{
+			switch (message.get_identifier().get_parameter_group_number())
+			{
+				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement):
+				{
+					process_connection_management_message(message);
+				}
 				break;
+
+				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolDataTransfer):
+				{
+					process_data_transfer_message(message);
+				}
+				break;
+
+				default:
+					break;
 			}
 		}
 	}
 
+	bool TransportProtocolManager::protocol_transmit_message(std::uint32_t parameterGroupNumber,
+	                                                         std::unique_ptr<CANMessageData> &data,
+	                                                         std::shared_ptr<ControlFunction> source,
+	                                                         std::shared_ptr<ControlFunction> destination,
+	                                                         TransmitCompleteCallback sessionCompleteCallback,
+	                                                         void *parentPointer)
+	{
+		// Return false early if we can't send the message
+		if ((nullptr == data) || (data->size() <= CAN_DATA_LENGTH) || (data->size() > MAX_PROTOCOL_DATA_LENGTH))
+		{
+			// Invalid message length
+			return false;
+		}
+		else if ((nullptr == source) || (!source->get_address_valid()) || has_session(source, destination))
+		{
+			return false;
+		}
+
+		// We can handle this message! If we only have a view of the data, let's clone the data,
+		// so we don't have to worry about it being deleted.
+		data = data->copy_if_not_owned(std::move(data));
+		auto dataLength = static_cast<std::uint16_t>(data->size());
+
+		auto session = std::make_shared<TransportProtocolSession>(TransportProtocolSession::Direction::Transmit,
+		                                                          std::move(data),
+		                                                          parameterGroupNumber,
+		                                                          dataLength,
+		                                                          configuration->get_number_of_packets_per_cts_message(),
+		                                                          source,
+		                                                          destination,
+		                                                          sessionCompleteCallback,
+		                                                          parentPointer);
+
+		if (session->is_broadcast())
+		{
+			// Broadcast message
+			session->set_state(StateMachineState::SendBroadcastAnnounce);
+			LOG_DEBUG("[TP]: New broadcast tx session for 0x%05X. Source: %hu",
+			          parameterGroupNumber,
+			          source->get_address());
+		}
+		else
+		{
+			// Destination specific message
+			session->set_state(StateMachineState::SendRequestToSend);
+			LOG_DEBUG("[TP]: New tx session for 0x%05X. Source: %hu, destination: %hu",
+			          parameterGroupNumber,
+			          source->get_address(),
+			          destination->get_address());
+		}
+
+		{
+			LOCK_GUARD(Mutex, activeSessionsMutex);
+			activeSessions.push_back(session);
+		}
+
+		update_state_machine(session);
+		return true;
+	}
+
+	void TransportProtocolManager::update()
+	{
+		for (auto &session : get_sessions())
+		{
+			if (!session->get_source()->get_address_valid())
+			{
+				LOG_WARNING("[TP]: Closing active session as the source control function is no longer valid");
+				close_session(session, false);
+			}
+			else if (!session->is_broadcast() && !session->get_destination()->get_address_valid())
+			{
+				LOG_WARNING("[TP]: Closing active session as the destination control function is no longer valid");
+				close_session(session, false);
+			}
+			else if (StateMachineState::None != session->state)
+			{
+				update_state_machine(session);
+			}
+		}
+	}
+
+	void TransportProtocolManager::send_data_transfer_packets(const std::shared_ptr<TransportProtocolSession> &session)
+	{
+		std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
+		std::uint8_t framesToSend = session->get_cts_number_of_packets_remaining();
+		if (session->is_broadcast())
+		{
+			framesToSend = 1;
+		}
+		else if (framesToSend > configuration->get_max_number_of_network_manager_protocol_frames_per_update())
+		{
+			framesToSend = configuration->get_max_number_of_network_manager_protocol_frames_per_update();
+		}
+
+		// Try and send packets
+		for (std::uint8_t i = 0; i < framesToSend; i++)
+		{
+			buffer[0] = session->get_last_sequence_number() + 1;
+
+			std::uint16_t dataOffset = session->get_last_packet_number() * PROTOCOL_BYTES_PER_FRAME;
+			for (std::uint8_t j = 0; j < PROTOCOL_BYTES_PER_FRAME; j++)
+			{
+				std::uint16_t index = dataOffset + j;
+				if (index < session->get_message_length())
+				{
+					buffer[1 + j] = session->get_data().get_byte(index);
+				}
+				else
+				{
+					buffer[1 + j] = 0xFF;
+				}
+			}
+
+			if (sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolDataTransfer),
+			                         CANDataSpan(buffer.data(), buffer.size()),
+			                         std::static_pointer_cast<InternalControlFunction>(session->get_source()),
+			                         session->get_destination(),
+			                         CANIdentifier::CANPriority::PriorityLowest7))
+			{
+				session->set_last_sequency_number(session->get_last_sequence_number() + 1);
+				session->update_highest_packet_number();
+			}
+			else
+			{
+				// Process more next time protocol is updated
+				break;
+			}
+		}
+
+		if (session->get_number_of_remaining_packets() == 0)
+		{
+			if (session->is_broadcast())
+			{
+				LOG_DEBUG("[TP]: Completed broadcast tx session for 0x%05X", session->get_parameter_group_number());
+				close_session(session, true);
+			}
+			else
+			{
+				session->set_state(StateMachineState::WaitForEndOfMessageAcknowledge);
+			}
+		}
+		else if ((session->get_cts_number_of_packets_remaining() == 0) && !session->is_broadcast())
+		{
+			session->set_state((session->get_highest_packet_number() == session->get_total_number_of_packets()) ? StateMachineState::WaitForEndOfMessageAcknowledge : StateMachineState::WaitForClearToSend);
+		}
+	}
+
+	void TransportProtocolManager::update_state_machine(std::shared_ptr<TransportProtocolSession> &session)
+	{
+		switch (session->state)
+		{
+			case StateMachineState::None:
+				break;
+
+			case StateMachineState::SendBroadcastAnnounce:
+			{
+				// Checked again and sent under the lock: a session's first frame can be sent by the
+				// thread that started the transmit and by update() on the stack's thread at once,
+				// and only one of them may send it.
+				LOCK_GUARD(Mutex, activeSessionsMutex);
+				if ((StateMachineState::SendBroadcastAnnounce == session->state) && send_broadcast_announce_message(session))
+				{
+					session->set_state(StateMachineState::SendDataTransferPackets);
+				}
+			}
+			break;
+
+			case StateMachineState::SendRequestToSend:
+			{
+				// As above: only one thread sends the RTS.
+				LOCK_GUARD(Mutex, activeSessionsMutex);
+				if ((StateMachineState::SendRequestToSend == session->state) && send_request_to_send(session))
+				{
+					session->set_state(StateMachineState::WaitForClearToSend);
+				}
+			}
+			break;
+
+			case StateMachineState::WaitForClearToSend:
+			{
+				if (session->get_connection_on_hold())
+				{
+					// On hold the receiver has to repeat the hold CTS within T4 (ISO 11783-3), otherwise we abort with a timeout
+					if (session->get_time_since_last_update() > T4_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout tx session for 0x%05X (connection on hold)", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected CTS)", session->get_parameter_group_number());
+					if (session->get_cts_number_of_packets() > 0)
+					{
+						// A connection is only considered established if we've received at least one CTS before
+						// And we can only abort a connection if it's considered established
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+					else
+					{
+						close_session(session, false);
+					}
+				}
+			}
+			break;
+
+			case StateMachineState::SendClearToSend:
+			{
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[TP]: Timeout rx session for 0x%05X (could not send CTS)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_clear_to_send(session))
+				{
+					session->set_state(StateMachineState::WaitForDataTransferPacket);
+				}
+			}
+			break;
+
+			case StateMachineState::SendDataTransferPackets:
+			{
+				if (session->is_broadcast() && (session->get_time_since_last_update() < configuration->get_minimum_time_between_transport_protocol_bam_frames()))
+				{
+					// Need to wait before sending the next data frame of the broadcast session
+				}
+				else
+				{
+					send_data_transfer_packets(session);
+				}
+			}
+			break;
+
+			case StateMachineState::WaitForDataTransferPacket:
+			{
+				if (session->is_broadcast())
+				{
+					// Broadcast message timeout check
+					if (session->get_time_since_last_update() > T1_TIMEOUT_MS)
+					{
+						LOG_WARNING("[TP]: Broadcast rx session timeout");
+						close_session(session, false);
+					}
+				}
+				else if (session->get_cts_number_of_packets_remaining() == session->get_cts_number_of_packets())
+				{
+					// Waiting to receive the first data frame after CTS
+					if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout for destination-specific rx session (expected first data frame)");
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else
+				{
+					// Waiting on sequential data frames
+					if (session->get_time_since_last_update() > T1_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout for destination-specific rx session (expected sequential data frame)");
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+			}
+			break;
+
+			case StateMachineState::WaitForEndOfMessageAcknowledge:
+			{
+				if (session->get_connection_on_hold())
+				{
+					// A hold CTS after the last packet: the receiver has to repeat it or send the EOMA within T4
+					if (session->get_time_since_last_update() > T4_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout tx session for 0x%05X (connection on hold, expected EOMA)", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+			}
+			break;
+
+			case StateMachineState::SendEndOfMessageAcknowledge:
+			{
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[TP]: Timeout rx session for 0x%05X (could not send EOMA)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_end_of_session_acknowledgement(session))
+				{
+					close_session(session, true);
+				}
+			}
+			break;
+		}
+	}
+
+	bool TransportProtocolManager::abort_session(const std::shared_ptr<TransportProtocolSession> &session, ConnectionAbortReason reason)
+	{
+		bool retVal = false;
+		std::shared_ptr<InternalControlFunction> myControlFunction;
+		std::shared_ptr<ControlFunction> partnerControlFunction;
+		ConnectionAbortSenderRole role;
+		if (TransportProtocolSession::Direction::Transmit == session->get_direction())
+		{
+			myControlFunction = std::static_pointer_cast<InternalControlFunction>(session->get_source());
+			partnerControlFunction = session->get_destination();
+			role = ConnectionAbortSenderRole::Originator;
+		}
+		else
+		{
+			myControlFunction = std::static_pointer_cast<InternalControlFunction>(session->get_destination());
+			partnerControlFunction = session->get_source();
+			role = ConnectionAbortSenderRole::Receiver;
+		}
+
+		if ((nullptr != myControlFunction) && (nullptr != partnerControlFunction))
+		{
+			retVal = send_abort(myControlFunction, partnerControlFunction, session->get_parameter_group_number(), reason, role);
+		}
+		close_session(session, false);
+		return retVal;
+	}
+
+	bool TransportProtocolManager::send_abort(std::shared_ptr<InternalControlFunction> sender,
+	                                          std::shared_ptr<ControlFunction> receiver,
+	                                          std::uint32_t parameterGroupNumber,
+	                                          ConnectionAbortReason reason,
+	                                          ConnectionAbortSenderRole role) const
+	{
+		// ISO 11783-3:2026 5.9.4.5: byte 3 holds the role in bits 1 to 2, and the reserved bits 3 to 8 are sent as 1
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+			CONNECTION_ABORT_MULTIPLEXOR,
+			static_cast<std::uint8_t>(reason),
+			static_cast<std::uint8_t>(0xFC | static_cast<std::uint8_t>(role)),
+			0xFF,
+			0xFF,
+			static_cast<std::uint8_t>(parameterGroupNumber & 0xFF),
+			static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF),
+			static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF)
+		};
+		return sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		                            CANDataSpan(buffer.data(), buffer.size()),
+		                            sender,
+		                            receiver,
+		                            CANIdentifier::CANPriority::PriorityLowest7);
+	}
+
+	void TransportProtocolManager::close_session(const std::shared_ptr<TransportProtocolSession> &session, bool successful)
+	{
+		session->complete(successful);
+
+		LOCK_GUARD(Mutex, activeSessionsMutex);
+		auto sessionLocation = std::find(activeSessions.begin(), activeSessions.end(), session);
+		if (activeSessions.end() != sessionLocation)
+		{
+			activeSessions.erase(sessionLocation);
+			LOG_DEBUG("[TP]: Session Closed");
+		}
+	}
+
+	bool TransportProtocolManager::send_broadcast_announce_message(const std::shared_ptr<TransportProtocolSession> &session) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+			BROADCAST_ANNOUNCE_MESSAGE_MULTIPLEXOR,
+			static_cast<std::uint8_t>(session->get_message_length() & 0xFF),
+			static_cast<std::uint8_t>((session->get_message_length() >> 8) & 0xFF),
+			session->get_total_number_of_packets(),
+			0xFF,
+			static_cast<std::uint8_t>(session->get_parameter_group_number() & 0xFF),
+			static_cast<std::uint8_t>((session->get_parameter_group_number() >> 8) & 0xFF),
+			static_cast<std::uint8_t>((session->get_parameter_group_number() >> 16) & 0xFF)
+		};
+		return sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		                            CANDataSpan(buffer.data(), buffer.size()),
+		                            std::static_pointer_cast<InternalControlFunction>(session->get_source()),
+		                            nullptr,
+		                            CANIdentifier::CANPriority::PriorityLowest7);
+	}
+
+	bool TransportProtocolManager::send_request_to_send(const std::shared_ptr<TransportProtocolSession> &session) const
+	{
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+			REQUEST_TO_SEND_MULTIPLEXOR,
+			static_cast<std::uint8_t>(session->get_message_length() & 0xFF),
+			static_cast<std::uint8_t>((session->get_message_length() >> 8) & 0xFF),
+			session->get_total_number_of_packets(),
+			session->get_rts_number_of_packet_limit(),
+			static_cast<std::uint8_t>(session->get_parameter_group_number() & 0xFF),
+			static_cast<std::uint8_t>((session->get_parameter_group_number() >> 8) & 0xFF),
+			static_cast<std::uint8_t>((session->get_parameter_group_number() >> 16) & 0xFF)
+		};
+		return sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		                            CANDataSpan(buffer.data(), buffer.size()),
+		                            std::static_pointer_cast<InternalControlFunction>(session->get_source()),
+		                            session->get_destination(),
+		                            CANIdentifier::CANPriority::PriorityLowest7);
+	}
+
+	bool TransportProtocolManager::send_clear_to_send(const std::shared_ptr<TransportProtocolSession> &session) const
+	{
+		bool retVal = false;
+
+		std::uint8_t packetsThisSegment = session->get_number_of_remaining_packets();
+		if (packetsThisSegment > session->get_rts_number_of_packet_limit())
+		{
+			packetsThisSegment = session->get_rts_number_of_packet_limit();
+		}
+		else if (packetsThisSegment > 16)
+		{
+			//! @todo apply CTS number of packets recommendation of 16 via a configuration option
+			packetsThisSegment = 16;
+		}
+
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+			CLEAR_TO_SEND_MULTIPLEXOR,
+			packetsThisSegment,
+			static_cast<std::uint8_t>(session->get_last_packet_number() + 1),
+			0xFF,
+			0xFF,
+			static_cast<std::uint8_t>(session->get_parameter_group_number() & 0xFF),
+			static_cast<std::uint8_t>((session->get_parameter_group_number() >> 8) & 0xFF),
+			static_cast<std::uint8_t>((session->get_parameter_group_number() >> 16) & 0xFF)
+		};
+		retVal = sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		                              CANDataSpan(buffer.data(), buffer.size()),
+		                              std::static_pointer_cast<InternalControlFunction>(session->get_destination()), // Since we're the receiving side, we are the destination of the session
+		                              session->get_source(),
+		                              CANIdentifier::CANPriority::PriorityLowest7);
+		if (retVal)
+		{
+			session->set_cts_number_of_packets(packetsThisSegment);
+			session->set_acknowledged_packet_number(session->get_last_packet_number());
+		}
+		return retVal;
+	}
+
+	bool TransportProtocolManager::send_end_of_session_acknowledgement(const std::shared_ptr<TransportProtocolSession> &session) const
+	{
+		std::uint32_t messageLength = session->get_message_length();
+		std::uint32_t parameterGroupNumber = session->get_parameter_group_number();
+
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+			END_OF_MESSAGE_ACKNOWLEDGE_MULTIPLEXOR,
+			static_cast<std::uint8_t>(messageLength & 0xFF),
+			static_cast<std::uint8_t>((messageLength >> 8) & 0xFF),
+			session->get_total_number_of_packets(),
+			0xFF,
+			static_cast<std::uint8_t>(parameterGroupNumber & 0xFF),
+			static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF),
+			static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF),
+		};
+
+		return sendCANFrameCallback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::TransportProtocolConnectionManagement),
+		                            CANDataSpan(buffer.data(), buffer.size()),
+		                            std::static_pointer_cast<InternalControlFunction>(session->get_destination()), // Since we're the receiving side, we are the destination of the session
+
+		                            session->get_source(),
+		                            CANIdentifier::CANPriority::PriorityLowest7);
+	}
+
+	bool TransportProtocolManager::has_session(std::shared_ptr<ControlFunction> source, std::shared_ptr<ControlFunction> destination)
+	{
+		LOCK_GUARD(Mutex, activeSessionsMutex);
+		return std::any_of(activeSessions.begin(), activeSessions.end(), [&](const std::shared_ptr<TransportProtocolManager::TransportProtocolSession> &session) {
+			return session->matches(source, destination);
+		});
+	}
+
+	std::shared_ptr<TransportProtocolManager::TransportProtocolSession> TransportProtocolManager::get_session(std::shared_ptr<ControlFunction> source,
+	                                                                                                          std::shared_ptr<ControlFunction> destination)
+	{
+		LOCK_GUARD(Mutex, activeSessionsMutex);
+		auto result = std::find_if(activeSessions.begin(), activeSessions.end(), [&](const std::shared_ptr<TransportProtocolManager::TransportProtocolSession> &session) {
+			return session->matches(source, destination);
+		});
+		return (activeSessions.end() != result) ? (*result) : nullptr;
+	}
+
+	std::size_t TransportProtocolManager::get_sessions_count() const
+	{
+		LOCK_GUARD(Mutex, activeSessionsMutex);
+		return activeSessions.size();
+	}
+
+	std::vector<std::shared_ptr<TransportProtocolManager::TransportProtocolSession>> TransportProtocolManager::get_sessions() const
+	{
+		LOCK_GUARD(Mutex, activeSessionsMutex);
+		return activeSessions;
+	}
 }

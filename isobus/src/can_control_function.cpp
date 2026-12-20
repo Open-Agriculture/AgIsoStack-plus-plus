@@ -3,28 +3,24 @@
 ///
 /// @brief Defines a base class to represent a generic ISOBUS control function.
 /// @author Adrian Del Grosso
+/// @author Daan Steenbergen
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2022 The Open-Agriculture Developers
 //================================================================================================
 
 #include "isobus/isobus/can_control_function.hpp"
 
 #include "isobus/isobus/can_constants.hpp"
 
+#include <string>
+
 namespace isobus
 {
-	std::mutex ControlFunction::controlFunctionProcessingMutex;
-
-	ControlFunction::ControlFunction(NAME NAMEValue, std::uint8_t addressValue, std::uint8_t CANPort) :
+	isobus::ControlFunction::ControlFunction(NAME NAMEValue, std::uint8_t addressValue, std::uint8_t CANPort, Type type) :
+	  controlFunctionType(type),
 	  controlFunctionNAME(NAMEValue),
-	  controlFunctionType(Type::External),
 	  address(addressValue),
 	  canPortIndex(CANPort)
-
-	{
-	}
-
-	ControlFunction::~ControlFunction()
 	{
 	}
 
@@ -51,6 +47,21 @@ namespace isobus
 	ControlFunction::Type ControlFunction::get_type() const
 	{
 		return controlFunctionType;
+	}
+
+	std::string ControlFunction::get_type_string() const
+	{
+		switch (controlFunctionType)
+		{
+			case Type::Internal:
+				return "Internal";
+			case Type::External:
+				return "External";
+			case Type::Partnered:
+				return "Partnered";
+			default:
+				return "Unknown";
+		}
 	}
 
 } // namespace isobus

@@ -5,7 +5,7 @@
 /// values that are encoded inside, along with some helpful constants.
 /// @author Adrian Del Grosso
 ///
-/// @copyright 2022 Adrian Del Grosso
+/// @copyright 2022 The Open-Agriculture Developers
 //================================================================================================
 
 #ifndef CAN_IDENTIFIER_HPP
@@ -24,7 +24,7 @@ namespace isobus
 	{
 	public:
 		/// @brief Defines all the CAN frame priorities that can be encoded in a frame ID
-		enum CANPriority
+		enum class CANPriority
 		{
 			PriorityHighest0 = 0, ///< Highest CAN priority
 			Priority1 = 1, ///< Priority highest - 1
@@ -37,7 +37,7 @@ namespace isobus
 		};
 
 		/// @brief Defines if a frame is a standard (11 bit) or extended (29 bit) ID frame
-		enum Type
+		enum class Type
 		{
 			Standard = 0, ///< Frame is an 11bit ID standard (legacy) message with no PGN and highest priority
 			Extended = 1 ///< Frame is a modern 29 bit ID CAN frame
@@ -59,16 +59,8 @@ namespace isobus
 		              std::uint8_t destinationAddress,
 		              std::uint8_t sourceAddress);
 
-		/// @brief Copy constructor for a CAN Identifier
-		/// @param[in] copiedObject The object to copy
-		CANIdentifier(const CANIdentifier &copiedObject);
-
 		/// @brief Destructor for the CANIdentifier
-		~CANIdentifier();
-
-		/// @brief Assignment operator for a CAN identifier
-		/// @param[in] obj rhs of the operator
-		CANIdentifier &operator=(const CANIdentifier &obj);
+		~CANIdentifier() = default;
 
 		/// @brief Returns the raw encoded ID of the CAN identifier
 		/// @returns The raw encoded ID of the CAN identifier
@@ -107,7 +99,7 @@ namespace isobus
 		static constexpr std::uint32_t BROADCAST_PGN_MASK = 0x0003FFFF; ///< Broadcast PGNs don't mask off the bits used for destination in the PGN
 		static constexpr std::uint32_t DESTINATION_SPECIFIC_PGN_MASK = 0x0003FF00; ///< Destination specific PGNs mask the destination out of the PGN itself
 		static constexpr std::uint32_t PDU2_FORMAT_MASK = 0x00F00000; ///< Mask that denotes the ID as being PDU2 format
-		static constexpr std::uint8_t PARAMTER_GROUP_NUMBER_OFFSET = 8; ///< PGN is offset 8 bits into the ID
+		static constexpr std::uint8_t PARAMETER_GROUP_NUMBER_OFFSET = 8; ///< PGN is offset 8 bits into the ID
 		static constexpr std::uint8_t PRIORITY_DATA_BIT_OFFSET = 26; ///< Priority is offset 26 bits into the ID
 
 		std::uint32_t m_RawIdentifier; ///< The raw encoded 29 bit ID

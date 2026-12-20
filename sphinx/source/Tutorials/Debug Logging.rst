@@ -43,11 +43,11 @@ Now, we just need to create a static instance of this logger, and tell the CAN s
 
 	isobus::CANStackLogger::set_can_stack_logger_sink(&logger);
 
-	// If you want to change the logging level, you can do so as followed; the default level is INFO.
-	isobus::CANStackLogger::set_log_level(isobus::CANStackLogger::LoggingLevel::DEBUG);
+	// If you want to change the logging level, you can do so as followed; the default level is Info.
+	isobus::CANStackLogger::set_log_level(isobus::CANStackLogger::LoggingLevel::Debug);
 
 The logger must be static or otherwise not go out of scope, as the CAN stack saves a reference to that logger object!
 
 That's all there is to it! Now, when you run your program you should see some logging messages are written to your console.
 
-A full example of this is included with the `VT example program <https://github.com/ad3154/ISO11783-CAN-Stack/blob/main/examples/vt_version_3_object_pool/main.cpp>`_.
+A full example of this is included with the `VT example program <https://github.com/Open-Agriculture/AgIsoStack-plus-plus/blob/main/examples/virtual_terminal/version3_object_pool/main.cpp>`_.

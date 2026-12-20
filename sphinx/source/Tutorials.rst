@@ -10,4 +10,9 @@ Tutorials
    Tutorials/Receiving Messages
    Tutorials/Transport Layer
    Tutorials/Virtual Terminal Basics
+   Tutorials/PGN Requests
    Tutorials/Debug Logging
+   Tutorials/ISOBUS Shortcut Button
+   Tutorials/Task Controller Basics
+   Tutorials/Task Controller Client
+   Tutorials/ESP32 PlatformIO

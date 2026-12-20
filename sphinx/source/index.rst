@@ -1,18 +1,20 @@
 .. ISO 11783 CAN Stack documentation master file
 
 .. image:: ../../docs/images/wideLogoTransparent.png
-  :width: 400
-  :alt: Alternative text
+   :width: 400
+   :alt: Alternative text
 
 .. toctree::
    :titlesonly:
    :maxdepth: 2
    :hidden:
 
+   self
    Concepts
    Installation
+   Developer Guide
    Tutorials
-   API Documentation
+   api/index
    Releases
    License
    FAQ
@@ -20,7 +22,7 @@
 Overview
 ==========
 
-**ISOBUS++ is a free and open source library that provides easy and robust ISO 11783 and J1939 CAN communication functionality using C++**
+**AgIsoStack++ is a free and open source library that provides easy and robust ISO 11783 and J1939 CAN communication functionality using C++**
 
 .. note::
 
@@ -31,14 +33,12 @@ This getting started guide will walk you through getting the CAN stack installed
 Table of Contents:
 -------------------
 
-* :doc:`Concepts <Concepts>`
-* :doc:`Installation <Installation>`
-* :doc:`Tutorials <Tutorials>`
-* :doc:`API Documentation <API Documentation>`
-* :doc:`License <License>`
-* :doc:`FAQ <FAQ>`
+* :doc:`Concepts`
+* :doc:`Installation`
+* :doc:`Developer Guide`
+* :doc:`Tutorials`
+* :doc:`api/index`
+* :doc:`License`
+* :doc:`FAQ`
 
-
-`Visit us on GitHub <https://github.com/ad3154/ISO11783-CAN-Stack>`_
-
-
+`Visit us on GitHub <https://github.com/Open-Agriculture/AgIsoStack-plus-plus>`_
