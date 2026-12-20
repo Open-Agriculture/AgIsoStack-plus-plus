@@ -56,6 +56,17 @@ if("WindowsCandleLight" IN_LIST CAN_DRIVER)
     "candlelight_protocol.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_windows_plugin.hpp")
 endif()
+if("AndroidCandleLight" IN_LIST CAN_DRIVER)
+  if(NOT ANDROID)
+    message(
+      FATAL_ERROR
+        "AndroidCandleLight requires an Android NDK build. Use WindowsCandleLight on Windows, or SocketCAN (gs_usb) on Linux."
+    )
+  endif()
+  list(APPEND HARDWARE_INTEGRATION_SRC "candlelight_android_plugin.cpp"
+       "candlelight_bittiming.hpp" "candlelight_protocol.hpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_android_plugin.hpp")
+endif()
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "pcan_basic_windows_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "pcan_basic_windows_plugin.hpp")
@@ -182,6 +193,26 @@ if("WindowsCandleLight" IN_LIST CAN_DRIVER)
 endif()
 if(WIN32 AND "AX141150" IN_LIST CAN_DRIVER)
   target_link_libraries(HardwareIntegration PRIVATE setupapi)
+endif()
+
+if("AndroidCandleLight" IN_LIST CAN_DRIVER)
+  message(
+    AUTHOR_WARNING
+      "
+      This is not legal advice. The AndroidCandleLight driver links to libusb, which is an LGPL-2.1 library. It is built as the shared library libusb-1.0.so, so an app can ship it next to its own code. Be sure you understand the implications of this before proceeding."
+  )
+  # libusb 1.0.27 or newer, for libusb_init_context() and NO_DEVICE_DISCOVERY
+  include(FetchContent)
+  set(LIBUSB_BUILD_SHARED_LIBS ON)
+  set(LIBUSB_INSTALL_TARGETS OFF)
+  FetchContent_Declare(
+    libusb
+    GIT_REPOSITORY https://github.com/libusb/libusb-cmake.git
+    GIT_TAG v1.0.29-0
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(libusb)
+  # Not part of the installed package, libusb-cmake has no export set
+  target_link_libraries(HardwareIntegration PRIVATE $<BUILD_INTERFACE:usb-1.0>)
 endif()
 
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)
