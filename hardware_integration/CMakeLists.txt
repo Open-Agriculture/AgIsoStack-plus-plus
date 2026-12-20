@@ -46,9 +46,14 @@ if("WindowsCandleLight" IN_LIST CAN_DRIVER)
   if(NOT WIN32)
     message(FATAL_ERROR "WindowsCandleLight requires Windows and WinUSB")
   endif()
-  list(APPEND HARDWARE_INTEGRATION_SRC "candlelight_windows_plugin.cpp"
-       "candlelight_bittiming.hpp" "candlelight_device_list.hpp"
-       "candlelight_overlapped.hpp")
+  list(
+    APPEND
+    HARDWARE_INTEGRATION_SRC
+    "candlelight_windows_plugin.cpp"
+    "candlelight_bittiming.hpp"
+    "candlelight_device_list.hpp"
+    "candlelight_overlapped.hpp"
+    "candlelight_protocol.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_windows_plugin.hpp")
 endif()
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)

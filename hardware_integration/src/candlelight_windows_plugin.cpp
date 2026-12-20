@@ -17,9 +17,9 @@
 ///    contract, only their direction/type are).
 //================================================================================================
 #include "isobus/hardware_integration/candlelight_windows_plugin.hpp"
-#include "candlelight_bittiming.hpp"
 #include "candlelight_device_list.hpp"
 #include "candlelight_overlapped.hpp"
+#include "candlelight_protocol.hpp"
 
 #include "isobus/isobus/can_stack_logger.hpp"
 
@@ -52,68 +52,27 @@ namespace isobus
 	static constexpr DWORD READ_TIMEOUT_MS = 20;
 	static constexpr DWORD WRITE_TIMEOUT_MS = 100;
 	static constexpr DWORD CONTROL_TIMEOUT_MS = 1000;
-	static constexpr std::uint32_t RX_ECHO_ID = 0xFFFFFFFFu; ///< Marks a frame as "really received", not a TX echo
 
-	// --- Vendor control request numbers (candle_api's candle_ctrl_req.c) ---
-	enum : std::uint8_t
-	{
-		BREQ_HOST_FORMAT = 0,
-		BREQ_BITTIMING = 1,
-		BREQ_MODE = 2,
-		BREQ_BT_CONST = 4,
-		BREQ_DEVICE_CONFIG = 5,
-	};
-	static constexpr std::uint8_t BM_REQUEST_OUT = 0x41; // OUT | VENDOR | INTERFACE
-	static constexpr std::uint8_t BM_REQUEST_IN = 0xC1; // IN  | VENDOR | INTERFACE
-
-	enum : std::uint32_t
-	{
-		MODE_RESET = 0,
-		MODE_START = 1
-	};
-	static constexpr std::uint32_t MODE_FLAG_HW_TIMESTAMP = (1u << 4);
-	static constexpr std::uint32_t FEATURE_HW_TIMESTAMP = (1u << 4);
-	static constexpr std::uint8_t GS_CAN_FLAG_FD = (1u << 1);
-
-#pragma pack(push, 1)
-	struct HostConfig
-	{
-		std::uint32_t byteOrder;
-	};
-	struct DeviceMode
-	{
-		std::uint32_t mode;
-		std::uint32_t flags;
-	};
-	struct DeviceConfig
-	{
-		std::uint8_t reserved1;
-		std::uint8_t reserved2;
-		std::uint8_t reserved3;
-		std::uint8_t interfaceCount; ///< The number of CAN channels minus one
-		std::uint32_t softwareVersion;
-		std::uint32_t hardwareVersion;
-	};
 	using detail::BitTiming;
 	using detail::BitTimingConst;
-	/// The 24 byte frame exchanged on the bulk endpoints (20 byte base "host frame" + 4 byte hardware timestamp)
-	struct HostFrame
-	{
-		std::uint32_t echoID;
-		std::uint32_t canID;
-		std::uint8_t canDLC;
-		std::uint8_t channel;
-		std::uint8_t flags;
-		std::uint8_t reserved;
-		std::uint8_t data[8];
-		std::uint32_t timestampUs;
-	};
-#pragma pack(pop)
-	static_assert(sizeof(HostFrame) == 24, "HostFrame must match the wire layout exactly");
-
-	static constexpr std::uint32_t ID_FLAG_EXTENDED = 0x80000000u;
-	static constexpr std::uint32_t ID_FLAG_RTR = 0x40000000u;
-	static constexpr std::uint32_t ID_FLAG_ERR = 0x20000000u;
+	using detail::BM_REQUEST_IN;
+	using detail::BM_REQUEST_OUT;
+	using detail::BREQ_BITTIMING;
+	using detail::BREQ_BT_CONST;
+	using detail::BREQ_DEVICE_CONFIG;
+	using detail::BREQ_HOST_FORMAT;
+	using detail::BREQ_MODE;
+	using detail::DeviceConfig;
+	using detail::DeviceMode;
+	using detail::FEATURE_HW_TIMESTAMP;
+	using detail::HostConfig;
+	using detail::HostFrame;
+	using detail::HostFrameKind;
+	using detail::ID_FLAG_ERR;
+	using detail::MODE_FLAG_HW_TIMESTAMP;
+	using detail::MODE_RESET;
+	using detail::MODE_START;
+	using detail::RX_ECHO_ID;
 
 	struct CandleLightWindowsPlugin::Impl
 	{
@@ -316,7 +275,6 @@ namespace isobus
 		/// @details Host frames may contain 20-24 bytes; absent timestamp bytes are zeroed.
 		bool fill_rx(HostFrame &frame)
 		{
-			static constexpr std::size_t MIN_FRAME_SIZE = sizeof(HostFrame) - sizeof(frame.timestampUs);
 			DWORD received = 0;
 			if (!readPending)
 			{
@@ -363,14 +321,7 @@ namespace isobus
 				LOG_DEBUG("%s", dump.str().c_str());
 			}
 
-			if (received < MIN_FRAME_SIZE)
-			{
-				return false; // Too short to be a real frame; discard rather than read past what arrived
-			}
-
-			frame = HostFrame{}; // Zero first, so a missing timestamp trailer reads back as 0, not garbage
-			std::memcpy(&frame, readBuffer, (received < sizeof(HostFrame)) ? received : sizeof(HostFrame));
-			return true;
+			return detail::read_host_frame(readBuffer, received, frame);
 		}
 
 		/// Enabled by CANDLELIGHT_RAW_DUMP in open(); raw reads use the stack debug logger.
@@ -572,7 +523,9 @@ namespace isobus
 				return false;
 			}
 
-			if (RX_ECHO_ID != frame.echoID)
+			const HostFrameKind kind = detail::decode_host_frame(frame, channel, canFrame);
+
+			if (HostFrameKind::Echo == kind)
 			{
 				if (impl->debugRawDump)
 				{
@@ -581,7 +534,7 @@ namespace isobus
 				continue; // This is a TX-confirmation echo of our own earlier write_frame(), not incoming data
 			}
 
-			if (0 != (frame.canID & ID_FLAG_ERR))
+			if (HostFrameKind::Error == kind)
 			{
 				// This is a CAN controller error report (bus-off, no-ACK, arbitration loss, etc.),
 				// not a real received message -- AgIsoStack has no concept of an "error frame", so
@@ -597,18 +550,10 @@ namespace isobus
 			}
 
 			// The stack accepts classic data frames only, from this adapter channel.
-			if ((frame.channel != channel) || (frame.canID & ID_FLAG_RTR) ||
-			    (frame.flags & GS_CAN_FLAG_FD) || (frame.canDLC > 8))
+			if (HostFrameKind::Data != kind)
 			{
 				continue;
 			}
-			canFrame = {};
-			canFrame.identifier = frame.canID & 0x1FFFFFFFu;
-			canFrame.isExtendedFrame = (0 != (frame.canID & ID_FLAG_EXTENDED));
-			canFrame.dataLength = frame.canDLC;
-			std::memcpy(canFrame.data, frame.data, canFrame.dataLength);
-			canFrame.channel = frame.channel;
-			canFrame.timestamp_us = frame.timestampUs;
 			return true;
 		}
 		return false;
@@ -621,21 +566,16 @@ namespace isobus
 			return false;
 		}
 
-		if ((canFrame.dataLength > 8) ||
-		    (canFrame.identifier > (canFrame.isExtendedFrame ? 0x1FFFFFFFu : 0x7FFu)))
+		HostFrame frame;
+		if (!detail::encode_host_frame(canFrame, channel, frame))
 		{
 			return false;
 		}
-		HostFrame frame = {};
 		frame.echoID = impl->nextEchoId.fetch_add(1);
 		if (RX_ECHO_ID == frame.echoID)
 		{
 			frame.echoID = impl->nextEchoId.fetch_add(1); // Skip the one reserved value, extremely rare
 		}
-		frame.canID = (canFrame.identifier & 0x1FFFFFFFu) | (canFrame.isExtendedFrame ? ID_FLAG_EXTENDED : 0u);
-		frame.canDLC = canFrame.dataLength;
-		frame.channel = channel;
-		std::memcpy(frame.data, canFrame.data, frame.canDLC);
 
 		DWORD written = 0;
 		OVERLAPPED overlapped = {};
