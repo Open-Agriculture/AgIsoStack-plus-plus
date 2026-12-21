@@ -105,6 +105,12 @@ std::shared_ptr<isobus::CANHardwarePlugin> CANDriverFactory::create(const std::s
 		canDriver = std::make_shared<isobus::ProemionCANLinkInterface>(interfaceName);
 #endif
 	}
+	else if (driver == "ax141150")
+	{
+#if defined(ISOBUS_AX141150_AVAILABLE)
+		canDriver = std::make_shared<isobus::AX141150Plugin>(interfaceName);
+#endif
+	}
 
 	if (nullptr == canDriver)
 	{
@@ -176,5 +182,8 @@ void CANDriverFactory::printAvailableDriverList()
 #endif
 #if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
 	std::cout << " * proemion  - driver for Proemion CANlink WiFi-CAN devices over TCP, --interface <IP>[:<port>]" << std::endl;
+#endif
+#if defined(ISOBUS_AX141150_AVAILABLE)
+	std::cout << " * ax141150  - Axiomatic AX141150 Bluetooth converter, the interface is its serial port or Bluetooth address" << std::endl;
 #endif
 }
