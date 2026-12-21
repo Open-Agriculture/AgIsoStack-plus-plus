@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 #include <thread>
@@ -544,43 +545,51 @@ namespace isobus
 	void TaskControllerClient::update()
 	{
 		const std::uint32_t run = runNumber; // An error found below stops this run only (request_termination())
-		DeviceDescriptorObjectPool *pool = nullptr;
 
-		// Check if we need to check all default process data requests before proceeding to queue/state processing.
 		if (shouldProcessAllDefaultProcessDataRequests)
 		{
 			shouldProcessAllDefaultProcessDataRequests = false;
 
 			std::vector<DefaultProcessDataRequestCallbackInfo> defaultCallbacks;
+			std::shared_ptr<DeviceDescriptorObjectPool> pool;
+			std::shared_ptr<std::vector<std::uint8_t>> vectorDDOP;
+			const std::uint8_t *binaryDDOP = nullptr;
+			std::uint32_t binaryDDOPSize_bytes = 0;
 			{
 				LOCK_GUARD(Mutex, clientMutex);
 				defaultCallbacks = defaultProcessDataRequestedCallbacks;
+
+				if (DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode)
+				{
+					pool = clientDDOP;
+				}
+				else
+				{
+					vectorDDOP = userSuppliedVectorDDOP;
+					binaryDDOP = userSuppliedBinaryDDOP;
+					binaryDDOPSize_bytes = userSuppliedBinaryDDOPSize_bytes;
+				}
 			}
 
-			if (nullptr != clientDDOP)
-			{
-				// Already have a DDOP, so we can process the requests.
-				pool = clientDDOP.get();
-			}
-			else
+			if (nullptr == pool)
 			{
 				// Need to parse the DDOP to know what the default process data is. This could fail if the DDOP is invalid
 				// so if it fails, you need to check your DDOP for issues and the log for [DDOP] events!
-				DeviceDescriptorObjectPool tempPool;
+				auto parsedPool = std::make_shared<DeviceDescriptorObjectPool>();
 				bool poolValid = false;
 
-				if (nullptr != userSuppliedVectorDDOP)
+				if (nullptr != vectorDDOP)
 				{
-					poolValid = tempPool.deserialize_binary_object_pool(userSuppliedVectorDDOP->data(), userSuppliedVectorDDOP->size(), myControlFunction->get_NAME());
+					poolValid = parsedPool->deserialize_binary_object_pool(vectorDDOP->data(), static_cast<std::uint32_t>(vectorDDOP->size()), myControlFunction->get_NAME());
 				}
-				else if (nullptr != userSuppliedBinaryDDOP)
+				else if (nullptr != binaryDDOP)
 				{
-					poolValid = tempPool.deserialize_binary_object_pool(userSuppliedBinaryDDOP, userSuppliedBinaryDDOPSize_bytes, myControlFunction->get_NAME());
+					poolValid = parsedPool->deserialize_binary_object_pool(binaryDDOP, binaryDDOPSize_bytes, myControlFunction->get_NAME());
 				}
 
 				if (poolValid)
 				{
-					pool = &tempPool;
+					pool = parsedPool;
 				}
 				else
 				{
@@ -786,7 +795,14 @@ namespace isobus
 
 			case StateMachineState::ProcessDDOP:
 			{
-				if (DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode)
+				bool poolProcessed = false;
+
+				if (!get_was_ddop_supplied())
+				{
+					LOG_ERROR("[TC]: Cannot proceed with connection to TC because the DDOP is null or empty. TC client will now terminate.");
+					request_termination(run);
+				}
+				else if (DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode)
 				{
 					assert(0 != clientDDOP->size()); // Need to have a valid object pool!
 
@@ -799,7 +815,6 @@ namespace isobus
 
 					if (generatedBinaryDDOP.empty())
 					{
-						// Binary DDOP has not been generated before.
 						if (clientDDOP->generate_binary_object_pool(generatedBinaryDDOP))
 						{
 							process_labels_from_ddop();
@@ -810,8 +825,7 @@ namespace isobus
 								LOG_ERROR("[TC]: You didn't properly update your new DDOP's structure label. ISO11783-10 states that an update to an object pool must include an updated structure label.");
 							}
 							previousStructureLabel = ddopStructureLabel;
-
-							set_state(StateMachineState::RequestStructureLabel);
+							poolProcessed = true;
 						}
 						else
 						{
@@ -822,7 +836,7 @@ namespace isobus
 					else
 					{
 						LOG_DEBUG("[TC]: Using previously generated DDOP binary");
-						set_state(StateMachineState::RequestStructureLabel);
+						poolProcessed = true;
 					}
 				}
 				else
@@ -839,12 +853,23 @@ namespace isobus
 							LOG_ERROR("[TC]: Failed to parse the DDOP. Ensure you provided a valid device object. TC client will now terminate.");
 							request_termination(run);
 						}
+						else
+						{
+							poolProcessed = true;
+						}
 					}
 					else
 					{
 						LOG_DEBUG("[TC]: Reusing previously located device labels.");
+						poolProcessed = true;
 					}
-					set_state(StateMachineState::RequestStructureLabel);
+				}
+
+				if (poolProcessed)
+				{
+					// A replaced pool goes straight to the upload, because the TC deleted the old one already
+					set_state(shouldReuploadAfterDDOPDeletion ? StateMachineState::SendRequestTransferObjectPool : StateMachineState::RequestStructureLabel);
+					shouldReuploadAfterDDOPDeletion = false;
 				}
 			}
 			break;
@@ -948,33 +973,8 @@ namespace isobus
 			case StateMachineState::BeginTransferDDOP:
 			{
 				bool transmitSuccessful = false;
-				std::uint32_t dataLength = 0;
+				const auto dataLength = static_cast<std::uint32_t>(get_binary_ddop().size() + 1); // Account for Mux byte
 
-				switch (ddopUploadMode)
-				{
-					case DDOPUploadType::ProgramaticallyGenerated:
-					{
-						dataLength = static_cast<std::uint32_t>(generatedBinaryDDOP.size() + 1); // Account for Mux byte
-					}
-					break;
-
-					case DDOPUploadType::UserProvidedBinaryPointer:
-					{
-						dataLength = static_cast<std::uint32_t>(userSuppliedBinaryDDOPSize_bytes + 1);
-					}
-					break;
-
-					case DDOPUploadType::UserProvidedVector:
-					{
-						dataLength = static_cast<std::uint32_t>(userSuppliedVectorDDOP->size() + 1);
-					}
-					break;
-
-					default:
-						break;
-				}
-
-				assert(0 != dataLength);
 				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData),
 				                                                                    nullptr,
 				                                                                    dataLength,
@@ -1219,7 +1219,7 @@ namespace isobus
 			          isobus::to_string(static_cast<int>(info.elementNumber)) +
 			          " DDI: " +
 			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is above the raw value: " +
+			          " when it is below the raw value: " +
 			          isobus::to_string(static_cast<int>(info.processDataValue)));
 		}
 		else
@@ -1247,7 +1247,7 @@ namespace isobus
 			          isobus::to_string(static_cast<int>(info.elementNumber)) +
 			          " DDI: " +
 			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is below the raw value: " +
+			          " when it is above the raw value: " +
 			          isobus::to_string(static_cast<int>(info.processDataValue)));
 		}
 		else
@@ -1274,6 +1274,24 @@ namespace isobus
 		measurementMaximumThresholdCommands.clear();
 		measurementOnChangeThresholdCommands.clear();
 		measurementDistanceIntervalCommands.clear();
+	}
+
+	CANDataSpan TaskControllerClient::get_binary_ddop() const
+	{
+		const std::uint8_t *bytes = generatedBinaryDDOP.data();
+		std::size_t size = generatedBinaryDDOP.size();
+
+		if (DDOPUploadType::UserProvidedBinaryPointer == ddopUploadMode)
+		{
+			bytes = userSuppliedBinaryDDOP;
+			size = userSuppliedBinaryDDOPSize_bytes;
+		}
+		else if ((DDOPUploadType::UserProvidedVector == ddopUploadMode) && (nullptr != userSuppliedVectorDDOP))
+		{
+			bytes = userSuppliedVectorDDOP->data();
+			size = userSuppliedVectorDDOP->size();
+		}
+		return CANDataSpan(bytes, size);
 	}
 
 	bool TaskControllerClient::get_was_ddop_supplied() const
@@ -1371,7 +1389,7 @@ namespace isobus
 
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
-					triggerData.processDataValue = settings.enableMinimumWithinThresholdTrigger;
+					triggerData.processDataValue = settings.minimumWithinThreshold;
 					add_measurement_minimum_threshold(triggerData);
 				}
 				else
@@ -1402,9 +1420,7 @@ namespace isobus
 
 	void TaskControllerClient::process_labels_from_ddop()
 	{
-		std::uint32_t currentByteIndex = 0;
-		const std::string DEVICE_TABLE_ID = "DVC";
-		constexpr std::uint8_t DESIGNATOR_BYTE_OFFSET = 5;
+		constexpr std::array<std::uint8_t, 5> DEVICE_OBJECT_START = { 'D', 'V', 'C', 0, 0 }; // The table ID, then object ID 0
 		constexpr std::uint8_t CLIENT_NAME_LENGTH = 8;
 
 		switch (ddopUploadMode)
@@ -1431,76 +1447,38 @@ namespace isobus
 			case DDOPUploadType::UserProvidedBinaryPointer:
 			case DDOPUploadType::UserProvidedVector:
 			{
-				auto getDDOPSize = [this]() {
-					if (ddopUploadMode == DDOPUploadType::UserProvidedBinaryPointer)
-					{
-						return userSuppliedBinaryDDOPSize_bytes;
-					}
-					else
-					{
-						return static_cast<std::uint32_t>(userSuppliedVectorDDOP->size());
-					}
-				};
+				// We don't control the content of this DDOP, and have no assurances that the schema is even valid,
+				// so every length is checked against what is left of the DDOP before it is used.
+				const CANDataSpan binaryDDOP = get_binary_ddop();
+				const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+				constexpr std::uint32_t LABEL_LENGTH = task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
+				bool labelsFound = false;
 
-				auto getDDOPByteAt = [this](std::size_t index) {
-					if (ddopUploadMode == DDOPUploadType::UserProvidedBinaryPointer)
-					{
-						assert(nullptr != userSuppliedBinaryDDOP); // Can't be null!
-
-						// just in case assert is disabled
-						if (nullptr != userSuppliedBinaryDDOP)
-						{
-							return userSuppliedBinaryDDOP[index];
-						}
-						else
-						{
-							return std::uint8_t(0);
-						}
-					}
-					else
-					{
-						return userSuppliedVectorDDOP->at(index);
-					}
-				};
-				// Searching for "DVC"
-				while (currentByteIndex < (getDDOPSize() - DEVICE_TABLE_ID.size()))
+				for (std::uint32_t objectStart = 0; (!labelsFound) && ((objectStart + DEVICE_OBJECT_START.size()) < ddopSize); objectStart++)
 				{
-					if ((DEVICE_TABLE_ID[0] == getDDOPByteAt(currentByteIndex)) &&
-					    (DEVICE_TABLE_ID[1] == getDDOPByteAt(currentByteIndex + 1)) &&
-					    (DEVICE_TABLE_ID[2] == getDDOPByteAt(currentByteIndex + 2)))
+					if (std::equal(DEVICE_OBJECT_START.begin(), DEVICE_OBJECT_START.end(), binaryDDOP.begin() + objectStart))
 					{
-						// We have to do a lot of error checking on the DDOP length
-						// This is because we don't control the content of this DDOP, and have no
-						// assurances that the schema is even valid
+						std::uint32_t index = objectStart + static_cast<std::uint32_t>(DEVICE_OBJECT_START.size());
+						index += binaryDDOP[index] + 1; // Designator
+						labelsFound = (index < ddopSize);
 
-						assert((currentByteIndex + DESIGNATOR_BYTE_OFFSET) < getDDOPSize()); // Not enough bytes to read the designator length
-						currentByteIndex += DESIGNATOR_BYTE_OFFSET; // Skip to the next variable length part of the object
-
-						const std::uint32_t DESIGNATOR_LENGTH = getDDOPByteAt(currentByteIndex); // "N", See Table A.1
-						assert(currentByteIndex + DESIGNATOR_LENGTH < getDDOPSize()); // Not enough bytes in your DDOP!
-						currentByteIndex += DESIGNATOR_LENGTH + 1;
-
-						const std::uint32_t SOFTWARE_VERSION_LENGTH = getDDOPByteAt(currentByteIndex); // "M", See Table A.1
-						assert(currentByteIndex + SOFTWARE_VERSION_LENGTH + CLIENT_NAME_LENGTH < getDDOPSize()); // Not enough bytes in your DDOP!
-						currentByteIndex += SOFTWARE_VERSION_LENGTH + CLIENT_NAME_LENGTH + 1;
-
-						const std::uint32_t SERIAL_NUMBER_LENGTH = getDDOPByteAt(currentByteIndex); // "O", See Table A.1
-						assert(currentByteIndex + SERIAL_NUMBER_LENGTH < getDDOPSize()); // Not enough bytes in your DDOP!
-						currentByteIndex += SERIAL_NUMBER_LENGTH + 1;
-
-						assert(currentByteIndex + task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH < getDDOPSize()); // // Not enough bytes in your DDOP!
-						for (std::uint_fast8_t i = 0; i < task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH; i++)
+						if (labelsFound)
 						{
-							ddopStructureLabel.push_back(getDDOPByteAt(currentByteIndex + i)); // Read the descriptor
+							index += binaryDDOP[index] + CLIENT_NAME_LENGTH + 1; // Software version and client NAME
+							labelsFound = (index < ddopSize);
 						}
 
-						currentByteIndex += task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
-						assert(currentByteIndex + task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH < getDDOPSize()); // // Not enough bytes in your DDOP!
-						for (std::uint_fast8_t i = 0; i < task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH; i++)
+						if (labelsFound)
 						{
-							ddopLocalizationLabel[i] = (getDDOPByteAt(currentByteIndex + i)); // Read the localization label
+							index += binaryDDOP[index] + 1; // Serial number
+							labelsFound = ((index + 2 * LABEL_LENGTH) <= ddopSize);
 						}
-						break;
+
+						if (labelsFound)
+						{
+							ddopStructureLabel.assign(binaryDDOP.begin() + index, binaryDDOP.begin() + index + LABEL_LENGTH);
+							std::copy_n(binaryDDOP.begin() + index + LABEL_LENGTH, LABEL_LENGTH, ddopLocalizationLabel.begin());
+						}
 					}
 				}
 			}
@@ -1549,7 +1527,7 @@ namespace isobus
 				LOCK_GUARD(Mutex, clientMutex);
 				if (StateMachineState::Connected == currentState)
 				{
-					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi);
+					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::SetValueAndAcknowledge, 0);
 				}
 			}
 		}
@@ -1623,13 +1601,13 @@ namespace isobus
 				}
 				if (!measurementMaxCommand.thresholdPassed)
 				{
-					if ((newValue > measurementMaxCommand.processDataValue) &&
+					if ((newValue < measurementMaxCommand.processDataValue) &&
 					    (send_value_command(measurementMaxCommand.elementNumber, measurementMaxCommand.ddi, newValue)))
 					{
 						measurementMaxCommand.thresholdPassed = true;
 					}
 				}
-				else if (newValue < measurementMaxCommand.processDataValue)
+				else if (newValue > measurementMaxCommand.processDataValue)
 				{
 					measurementMaxCommand.thresholdPassed = false;
 				}
@@ -1647,13 +1625,13 @@ namespace isobus
 				}
 				if (!measurementMinCommand.thresholdPassed)
 				{
-					if ((newValue < measurementMinCommand.processDataValue) &&
+					if ((newValue > measurementMinCommand.processDataValue) &&
 					    (send_value_command(measurementMinCommand.elementNumber, measurementMinCommand.ddi, newValue)))
 					{
 						measurementMinCommand.thresholdPassed = true;
 					}
 				}
-				else if (newValue > measurementMinCommand.processDataValue)
+				else if (newValue < measurementMinCommand.processDataValue)
 				{
 					measurementMinCommand.thresholdPassed = false;
 				}
@@ -1669,15 +1647,10 @@ namespace isobus
 				{
 					return;
 				}
-				std::int64_t lowerLimit = (static_cast<std::int64_t>(measurementChangeCommand.lastValue) - measurementChangeCommand.processDataValue);
-				if (lowerLimit < 0)
-				{
-					lowerLimit = 0;
-				}
+				const std::int64_t distance = std::abs(static_cast<std::int64_t>(newValue) - measurementChangeCommand.lastValue);
 
 				if ((newValue != measurementChangeCommand.lastValue) &&
-				    ((newValue >= (measurementChangeCommand.lastValue + measurementChangeCommand.processDataValue)) ||
-				     (newValue <= lowerLimit)) &&
+				    (distance >= measurementChangeCommand.processDataValue) &&
 				    (send_value_command(measurementChangeCommand.elementNumber, measurementChangeCommand.ddi, newValue)))
 				{
 					measurementChangeCommand.lastValue = newValue;
@@ -2003,7 +1976,8 @@ namespace isobus
 									// Plus, if the delete failed, the recourse is the same, always proceed.
 									if (StateMachineState::WaitForDeleteObjectPoolResponse == parentTC->get_state())
 									{
-										parentTC->set_state(StateMachineState::SendRequestTransferObjectPool);
+										// A replacement pool has to be processed first, so its bytes and labels exist before the upload
+										parentTC->set_state(parentTC->shouldReuploadAfterDDOPDeletion ? StateMachineState::ProcessDDOP : StateMachineState::SendRequestTransferObjectPool);
 									}
 								}
 								break;
@@ -2260,36 +2234,21 @@ namespace isobus
 		assert(nullptr != chunkBuffer);
 		assert(0 != numberOfBytesNeeded);
 
-		if (((bytesOffset + numberOfBytesNeeded) <= parentTCClient->generatedBinaryDDOP.size() + 1) ||
-		    ((bytesOffset + numberOfBytesNeeded) <= parentTCClient->userSuppliedBinaryDDOPSize_bytes + 1))
+		const CANDataSpan binaryDDOP = parentTCClient->get_binary_ddop();
+
+		if ((static_cast<std::uint64_t>(bytesOffset) + numberOfBytesNeeded) <= (binaryDDOP.size() + 1))
 		{
 			retVal = true;
 			if (0 == bytesOffset)
 			{
 				chunkBuffer[0] = static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) |
 				  (static_cast<std::uint8_t>(DeviceDescriptorCommands::ObjectPoolTransfer) << 4);
-
-				if (DDOPUploadType::UserProvidedBinaryPointer == parentTCClient->ddopUploadMode)
-				{
-					memcpy(&chunkBuffer[1], &parentTCClient->userSuppliedBinaryDDOP[bytesOffset], numberOfBytesNeeded - 1);
-				}
-				else
-				{
-					memcpy(&chunkBuffer[1], &parentTCClient->generatedBinaryDDOP[bytesOffset], numberOfBytesNeeded - 1);
-				}
+				memcpy(&chunkBuffer[1], binaryDDOP.begin(), numberOfBytesNeeded - 1);
 			}
 			else
 			{
-				if (DDOPUploadType::UserProvidedBinaryPointer == parentTCClient->ddopUploadMode)
-				{
-					// Subtract off 1 to account for the mux in the first byte of the message
-					memcpy(chunkBuffer, &parentTCClient->userSuppliedBinaryDDOP[bytesOffset - 1], numberOfBytesNeeded);
-				}
-				else
-				{
-					// Subtract off 1 to account for the mux in the first byte of the message
-					memcpy(chunkBuffer, &parentTCClient->generatedBinaryDDOP[bytesOffset - 1], numberOfBytesNeeded);
-				}
+				// Subtract off 1 to account for the mux in the first byte of the message
+				memcpy(chunkBuffer, binaryDDOP.begin() + (bytesOffset - 1), numberOfBytesNeeded);
 			}
 		}
 		else
@@ -2376,15 +2335,16 @@ namespace isobus
 		                                                      partnerControlFunction);
 	}
 
-	bool TaskControllerClient::send_pdack(std::uint16_t elementNumber, std::uint16_t ddi) const
+	bool TaskControllerClient::send_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes) const
 	{
+		const std::uint8_t acknowledgedCommand = (serverVersion >= static_cast<std::uint8_t>(Version::SecondPublishedEdition)) ? static_cast<std::uint8_t>(0xF0 | static_cast<std::uint8_t>(command)) : 0xFF;
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(static_cast<std::uint8_t>(ProcessDataCommands::ProcessDataAcknowledge) |
 			                                                                                   static_cast<std::uint8_t>(elementNumber & 0x0F) << 4),
 			                                                         static_cast<std::uint8_t>(elementNumber >> 4),
 			                                                         static_cast<std::uint8_t>(ddi & 0xFF),
 			                                                         static_cast<std::uint8_t>(ddi >> 8),
-			                                                         0xFF,
-			                                                         0xFF,
+			                                                         errorCodes,
+			                                                         acknowledgedCommand,
 			                                                         0xFF,
 			                                                         0xFF };
 		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData),
@@ -2402,12 +2362,7 @@ namespace isobus
 
 	bool TaskControllerClient::send_request_object_pool_transfer() const
 	{
-		std::size_t binaryPoolSize = generatedBinaryDDOP.size();
-
-		if (DDOPUploadType::UserProvidedBinaryPointer == ddopUploadMode)
-		{
-			binaryPoolSize = userSuppliedBinaryDDOPSize_bytes;
-		}
+		const std::size_t binaryPoolSize = get_binary_ddop().size();
 
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) |
 			                                                           (static_cast<std::uint8_t>(DeviceDescriptorCommands::RequestObjectPoolTransfer) << 4),
