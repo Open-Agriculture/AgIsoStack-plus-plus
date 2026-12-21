@@ -1,10 +1,8 @@
 //================================================================================================
 /// @file candlelight_android_plugin.hpp
 ///
-/// @brief AgIsoStack++ CAN driver for candleLight/gs_usb adapters on Android, through libusb
-/// on a USB file descriptor which the app opened with UsbManager.
-///
-/// @attention This is not legal advice. This driver links to libusb, which is LGPL-2.1.
+/// @brief AgIsoStack++ CAN driver for candleLight/gs_usb adapters on Android, on a USB
+/// file descriptor which the app opened with UsbManager.
 ///
 /// @copyright 2026 The Open-Agriculture Developers
 //================================================================================================
@@ -47,7 +45,7 @@ namespace isobus
 		/// @returns `true` if the adapter is ready for CAN I/O
 		bool get_is_valid() const override;
 
-		/// @brief Stops the CAN channel and releases libusb; never closes the file descriptor
+		/// @brief Stops the CAN channel and the pending reads; never closes the file descriptor
 		void close() override;
 
 		/// @brief Opens the adapter and starts its CAN channel
@@ -69,9 +67,9 @@ namespace isobus
 		std::string get_last_error() const override;
 
 	private:
-		struct Impl; ///< Holds the libusb state so libusb.h stays out of this header
+		struct Impl; ///< Holds the USB state so the kernel headers stay out of this header
 
-		/// @brief Stores the error, logs it and makes the plugin invalid
+		/// @brief Makes the plugin invalid, and stores and logs the error if it is the first since open()
 		/// @param[in] error The reason
 		void fail(const std::string &error);
 
@@ -79,7 +77,7 @@ namespace isobus
 		const std::uint32_t bitrate; ///< CAN bitrate in bit/s
 		const std::uint8_t channel; ///< CAN channel on the adapter
 		std::atomic_bool valid; ///< Open and connected
-		std::unique_ptr<Impl> impl; ///< libusb state while open
+		std::unique_ptr<Impl> impl; ///< USB state while open
 		mutable std::mutex lastErrorMutex; ///< Guards lastError across the stack and app threads
 		std::string lastError; ///< Survives close(), unlike impl
 	};

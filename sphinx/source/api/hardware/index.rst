@@ -46,7 +46,7 @@ When compiling with CMake, a default CAN driver plug-in will be selected for you
 - :code:`-DCAN_DRIVER=MCP2515` for the MCP2515 CAN controller
 - :code:`-DCAN_DRIVER=WindowsInnoMakerUSB2CAN` for the InnoMaker USB2CAN adapter (Windows)
 - :code:`-DCAN_DRIVER=WindowsCandleLight` for candleLight/gs_usb adapters using WinUSB, including WeAct USB2CAN (Windows)
-- :code:`-DCAN_DRIVER=AndroidCandleLight` for candleLight/gs_usb adapters on Android, through libusb (Android)
+- :code:`-DCAN_DRIVER=AndroidCandleLight` for candleLight/gs_usb adapters (Android)
 - :code:`-DCAN_DRIVER=TouCAN` for the Rusoku TouCAN (Windows)
 - :code:`-DCAN_DRIVER=SYS_TEC` for a SYS TEC sysWORXX USB CAN adapter (Windows)
 - :code:`-DCAN_DRIVER=NTCAN` for the NTCAN driver (Windows)
@@ -107,16 +107,15 @@ keep the connection open while the plugin is open, close the plugin first (for e
 with :code:`CANHardwareInterface::stop()`), and only then close the connection.
 The plugin never closes the descriptor.
 
-The plugin uses libusb, which CMake fetches and builds as the shared library
-:code:`libusb-1.0.so`. libusb is licensed under the LGPL-2.1: an app that ships it must
-include its licence and offer its source. This is not legal advice.
+The plugin talks to the adapter through the kernel's USB interface (usbfs) on that descriptor,
+so it needs no USB library. Don't use :code:`UsbRequest` on the same connection while the plugin is
+open, because both would take each other's finished transfers.
 
 The protocol and the bit timing are the same as for the Windows driver. Frames that the
 adapter queued before :code:`open()`, for example while the app was disconnected, are dropped,
 because they are too old for ISOBUS timing. When the adapter
 is unplugged, :code:`get_is_valid()` returns :code:`false` and :code:`get_last_error()`
 says why; after plugging it in again, the app needs a new connection and a new plugin.
-:code:`examples/android_candlelight` is a small app that shows the received frames.
 
 CSS Electronics CANsub
 ----------------------
