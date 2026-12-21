@@ -1308,6 +1308,8 @@ namespace isobus
 
 		/// @brief Assigns an object pool to the client using a buffer and size.
 		/// @details This is good for small pools or pools where you have all the data in memory.
+		/// Each pool index is sent to the VT as its own transfer, so a pool that is split over several
+		/// indexes must be split between objects, never inside one (ISO 11783-6 C.2.2).
 		/// @param[in] poolIndex The index of the pool you are assigning
 		/// @param[in] pool A pointer to the object pool. Must remain valid until client is connected!
 		/// @param[in] size The object pool size
@@ -1319,6 +1321,8 @@ namespace isobus
 
 		/// @brief Assigns an object pool to the client using a vector.
 		/// @details This is good for small pools or pools where you have all the data in memory.
+		/// Each pool index is sent to the VT as its own transfer, so a pool that is split over several
+		/// indexes must be split between objects, never inside one (ISO 11783-6 C.2.2).
 		/// @param[in] poolIndex The index of the pool you are assigning
 		/// @param[in] pool A pointer to the object pool. Must remain valid until client is connected!
 		/// @param[in] version An optional version string. The stack will automatically store/load your pool from the VT if this is provided.
@@ -1358,6 +1362,8 @@ namespace isobus
 		/// @details This is probably better for huge pools if you are RAM constrained, or if your
 		/// pool is stored on some external device that you need to get data from in pages.
 		/// This is also the best way to load from IOP files, as you can read the data in piece by piece.
+		/// Each pool index is sent to the VT as its own transfer, so a pool that is split over several
+		/// indexes must be split between objects, never inside one (ISO 11783-6 C.2.2).
 		/// @param[in] poolIndex The index of the pool you are assigning
 		/// @param[in] poolTotalSize The object pool size
 		/// @param[in] value The data callback that will be used to get object pool data to upload.
