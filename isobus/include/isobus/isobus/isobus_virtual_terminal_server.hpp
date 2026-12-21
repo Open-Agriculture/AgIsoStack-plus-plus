@@ -1378,6 +1378,11 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false (also on a VT older than version 4).
 		bool send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Finds the master of the working set that announced a control function as its member
+		/// @param[in] member The control function to look for
+		/// @returns The working set master, or nullptr if no master with a valid address announced it
+		std::shared_ptr<ControlFunction> get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const;
+
 		/// @brief Sends the Set Audio Volume response to the client with "No error" error code
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false.
@@ -1602,11 +1607,6 @@ namespace isobus
 		/// @param[in] member The NAME to remove
 		/// @param[in] exceptMaster A master whose list is left as it is, or nullptr for none
 		void remove_working_set_member(const NAME &member, const std::shared_ptr<ControlFunction> &exceptMaster = nullptr);
-
-		/// @brief Finds the master of the working set that announced a control function as its member
-		/// @param[in] member The control function to look for
-		/// @returns The working set master, or nullptr if no master with a valid address announced it
-		std::shared_ptr<ControlFunction> get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const;
 
 		/// @brief Checks if only a working set master, not a member, may send a command (ISO 11783-6 4.6.2, C.1 and E.1.1)
 		/// @param[in] function The function code of the command
