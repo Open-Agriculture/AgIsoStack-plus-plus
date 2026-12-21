@@ -1325,6 +1325,7 @@ namespace isobus
 		/// indexes must be split between objects, never inside one (ISO 11783-6 C.2.2).
 		/// @param[in] poolIndex The index of the pool you are assigning
 		/// @param[in] pool A pointer to the object pool. Must remain valid until client is connected!
+		/// The client keeps a pointer to the vector's data, so don't resize or reallocate the vector after this call.
 		/// @param[in] version An optional version string. The stack will automatically store/load your pool from the VT if this is provided.
 		void set_object_pool(std::uint8_t poolIndex,
 		                     const std::vector<std::uint8_t> *pool,
@@ -1476,7 +1477,6 @@ namespace isobus
 		struct ObjectPoolDataStruct
 		{
 			const std::uint8_t *objectPoolDataPointer; ///< A pointer to an object pool
-			const std::vector<std::uint8_t> *objectPoolVectorPointer; ///< A pointer to an object pool (vector format)
 			std::vector<std::uint8_t> scaledObjectPool; ///< Stores a copy of a pool to auto-scale in RAM before uploading it
 			DataChunkCallback dataCallback; ///< A callback used to get data in chunks as an alternative to loading the whole pool at once
 			std::string versionLabel; ///< An optional version label that will be used to load/store the pool to the VT. 7 characters max, or 32 on a VT version 5 or later!

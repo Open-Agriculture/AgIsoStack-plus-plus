@@ -3741,6 +3741,49 @@ TEST_F(VirtualTerminalTest, ObjectPoolUploadRecoversAfterFailure)
 	}
 }
 
+TEST_F(VirtualTerminalTest, ObjectPoolSetAsAVectorIsUploaded)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+
+	std::vector<std::uint8_t> pool;
+	append_output_rectangle(pool, 410);
+	clientUnderTest.set_object_pool(0, &pool);
+
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	EXPECT_EQ(object_pool_transfer(pool), receive_ecu_to_vt_payload(can, time_source));
+	clientUnderTest.update(); // Marks the pool as uploaded
+	clientUnderTest.update();
+	EXPECT_EQ(State::SendEndOfObjectPool, clientUnderTest.state);
+}
+
+TEST_F(VirtualTerminalTest, AutoScaledObjectPoolSetAsAVectorIsUploaded)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+
+	std::vector<std::uint8_t> pool;
+	append_output_rectangle(pool, 410);
+	clientUnderTest.set_object_pool(0, &pool);
+	clientUnderTest.set_object_pool_scaling(0, 200, 60);
+	clientUnderTest.test_wrapper_set_supported_fonts(0xFF, 0xFF);
+	clientUnderTest.test_wrapper_set_screen(480, 60);
+
+	std::vector<std::uint8_t> scaledPool = pool;
+	scaledPool[5] = 120; // Width 50 * 480 / 200
+	scaledPool[7] = 48; // Height 20 * 480 / 200
+
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	EXPECT_EQ(object_pool_transfer(scaledPool), receive_ecu_to_vt_payload(can, time_source));
+	clientUnderTest.update(); // Marks the pool as uploaded
+	clientUnderTest.update();
+	EXPECT_EQ(State::SendEndOfObjectPool, clientUnderTest.state);
+}
+
 TEST_F(VirtualTerminalTest, WaitForPartnerVTStatusMessageTimesOutAndRetries)
 {
 	NAME clientNAME(0);
