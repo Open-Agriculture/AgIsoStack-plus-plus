@@ -2363,6 +2363,113 @@ TEST_F(TaskControllerClientTest, StatusMessagesAreAtLeast200msApartWhenOneWasLat
 	interfaceUnderTest.terminate();
 }
 
+struct ProcessDataSeen
+{
+	std::uint32_t valueCommands = 0;
+	std::uint32_t requestValues = 0;
+};
+
+static bool count_value_command(std::uint16_t, std::uint16_t, std::int32_t, void *parentPointer)
+{
+	static_cast<ProcessDataSeen *>(parentPointer)->valueCommands++;
+	return true;
+}
+
+static bool count_request_value(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
+{
+	static_cast<ProcessDataSeen *>(parentPointer)->requestValues++;
+	value = 1;
+	return true;
+}
+
+TEST_F(TaskControllerClientTest, ProcessDataForAnotherInternalControlFunctionIsIgnored)
+{
+	VirtualCANPlugin serverTC;
+	serverTC.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	// Two clients in one process, sharing the TC partner
+	auto firstECU = test_helpers::claim_internal_control_function(0x87, 0, time_source);
+	auto secondECU = test_helpers::claim_internal_control_function(0x88, 0, time_source);
+	auto tcPartner = test_helpers::force_claim_partnered_control_function(0xF7, 0);
+
+	ProcessDataSeen firstSeen;
+	ProcessDataSeen secondSeen;
+
+	DerivedTestTCClient firstClient(tcPartner, firstECU);
+	firstClient.initialize(false);
+	firstClient.configure(std::make_shared<DeviceDescriptorObjectPool>(), 1, 32, 32, true, false, true, false, true);
+	firstClient.add_value_command_callback(count_value_command, &firstSeen);
+	firstClient.add_request_value_callback(count_request_value, &firstSeen);
+	firstClient.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
+
+	DerivedTestTCClient secondClient(tcPartner, secondECU);
+	secondClient.initialize(false);
+	secondClient.configure(std::make_shared<DeviceDescriptorObjectPool>(), 1, 32, 32, true, false, true, false, true);
+	secondClient.add_value_command_callback(count_value_command, &secondSeen);
+	secondClient.add_request_value_callback(count_request_value, &secondSeen);
+	secondClient.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
+
+	CANMessageFrame testFrame = {};
+	while (serverTC.read_frame(testFrame, 10))
+	{
+		// Get the virtual CAN plugin back to a known state
+	}
+
+	// Value command for element 4, DDI 290 (0x0122), sent to the first client only
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB87F7, { 0x43, 0x00, 0x22, 0x01, 0x01, 0x00, 0x00, 0x00 }));
+	// Request Value for the same element and DDI, sent to the first client only
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB87F7, { 0x42, 0x00, 0x22, 0x01, 0x00, 0x00, 0x00, 0x00 }));
+	CANNetworkManager::CANNetwork.update();
+	firstClient.update();
+	secondClient.update();
+
+	EXPECT_EQ(1u, firstSeen.valueCommands);
+	EXPECT_EQ(1u, firstSeen.requestValues);
+	EXPECT_EQ(0u, secondSeen.valueCommands);
+	EXPECT_EQ(0u, secondSeen.requestValues);
+
+	// Only the addressee answers the Request Value
+	std::uint32_t answersFromFirst = 0;
+	std::uint32_t answersFromSecond = 0;
+	time_source.update_for_ms(5);
+	while (serverTC.read_frame(testFrame, 10))
+	{
+		if (0x03 == (testFrame.data[0] & 0x0F)) // Value
+		{
+			if (0x87 == (testFrame.identifier & 0xFF))
+			{
+				answersFromFirst++;
+			}
+			else if (0x88 == (testFrame.identifier & 0xFF))
+			{
+				answersFromSecond++;
+			}
+		}
+	}
+	EXPECT_EQ(1u, answersFromFirst);
+	EXPECT_EQ(0u, answersFromSecond);
+
+	// A command for the second client reaches the second client only
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18CB88F7, { 0x43, 0x00, 0x22, 0x01, 0x01, 0x00, 0x00, 0x00 }));
+	CANNetworkManager::CANNetwork.update();
+	firstClient.update();
+	secondClient.update();
+
+	EXPECT_EQ(1u, firstSeen.valueCommands);
+	EXPECT_EQ(1u, secondSeen.valueCommands);
+
+	firstClient.terminate();
+	secondClient.terminate();
+	CANHardwareInterface::stop();
+	CANNetworkManager::CANNetwork.deactivate_control_function(tcPartner);
+	CANNetworkManager::CANNetwork.deactivate_control_function(firstECU);
+	CANNetworkManager::CANNetwork.deactivate_control_function(secondECU);
+}
+
 class TaskControllerClientConnectedTest : public AgIsoStackTestFixture
 {
 protected:
