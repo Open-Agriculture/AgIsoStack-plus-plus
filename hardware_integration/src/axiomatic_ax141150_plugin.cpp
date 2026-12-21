@@ -791,6 +791,7 @@ namespace isobus
 
 		constexpr int ADDRESS_FAMILY_BLUETOOTH = 31; // AF_BLUETOOTH
 		constexpr int PROTOCOL_RFCOMM = 3; // BTPROTO_RFCOMM
+		constexpr int CONNECT_TIMEOUT_MS = 10000; // A blocking connect() holds open() until BlueZ gives up on a converter that is off or out of range
 
 		RfcommSocketAddress socketAddress;
 		std::memset(&socketAddress, 0, sizeof(socketAddress));
@@ -804,7 +805,7 @@ namespace isobus
 
 		{
 			LOCK_GUARD(Mutex, connectionMutex);
-			fileDescriptor = socket(ADDRESS_FAMILY_BLUETOOTH, SOCK_STREAM, PROTOCOL_RFCOMM);
+			fileDescriptor = socket(ADDRESS_FAMILY_BLUETOOTH, SOCK_STREAM | SOCK_NONBLOCK, PROTOCOL_RFCOMM);
 		}
 		if (-1 == fileDescriptor)
 		{
@@ -812,9 +813,34 @@ namespace isobus
 			return false;
 		}
 
+		int connectError = 0;
 		if (0 != connect(fileDescriptor, reinterpret_cast<struct sockaddr *>(&socketAddress), sizeof(socketAddress)))
 		{
-			fail_open("connect() on RFCOMM channel " + isobus::to_string(static_cast<int>(DEFAULT_RFCOMM_CHANNEL)) + " failed: " + std::string(std::strerror(errno)) + ". Make sure the converter is powered, in range and paired.");
+			connectError = errno;
+		}
+
+		if (EINPROGRESS == connectError)
+		{
+			struct pollfd pollingFileDescriptor;
+			pollingFileDescriptor.fd = fileDescriptor;
+			pollingFileDescriptor.events = POLLOUT;
+			pollingFileDescriptor.revents = 0;
+			socklen_t errorLength = sizeof(connectError);
+
+			const int pollResult = poll(&pollingFileDescriptor, 1, CONNECT_TIMEOUT_MS);
+			if (0 == pollResult)
+			{
+				connectError = ETIMEDOUT;
+			}
+			else if ((-1 == pollResult) || (0 != getsockopt(fileDescriptor, SOL_SOCKET, SO_ERROR, &connectError, &errorLength)))
+			{
+				connectError = errno;
+			}
+		}
+
+		if (0 != connectError)
+		{
+			fail_open("connect() on RFCOMM channel " + isobus::to_string(static_cast<int>(DEFAULT_RFCOMM_CHANNEL)) + " failed: " + std::string(std::strerror(connectError)) + ". Make sure the converter is powered, in range and paired.");
 			return false;
 		}
 		return true;
