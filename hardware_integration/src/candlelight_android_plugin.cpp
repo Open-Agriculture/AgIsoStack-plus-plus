@@ -9,6 +9,7 @@
 /// @copyright 2026 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/hardware_integration/candlelight_android_plugin.hpp"
+#include "candlelight_bittiming.hpp"
 #include "candlelight_protocol.hpp"
 
 #include "isobus/isobus/can_stack_logger.hpp"
