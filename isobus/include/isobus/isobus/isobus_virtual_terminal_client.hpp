@@ -342,6 +342,8 @@ namespace isobus
 			WaitForGetTextFontDataResponse, ///< Client is waiting for a response to the "get text font data" message
 			SendGetHardware, ///< Client is sending the "get hardware" message
 			WaitForGetHardwareResponse, ///< Client is waiting for a response to the "get hardware" message
+			SendGetMemoryWithGraphicsContexts, ///< Client is sending a second "get memory" message, which includes the Graphics Context objects' canvases
+			WaitForGetMemoryWithGraphicsContextsResponse, ///< Client is waiting for a response to the second "get memory" message
 			SendGetVersions, ///< If a version label was specified, check to see if the VT has that version already
 			WaitForGetVersionsResponse, ///< Client is waiting for a response to the "get versions" message
 			SendStoreVersion, ///< Sending the store version command
@@ -1538,6 +1540,19 @@ namespace isobus
 		/// @param[in] requiredMemory Memory in bytes to check for on the VT server
 		/// @returns true if the message was sent
 		bool send_get_memory(std::uint32_t requiredMemory) const;
+
+		/// @brief Returns the size of all object pools
+		/// @returns The number of bytes in the object pools
+		std::uint32_t get_object_pools_size() const;
+
+		/// @brief Estimates the memory the VT needs for the canvases of the Graphics Context objects (ISO 11783-6 D.2)
+		/// @details Needs the graphic type from the Get Hardware response. Pools that are read through
+		/// a data chunk callback are not searched, as that would mean loading them into RAM.
+		/// @returns The memory in bytes, or 0 if the VT doesn't support Graphics Context objects or none was found
+		std::uint32_t get_graphics_contexts_memory() const;
+
+		/// @brief Continues with the version query, or with the upload if the pools have no version label
+		void start_version_query_or_upload();
 
 		/// @brief Sends the get number of softkeys message
 		/// @returns true if the message was sent

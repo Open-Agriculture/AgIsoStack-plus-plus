@@ -3775,6 +3775,139 @@ TEST_F(VirtualTerminalTest, WaitForPartnerVTStatusMessageTimesOutAndRetries)
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 }
 
+/// @brief Appends a Graphics Context whose viewport is smaller than its canvas (ISO 11783-6 Table B.59)
+static void append_graphics_context(std::vector<std::uint8_t> &pool, std::uint16_t id, std::uint16_t canvasWidth, std::uint16_t canvasHeight)
+{
+	std::vector<std::uint8_t> object(34, 0);
+	const auto set_uint16 = [&object](std::size_t offset, std::uint16_t value) {
+		object[offset] = static_cast<std::uint8_t>(value & 0xFF);
+		object[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+	};
+	set_uint16(0, id);
+	object[2] = static_cast<std::uint8_t>(VirtualTerminalObjectType::GraphicsContext);
+	set_uint16(3, 10); // Viewport width
+	set_uint16(5, 10); // Viewport height
+	set_uint16(11, canvasWidth);
+	set_uint16(13, canvasHeight);
+	set_uint16(25, 0xFFFF); // No font attributes
+	set_uint16(27, 0xFFFF); // No line attributes
+	set_uint16(29, 0xFFFF); // No fill attributes
+	pool.insert(pool.end(), object.begin(), object.end());
+}
+
+/// @brief Returns the Memory Required values of the Get Memory messages the client sent
+static std::vector<std::uint32_t> requested_memory(AuxiliaryTestCAN &can, test_helpers::TestTimeSource &clock)
+{
+	std::vector<std::uint32_t> retVal;
+	CANNetworkManager::CANNetwork.update();
+	clock.update_for_ms(10);
+	for (const auto &frame : auxiliary_frames(can.vt))
+	{
+		if ((0xE700 == CANIdentifier(frame.identifier).get_parameter_group_number()) && (0xC0 == frame.data[0]))
+		{
+			retVal.push_back(static_cast<std::uint32_t>(frame.data[2]) |
+			                 (static_cast<std::uint32_t>(frame.data[3]) << 8) |
+			                 (static_cast<std::uint32_t>(frame.data[4]) << 16) |
+			                 (static_cast<std::uint32_t>(frame.data[5]) << 24));
+		}
+	}
+	return retVal;
+}
+
+// ISO 11783-6 D.2: from version 4, Memory Required includes the canvas of every Graphics Context
+TEST_F(VirtualTerminalTest, GetMemoryIncludesGraphicsContexts)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+
+	std::vector<std::uint8_t> firstPool;
+	append_output_rectangle(firstPool, 410);
+	append_graphics_context(firstPool, 500, 101, 50);
+	std::vector<std::uint8_t> secondPool;
+	append_graphics_context(secondPool, 501, 300, 200);
+	const std::uint32_t poolBytes = static_cast<std::uint32_t>(firstPool.size() + secondPool.size());
+
+	struct Case
+	{
+		std::uint8_t graphicType;
+		std::uint32_t canvasBytes;
+	};
+	// Each row of a canvas is rounded up to whole bytes
+	for (const auto &testCase : { Case{ 0, 13 * 50 + 38 * 200 }, Case{ 1, 51 * 50 + 150 * 200 }, Case{ 2, 101 * 50 + 300 * 200 } })
+	{
+		SCOPED_TRACE(static_cast<int>(testCase.graphicType));
+		DerivedTestVTClient client(can.partner, can.ecu);
+		client.set_object_pool(0, firstPool.data(), static_cast<std::uint32_t>(firstPool.size()));
+		client.set_object_pool(1, secondPool.data(), static_cast<std::uint32_t>(secondPool.size()));
+
+		// The version and the graphic type are not known yet
+		client.test_wrapper_set_state(State::SendGetMemory);
+		client.update();
+		EXPECT_EQ(std::vector<std::uint32_t>{ poolBytes }, requested_memory(can, time_source));
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC0, 4, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), &client);
+		EXPECT_EQ(State::SendGetNumberSoftkeys, client.state);
+
+		client.test_wrapper_set_state(State::WaitForGetHardwareResponse);
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC7, 0xFF, testCase.graphicType, 0, 0xE0, 0x01, 0xE0, 0x01 }), &client);
+		client.update();
+		EXPECT_EQ(std::vector<std::uint32_t>{ poolBytes + testCase.canvasBytes }, requested_memory(can, time_source));
+
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC0, 4, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), &client);
+		EXPECT_EQ(State::UploadObjectPool, client.state);
+	}
+}
+
+TEST_F(VirtualTerminalTest, ObjectPoolIsNotSentWhenItsGraphicsContextsDoNotFit)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	std::vector<std::uint8_t> pool;
+	append_graphics_context(pool, 500, 300, 200);
+
+	for (const bool answered : { true, false })
+	{
+		SCOPED_TRACE(answered ? "Not enough memory" : "No response");
+		DerivedTestVTClient client(can.partner, can.ecu);
+		client.set_object_pool(0, pool.data(), static_cast<std::uint32_t>(pool.size()));
+		client.test_wrapper_set_vt_version(4);
+		client.test_wrapper_set_state(State::WaitForGetHardwareResponse);
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC7, 0xFF, 2, 0, 0xE0, 0x01, 0xE0, 0x01 }), &client);
+		client.update();
+		if (answered)
+		{
+			client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC0, 4, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), &client);
+		}
+		else
+		{
+			time_source.simulate_delay_ms(3001);
+			client.update();
+		}
+		EXPECT_EQ(State::Failed, client.state);
+	}
+}
+
+TEST_F(VirtualTerminalTest, GetMemoryIsSentOnceWithoutGraphicsContextsOrBeforeVersion4)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	std::vector<std::uint8_t> plainPool;
+	append_output_rectangle(plainPool, 410);
+	std::vector<std::uint8_t> graphicsPool;
+	append_graphics_context(graphicsPool, 500, 300, 200);
+
+	for (const bool version3 : { true, false })
+	{
+		SCOPED_TRACE(version3 ? "Graphics Context on a version 3 VT" : "No Graphics Context on a version 4 VT");
+		const auto &pool = version3 ? graphicsPool : plainPool;
+		DerivedTestVTClient client(can.partner, can.ecu);
+		client.set_object_pool(0, pool.data(), static_cast<std::uint32_t>(pool.size()));
+		client.test_wrapper_set_vt_version(version3 ? 3 : 4);
+		client.test_wrapper_set_state(State::WaitForGetHardwareResponse);
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC7, 0xFF, 2, 0, 0xE0, 0x01, 0xE0, 0x01 }), &client);
+		EXPECT_EQ(State::UploadObjectPool, client.state);
+	}
+}
+
 TEST_F(VirtualTerminalTest, GetStateReportsTheStateMachineState)
 {
 	NAME clientNAME(0);
