@@ -17,6 +17,7 @@
 ///    contract, only their direction/type are).
 //================================================================================================
 #include "isobus/hardware_integration/candlelight_windows_plugin.hpp"
+#include "candlelight_bittiming.hpp"
 #include "candlelight_device_list.hpp"
 #include "candlelight_overlapped.hpp"
 #include "candlelight_protocol.hpp"
@@ -65,6 +66,7 @@ namespace isobus
 	using detail::DeviceConfig;
 	using detail::DeviceMode;
 	using detail::FEATURE_HW_TIMESTAMP;
+	using detail::HOST_FORMAT_LITTLE_ENDIAN;
 	using detail::HostConfig;
 	using detail::HostFrame;
 	using detail::HostFrameKind;
@@ -445,7 +447,7 @@ namespace isobus
 		}
 
 		// --- The setup handshake, matching candle_api's sequence ---
-		HostConfig hostConfig = { 0x0000beefu };
+		HostConfig hostConfig = { HOST_FORMAT_LITTLE_ENDIAN };
 		if (!impl->control_transfer(BM_REQUEST_OUT, BREQ_HOST_FORMAT, 1, 0, &hostConfig, sizeof(hostConfig), impl->lastError))
 		{
 			lastError = "Host format handshake failed: " + impl->lastError;
@@ -715,7 +717,7 @@ namespace isobus
 			else if (WinUsb_Initialize(probe.fileHandle, &probe.winusb) &&
 			         (nullptr != (probe.controlEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr))))
 			{
-				HostConfig hostConfig = { 0x0000beefu };
+				HostConfig hostConfig = { HOST_FORMAT_LITTLE_ENDIAN };
 				DeviceConfig deviceConfig = {};
 				std::string ignored;
 

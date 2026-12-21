@@ -10,7 +10,6 @@
 #ifndef CANDLELIGHT_PROTOCOL_HPP
 #define CANDLELIGHT_PROTOCOL_HPP
 
-#include "candlelight_bittiming.hpp"
 #include "isobus/isobus/can_message_frame.hpp"
 
 #include <cstddef>
