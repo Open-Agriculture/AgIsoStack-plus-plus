@@ -128,10 +128,21 @@ namespace isobus
 		if (ESP_OK == error)
 		{
 			retVal = true;
+			failedTransmits = 0;
+			lastTransmitError = ESP_OK;
 		}
 		else
 		{
-			LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)));
+			// A frame that can't be sent is tried again on every update: without a partner on the
+			// bus every retry times out, and in bus-off every retry fails with an invalid state.
+			// Log the first failure, every 100th and a change of the error, so the log isn't flooded.
+			if ((error != lastTransmitError) || (0 == (failedTransmits % 100)))
+			{
+				LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)) +
+				          " (" + isobus::to_string(failedTransmits + 1) + " failed in a row)");
+			}
+			failedTransmits++;
+			lastTransmitError = error;
 		}
 		return retVal;
 	}

@@ -32,7 +32,7 @@ namespace isobus
 		DeviceDescriptorObjectPool() = default;
 
 		/// @brief This constructor allows customization of the TC compatibility level
-		/// @param[in] taskControllerServerVersion The version of TC server to support with this DDOP
+		/// @param[in] taskControllerServerVersion The version of TC server to support with this DDOP. A version above the highest supported one is clamped to it.
 		explicit DeviceDescriptorObjectPool(std::uint8_t taskControllerServerVersion);
 
 		/// @brief Adds a device object to the DDOP
@@ -55,7 +55,7 @@ namespace isobus
 		                std::uint64_t clientIsoNAME);
 
 		/// @brief Adds a device element object to the DDOP
-		/// @param[in] deviceElementDesignator Descriptive text for the object, UTF-8, 32-128 chars max depending on TC version
+		/// @param[in] deviceElementDesignator Descriptive text for the object, UTF-8, 32 chars max
 		/// @param[in] deviceElementNumber The Element number for process data variable	addressing
 		/// @param[in] parentObjectID Object ID of parent DeviceElementObject or DeviceObject in order to establish a hierarchical order of DeviceElements
 		/// @param[in] deviceElementType The type of element, such as "device" or "bin"
@@ -68,7 +68,7 @@ namespace isobus
 		                        std::uint16_t uniqueID);
 
 		/// @brief Adds a device process data object to the DDOP
-		/// @param[in] processDataDesignator Descriptive text for the object, UTF-8, 32-128 chars max
+		/// @param[in] processDataDesignator Descriptive text for the object, UTF-8, 32 chars max
 		/// @param[in] processDataDDI Identifier of process data variable (DDI) according to definitions in Annex B and ISO 11783 - 11
 		/// @param[in] deviceValuePresentationObjectID Object identifier of a DeviceValuePresentationObject, or the null ID
 		/// @param[in] processDataProperties A bitset of properties associated to this object. Some combination of `PropertiesBit`
@@ -83,7 +83,7 @@ namespace isobus
 		                             std::uint16_t uniqueID);
 
 		/// @brief Adds a device property object to the DDOP
-		/// @param[in] propertyDesignator Descriptive text for the object, UTF-8, 32-128 chars max
+		/// @param[in] propertyDesignator Descriptive text for the object, UTF-8, 32 chars max
 		/// @param[in] propertyValue The value of the property
 		/// @param[in] propertyDDI Identifier of property (DDI) according to definitions in Annex B and ISO 11783 - 11.
 		/// @param[in] valuePresentationObject Object identifier of DeviceValuePresentationObject, or NULL object ID
@@ -126,10 +126,10 @@ namespace isobus
 		/// @brief Attempts to take a binary object pool and convert it back into
 		/// C++ objects. The object's will be added to the list of objects,
 		/// or replaced if an object already exists with the same identifier.
-		/// of a DDOP captured in a CAN log, for example.
 		/// @param binaryPool The binary object pool, as an array of bytes.
 		/// @param clientNAME The ISO NAME of the source ECU for this DDOP, or NAME(0) to ignore checking against actual ECU NAME
 		/// @returns True if the object pool was successfully deserialized, otherwise false.
+		/// @details A replaced object keeps its position. If this returns false, the pool is restored to how it was before the call.
 		/// @note This only means that the pool was deserialized. It does not mean that the
 		/// relationship between objects is valid. You may have to do additional
 		/// checking on the pool before using it.
@@ -144,20 +144,50 @@ namespace isobus
 		/// @param binaryPoolSizeBytes The size of the DDOP to process in bytes.
 		/// @param clientNAME The ISO NAME of the source ECU for this DDOP, or NAME(0) to ignore checking against actual ECU NAME
 		/// @returns True if the object pool was successfully deserialized, otherwise false.
+		/// @details A replaced object keeps its position. If this returns false, the pool is restored to how it was before the call.
 		/// @note This only means that the pool was deserialized. It does not mean that the
 		/// relationship between objects is valid. You may have to do additional
 		/// checking on the pool before using it.
 		bool deserialize_binary_object_pool(const std::uint8_t *binaryPool, std::uint32_t binaryPoolSizeBytes, NAME clientNAME = NAME(0));
 
+		/// @brief Checks the whole pool against ISO 11783-10 Annex A
+		/// @details Call this after the last Object-pool Transfer, since deserialize_binary_object_pool() only checks one
+		/// transfer at a time. The outputs are the fields of the Object-pool Activate Response. Text encoding is not checked
+		/// here, so pools from legacy clients can still be read.
+		/// @param[out] parentObjectID The parent of the faulty object, or NULL_OBJECT_ID when there is none to report
+		/// @param[out] faultyObjectID The first object that breaks a rule, or NULL_OBJECT_ID if the pool is valid
+		/// @param[out] unknownObjectReference true when the fault is a reference to an object that is not in the pool
+		/// @returns true if the pool is valid
+		bool validate(std::uint16_t &parentObjectID, std::uint16_t &faultyObjectID, bool &unknownObjectReference);
+
 		/// Constructs a binary DDOP using the objects that were previously added
 		/// @param[in,out] resultantPool The binary representation of the DDOP, or an empty vector if this function returns false
+		/// @details It also fails if a designator, software version or serial number is not well-formed UTF-8 or starts with a byte order mark.
 		/// @returns `true` if the object pool was generated and is valid, otherwise `false`.
 		bool generate_binary_object_pool(std::vector<std::uint8_t> &resultantPool);
 
-		/// Constructs a ISOXML formatted TASKDATA.xml file inside a string using the objects that were previously added.
+		/// @brief Constructs an ISOXML formatted TASKDATA.xml file inside a string, with this device as its only content
+		/// @details The file always follows version 3.3 of the ISO 11783-10 task file schema, also for a version 4 pool. So the extended
+		/// structure label and the control source property are left out.
 		/// @param[in,out] resultantString The XML representation of the DDOP, or an empty string if this function returns false
+		/// @param[in] managementSoftwareManufacturer The manufacturer of the program that writes the file, UTF-8, 32 characters max. The schema requires the attribute but lets it be empty.
+		/// @param[in] managementSoftwareVersion The version of the program that writes the file, UTF-8, 32 characters max. The schema requires the attribute but lets it be empty.
 		/// @returns `true` if the object pool was generated and is valid, otherwise `false`.
-		bool generate_task_data_iso_xml(std::string &resultantString);
+		bool generate_task_data_iso_xml(std::string &resultantString,
+		                                const std::string &managementSoftwareManufacturer = "",
+		                                const std::string &managementSoftwareVersion = "");
+
+		/// @brief Constructs only the `DVC` element of this device, so that a task controller can write several devices, tasks and totals into one ISOXML file
+		/// @details It follows the same schema as generate_task_data_iso_xml(). The IDs are part of the contract, because tasks and totals
+		/// refer to them: the device is `DVC-<deviceNumber>`, and its device elements are `DET-<deviceNumber * 10000 + element number>`.
+		/// For example, element 3 of device 1 is `DET-10003`. A file written by a task controller needs `DataTransferOrigin="2"`,
+		/// `TaskControllerManufacturer` and `TaskControllerVersion` in its `ISO11783_TaskData` element.
+		/// @note This does not call validate(), so a pool from an implement is still exported when it breaks a rule. Text over 32
+		/// characters is shortened and 0xFF in a label becomes 0xFE, but other values that validate() rejects may not follow the schema.
+		/// @param[in,out] resultantString The `DVC` element followed by a line feed, or an empty string if this function returns false
+		/// @param[in] deviceNumber The number of the device in the file, starting at 1, because 0 is reserved
+		/// @returns `true` if the element was generated, or `false` if the device number is 0, the pool has no device object, or an element number is above 4095 or used twice
+		bool generate_device_iso_xml(std::string &resultantString, std::uint16_t deviceNumber);
 
 		/// @brief Gets an object from the DDOP that corresponds to a certain object ID
 		/// @param[in] objectID The ID of the object to get
@@ -177,7 +207,9 @@ namespace isobus
 		/// @returns true if the object with the specified ID was removed, otherwise false
 		bool remove_object_by_id(std::uint16_t objectID);
 
-		/// @brief Sets the TC version to use when generating a binary DDOP.
+		/// @brief Sets the TC version the pool is parsed and serialized for.
+		/// @details Pass the lower of the TC's and the client's versions. A value above the highest supported one is clamped.
+		/// Below version 4, text is truncated to 32 bytes and the control source property is cleared.
 		/// @note If you do not call this, TC version 4 is used by default
 		/// @param[in] tcVersion The version of TC you are targeting for this DDOP
 		void set_task_controller_compatibility_level(std::uint8_t tcVersion);
@@ -199,14 +231,15 @@ namespace isobus
 		std::uint16_t size() const;
 
 	private:
-		/// @brief Checks to see that all parent object IDs correspond to an object in this DDOP
-		/// @returns `true` if all object IDs were validated, otherwise `false`
-		bool resolve_parent_ids_to_objects();
-
 		/// @brief Checks the DDOP to see if an object ID has already been used
 		/// @param[in] uniqueID The ID to check against in the DDOP for uniqueness
 		/// @returns true if the object ID parameter is unique in the DDOP, otherwise false
 		bool check_object_id_unique(std::uint16_t uniqueID) const;
+
+		/// @brief Truncates a text, with a warning, if it is longer than the TC version allows
+		/// @param[in,out] text The text to check
+		/// @param[in] description What the text is, for the warning
+		void limit_text_length(std::string &text, const std::string &description) const;
 
 		static constexpr std::uint8_t MAX_TC_VERSION_SUPPORTED = 4; ///< The max TC version a DDOP object can support as of today
 

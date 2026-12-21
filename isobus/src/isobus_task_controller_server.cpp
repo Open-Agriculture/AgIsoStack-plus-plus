@@ -178,12 +178,14 @@ namespace isobus
 
 		// Check if we should send a status message
 		bool shouldSendStatus = false;
-		std::uint32_t timeSinceLastStatus_ms = SystemTiming::get_timestamp_ms() - lastStatusMessageTimestamp_ms;
+		bool isPeriodicStatus = false;
+		// At least 200 ms between two status messages, also when the periodic one was sent late (ISO 11783-10:2015 B.8.1)
+		const bool minimumIntervalPassed = SystemTiming::time_expired_ms(lastStatusMessageSentTimestamp_ms, MIN_STATUS_MESSAGE_INTERVAL_MS);
 
 		if (statusUpdatePending)
 		{
 			// Pending update: send after minimum 200ms interval
-			if (timeSinceLastStatus_ms >= MIN_STATUS_MESSAGE_INTERVAL_MS)
+			if (minimumIntervalPassed)
 			{
 				shouldSendStatus = true;
 				statusUpdatePending = false; // Clear the flag
@@ -192,15 +194,27 @@ namespace isobus
 		else
 		{
 			// Normal periodic update: send every 2000ms
-			if (timeSinceLastStatus_ms >= STATUS_MESSAGE_RATE_MS)
+			if (minimumIntervalPassed && SystemTiming::time_expired_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS))
 			{
 				shouldSendStatus = true;
+				isPeriodicStatus = true;
 			}
 		}
 
 		if (shouldSendStatus && send_status_message())
 		{
-			lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			lastStatusMessageSentTimestamp_ms = SystemTiming::get_timestamp_ms();
+
+			if (isPeriodicStatus)
+			{
+				// On a fixed grid, so the period does not grow by the latency of each update() call
+				lastStatusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS);
+			}
+			else
+			{
+				// A status sent for a pending update starts the period again
+				lastStatusMessageTimestamp_ms = lastStatusMessageSentTimestamp_ms;
+			}
 		}
 
 		// Remove any clients that have timed out.
@@ -249,18 +263,36 @@ namespace isobus
 
 	void TaskControllerServer::process_rx_messages()
 	{
-#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
-		const std::lock_guard<std::mutex> lock(messagesMutex);
-#endif
-		while (!rxMessageQueue.empty())
+		// Processed on a local queue, unlocked, so that the network manager can queue messages while the virtual functions run.
+		std::deque<CANMessage> rxMessages;
 		{
-			const auto &rxMessage = rxMessageQueue.front();
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+			const std::lock_guard<std::mutex> lock(messagesMutex);
+#endif
+			rxMessages.swap(rxMessageQueue);
+		}
+		for (const auto &rxMessage : rxMessages)
+		{
 			auto &rxData = rxMessage.get_data();
+
+			if (nullptr == rxMessage.get_source_control_function())
+			{
+				// The handling below dereferences the source
+				LOG_WARNING("[TC Server]: Ignoring a message from address 0x%02X, which has no control function.",
+				            rxMessage.get_identifier().get_source_address());
+				continue;
+			}
 
 			switch (rxMessage.get_identifier().get_parameter_group_number())
 			{
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData):
 				{
+					if (CAN_DATA_LENGTH > rxMessage.get_data_length())
+					{
+						LOG_WARNING("[TC Server]: Process data message received with invalid DLC. DLC must be at least 8.");
+						break;
+					}
+
 					switch (static_cast<ProcessDataCommands>(rxData[0] & 0x0F))
 					{
 						case ProcessDataCommands::TechnicalCapabilities:
@@ -798,7 +830,6 @@ namespace isobus
 				}
 				break;
 			}
-			rxMessageQueue.pop_front();
 		}
 	}
 

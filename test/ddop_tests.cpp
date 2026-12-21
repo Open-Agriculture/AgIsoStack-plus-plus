@@ -6,6 +6,12 @@
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
 #include "isobus/utility/to_string.hpp"
 
+#include <cstdlib>
+#include <limits>
+#include <locale>
+#include <string>
+#include <utility>
+
 using namespace isobus;
 
 static constexpr std::size_t NUMBER_SECTIONS_TO_CREATE = 16;
@@ -62,13 +68,13 @@ TEST(DDOP_TESTS, CreateSprayerDDOP)
 	// Build up a sprayer's DDOP
 	LanguageCommandInterface testLanguageInterface(nullptr, nullptr);
 
-	// Test a nonsense TC version gets asserted
-	EXPECT_DEATH(DeviceDescriptorObjectPool badDDOP(200), "");
+	DeviceDescriptorObjectPool clampedDDOP(200);
+	EXPECT_EQ(DeviceDescriptorObjectPool::get_max_supported_task_controller_version(), clampedDDOP.get_task_controller_compatibility_level());
 
 	// Make a test pool, don't care about our ISO NAME, Localization label, or extended structure label for this test
 	// Set up device
 	EXPECT_EQ(true, testDDOP.add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
-	EXPECT_EQ(true, testDDOP.add_device_element("Sprayer", static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement), 0, task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
+	EXPECT_EQ(true, testDDOP.add_device_element("Sprayer", 0, 0, task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
 	EXPECT_EQ(true, testDDOP.add_device_process_data("Actual Work State", static_cast<std::uint16_t>(DataDescriptionIndex::ActualWorkState), NULL_OBJECT_ID, static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet), static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange), static_cast<std::uint16_t>(SprayerDDOPObjectIDs::DeviceActualWorkState)));
 	EXPECT_EQ(true, testDDOP.add_device_value_presentation("minutes", 0, 1.0f, 1, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::TimePresentation)));
 	EXPECT_EQ(true, testDDOP.add_device_element("Connector", static_cast<std::uint16_t>(SprayerDDOPObjectIDs::Connector), static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement), task_controller_object::DeviceElementObject::Type::Connector, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::Connector)));
@@ -135,7 +141,7 @@ TEST(DDOP_TESTS, CreateSprayerDDOP)
 	ASSERT_EQ(task_controller_object::ObjectTypes::DeviceElement, tempObject->get_object_type());
 	EXPECT_EQ(std::dynamic_pointer_cast<task_controller_object::DeviceElementObject>(tempObject)->get_object_id(), 1);
 	EXPECT_EQ(std::dynamic_pointer_cast<task_controller_object::DeviceElementObject>(tempObject)->get_designator(), "Sprayer");
-	EXPECT_EQ(std::dynamic_pointer_cast<task_controller_object::DeviceElementObject>(tempObject)->get_element_number(), 1);
+	EXPECT_EQ(std::dynamic_pointer_cast<task_controller_object::DeviceElementObject>(tempObject)->get_element_number(), 0);
 	EXPECT_EQ(std::dynamic_pointer_cast<task_controller_object::DeviceElementObject>(tempObject)->get_number_child_objects(), 0);
 	EXPECT_EQ(std::dynamic_pointer_cast<task_controller_object::DeviceElementObject>(tempObject)->get_parent_object(), 0);
 
@@ -247,13 +253,13 @@ TEST(DDOP_TESTS, DeviceTests)
 
 	EXPECT_EQ(true, testDDOPVersion4.add_device("This is an even longer designator that should get truncated ideally to 128 characters in length but in reality not very many TCs will support this kind of long designator", "1.0.0", "198sdbfaysdfafg987egrn9a87werhiyuawn23", "I++1.0", testLanguageInterface.get_localization_raw_data(), veryLongExtendedStructureLabel, 0));
 
-	// Test that the Device Designator was truncated to 128
+	// Test that the Device Designator was truncated to 32 characters
 	tempPD = testDDOPVersion4.get_object_by_id(0);
 	ASSERT_NE(nullptr, tempPD);
-	EXPECT_EQ(128, tempPD->get_designator().size());
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
-	// Test the serial number that is longer than 32 bytes is working
-	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 38);
+	// Test the serial number was truncated to 32 characters
+	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 32);
 
 	// Test structure label is truncated and not empty
 	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_extended_structure_label().size(), 32);
@@ -261,18 +267,18 @@ TEST(DDOP_TESTS, DeviceTests)
 	// Add an extended structure label to this one
 	std::vector<std::uint8_t> testExtendedLabel = { 'T', 'E', 'S', 'T' };
 
-	EXPECT_EQ(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should warn the user but be tolerated", "1.0.0", "1211111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111113", "I++1.0", testLanguageInterface.get_localization_raw_data(), testExtendedLabel, 0));
+	EXPECT_EQ(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should be truncated", "1.0.0", "1211111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111113", "I++1.0", testLanguageInterface.get_localization_raw_data(), testExtendedLabel, 0));
 
-	// Test that the Device Designator allowed
+	// Test that the Device Designator was truncated to 32 characters
 	tempPD = testDDOPVersion4_2.get_object_by_id(0);
 	ASSERT_NE(nullptr, tempPD);
-	EXPECT_EQ(114, tempPD->get_designator().size());
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
-	// Test serial is truncated to 128
-	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 128);
+	// Test serial is truncated to 32 characters
+	EXPECT_EQ(std::static_pointer_cast<task_controller_object::DeviceObject>(tempPD)->get_serial_number().size(), 32);
 
 	// Adding another device should fail
-	EXPECT_NE(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should warn the user but be tolerated", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
+	EXPECT_NE(true, testDDOPVersion4_2.add_device("This is a long designator that is larger than 32 but smaller than 128, which should be truncated", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
 
 	EXPECT_EQ(tempPD->get_table_id(), "DVC");
 
@@ -306,7 +312,7 @@ TEST(DDOP_TESTS, DeviceTests)
 	objectUnderTest->set_use_extended_structure_label(true);
 	EXPECT_TRUE(objectUnderTest->get_use_extended_structure_label());
 
-	std::array<std::uint8_t, 7> testLocalization = { 0, 1, 2, 3, 4, 5, 6 };
+	std::array<std::uint8_t, 7> testLocalization = { 0, 1, 2, 3, 4, 5, 0xFF };
 	objectUnderTest->set_localization_label(testLocalization);
 	EXPECT_EQ(testLocalization, objectUnderTest->get_localization_label());
 }
@@ -334,14 +340,14 @@ TEST(DDOP_TESTS, DeviceElementDesignatorTests)
 	tempPD = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement));
 	ASSERT_NE(nullptr, tempPD);
 
-	// Version 4 designator should be allowed
-	EXPECT_EQ(76, tempPD->get_designator().size());
+	// Version 4 designator should be truncated to 32 characters
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
 	tempPD = testDDOPVersion4_2.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement));
 	ASSERT_NE(nullptr, tempPD);
 
-	// Version 4 designator should truncate at 128
-	EXPECT_EQ(128, tempPD->get_designator().size());
+	// Version 4 designator should truncate at 32 characters
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
 	EXPECT_EQ(tempPD->get_table_id(), "DET");
 
@@ -379,7 +385,7 @@ TEST(DDOP_TESTS, DeviceElementDesignatorTests)
 	// Test that invalid child objects are rejected
 	DeviceDescriptorObjectPool testDDOPWithBadChildren(3);
 	EXPECT_TRUE(testDDOPWithBadChildren.add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
-	EXPECT_TRUE(testDDOPWithBadChildren.add_device_element("Sprayer", static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement), 0, task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
+	EXPECT_TRUE(testDDOPWithBadChildren.add_device_element("Sprayer", 0, 0, task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
 	EXPECT_TRUE(testDDOPWithBadChildren.add_device_element("Junk Element 1", static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement), 0, task_controller_object::DeviceElementObject::Type::Function, 250));
 	EXPECT_TRUE(testDDOPWithBadChildren.generate_binary_object_pool(binaryDDOP));
 	objectUnderTest = std::static_pointer_cast<task_controller_object::DeviceElementObject>(testDDOPWithBadChildren.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
@@ -406,10 +412,10 @@ TEST(DDOP_TESTS, ProcessDataTests)
 	EXPECT_EQ(true, testDDOPVersion4.add_device_element("Sprayer", static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement), 0, task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
 	EXPECT_EQ(true, testDDOPVersion4.add_device_process_data("This is an even longer designator that should get truncated ideally to 128 characters in length but in reality not very many TCs will support this kind of long designator", static_cast<std::uint16_t>(DataDescriptionIndex::ActualWorkState), NULL_OBJECT_ID, static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet), static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange), static_cast<std::uint16_t>(SprayerDDOPObjectIDs::DeviceActualWorkState)));
 
-	// Version 4+ designators can be 128 long, mostly for utf-8 support, not ascii, but testing it with chars
+	// Version 4 designators are also truncated to 32 characters
 	tempPD = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::DeviceActualWorkState));
 	ASSERT_NE(nullptr, tempPD);
-	EXPECT_EQ(128, tempPD->get_designator().size());
+	EXPECT_EQ(32, tempPD->get_designator().size());
 
 	EXPECT_EQ(tempPD->get_table_id(), "DPD");
 
@@ -459,7 +465,7 @@ TEST(DDOP_TESTS, PropertyTests)
 
 	tempProperty = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::ConnectorType));
 	ASSERT_NE(nullptr, tempProperty);
-	EXPECT_EQ(tempProperty->get_designator().size(), 43);
+	EXPECT_EQ(tempProperty->get_designator().size(), 32);
 
 	EXPECT_EQ(true, testDDOPVersion4_2.add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
 	EXPECT_EQ(true, testDDOPVersion4_2.add_device_element("Sprayer", 1, 0, isobus::task_controller_object::DeviceElementObject::Type::Device, static_cast<std::uint16_t>(SprayerDDOPObjectIDs::MainDeviceElement)));
@@ -471,7 +477,7 @@ TEST(DDOP_TESTS, PropertyTests)
 
 	tempProperty = testDDOPVersion4_2.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::ConnectorType));
 	ASSERT_NE(nullptr, tempProperty);
-	EXPECT_EQ(tempProperty->get_designator().size(), 128);
+	EXPECT_EQ(tempProperty->get_designator().size(), 32);
 
 	// Test Setters
 	auto objectUnderTest = std::static_pointer_cast<task_controller_object::DevicePropertyObject>(tempProperty);
@@ -510,11 +516,11 @@ TEST(DDOP_TESTS, PresentationTests)
 
 	tempPresentation = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::ShortWidthPresentation));
 	ASSERT_NE(nullptr, tempPresentation);
-	EXPECT_EQ(tempPresentation->get_designator().size(), 128);
+	EXPECT_EQ(tempPresentation->get_designator().size(), 32);
 
 	tempPresentation = testDDOPVersion4.get_object_by_id(static_cast<std::uint16_t>(SprayerDDOPObjectIDs::LongWidthPresentation));
 	ASSERT_NE(nullptr, tempPresentation);
-	EXPECT_EQ(tempPresentation->get_designator().size(), 80);
+	EXPECT_EQ(tempPresentation->get_designator().size(), 32);
 
 	// Test Setters
 	auto objectUnderTest = std::static_pointer_cast<task_controller_object::DeviceValuePresentationObject>(tempPresentation);
@@ -535,23 +541,23 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 	std::string isoxml;
 
 	ASSERT_TRUE(testDDOPVersion3.deserialize_binary_object_pool(testObjectPool, sizeof(testObjectPool)));
-	ASSERT_TRUE(testDDOPVersion3.generate_task_data_iso_xml(isoxml));
+	ASSERT_TRUE(testDDOPVersion3.generate_task_data_iso_xml(isoxml, "Open-Agriculture", "1.2.3"));
 	ASSERT_FALSE(isoxml.empty());
 
 	// Validate the ISOXML against a known good file
 	const std::string textXML = R"ISOXML(<?xml version="1.0" encoding="UTF-8"?>
-<ISO11783_TaskData VersionMajor="3" VersionMinor="0" DataTransferOrigin="1">
+<ISO11783_TaskData VersionMajor="3" VersionMinor="3" ManagementSoftwareManufacturer="Open-Agriculture" ManagementSoftwareVersion="1.2.3" DataTransferOrigin="1">
 <DVC A="DVC-1" B="AgIsoStack++ UnitTest" C="1.0.0" D="A00C8000AFE00002" E="123" F="20302E312B2B41" G="FF555500506E65">
-	<DET A="DET-1" B="1" C="1" D="Sprayer" E="0" F="0">
+	<DET A="DET-10000" B="1" C="1" D="Sprayer" E="0" F="0">
 		<DOR A="2"/>
 		<DOR A="4"/>
 	</DET>
-	<DET A="DET-2" B="5" C="6" D="Connector" E="1" F="1">
+	<DET A="DET-10001" B="5" C="6" D="Connector" E="1" F="1">
 		<DOR A="6"/>
 		<DOR A="7"/>
 		<DOR A="8"/>
 	</DET>
-	<DET A="DET-3" B="9" C="2" D="Boom" E="2" F="1">
+	<DET A="DET-10002" B="9" C="2" D="Boom" E="2" F="1">
 		<DOR A="15"/>
 		<DOR A="16"/>
 		<DOR A="17"/>
@@ -560,7 +566,7 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 		<DOR A="1042"/>
 		<DOR A="1058"/>
 	</DET>
-	<DET A="DET-4" B="1074" C="3" D="Product" E="3" F="9">
+	<DET A="DET-10003" B="1074" C="3" D="Product" E="3" F="9">
 		<DOR A="1075"/>
 		<DOR A="1076"/>
 		<DOR A="1077"/>
@@ -569,82 +575,82 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 		<DOR A="1080"/>
 		<DOR A="1081"/>
 	</DET>
-	<DET A="DET-5" B="18" C="4" D="Section 0" E="4" F="9">
+	<DET A="DET-10004" B="18" C="4" D="Section 0" E="4" F="9">
 		<DOR A="530"/>
 		<DOR A="274"/>
 		<DOR A="786"/>
 	</DET>
-	<DET A="DET-6" B="19" C="4" D="Section 1" E="5" F="9">
+	<DET A="DET-10005" B="19" C="4" D="Section 1" E="5" F="9">
 		<DOR A="531"/>
 		<DOR A="275"/>
 		<DOR A="787"/>
 	</DET>
-	<DET A="DET-7" B="20" C="4" D="Section 2" E="6" F="9">
+	<DET A="DET-10006" B="20" C="4" D="Section 2" E="6" F="9">
 		<DOR A="532"/>
 		<DOR A="276"/>
 		<DOR A="788"/>
 	</DET>
-	<DET A="DET-8" B="21" C="4" D="Section 3" E="7" F="9">
+	<DET A="DET-10007" B="21" C="4" D="Section 3" E="7" F="9">
 		<DOR A="533"/>
 		<DOR A="277"/>
 		<DOR A="789"/>
 	</DET>
-	<DET A="DET-9" B="22" C="4" D="Section 4" E="8" F="9">
+	<DET A="DET-10008" B="22" C="4" D="Section 4" E="8" F="9">
 		<DOR A="534"/>
 		<DOR A="278"/>
 		<DOR A="790"/>
 	</DET>
-	<DET A="DET-10" B="23" C="4" D="Section 5" E="9" F="9">
+	<DET A="DET-10009" B="23" C="4" D="Section 5" E="9" F="9">
 		<DOR A="535"/>
 		<DOR A="279"/>
 		<DOR A="791"/>
 	</DET>
-	<DET A="DET-11" B="24" C="4" D="Section 6" E="10" F="9">
+	<DET A="DET-10010" B="24" C="4" D="Section 6" E="10" F="9">
 		<DOR A="536"/>
 		<DOR A="280"/>
 		<DOR A="792"/>
 	</DET>
-	<DET A="DET-12" B="25" C="4" D="Section 7" E="11" F="9">
+	<DET A="DET-10011" B="25" C="4" D="Section 7" E="11" F="9">
 		<DOR A="537"/>
 		<DOR A="281"/>
 		<DOR A="793"/>
 	</DET>
-	<DET A="DET-13" B="26" C="4" D="Section 8" E="12" F="9">
+	<DET A="DET-10012" B="26" C="4" D="Section 8" E="12" F="9">
 		<DOR A="538"/>
 		<DOR A="282"/>
 		<DOR A="794"/>
 	</DET>
-	<DET A="DET-14" B="27" C="4" D="Section 9" E="13" F="9">
+	<DET A="DET-10013" B="27" C="4" D="Section 9" E="13" F="9">
 		<DOR A="539"/>
 		<DOR A="283"/>
 		<DOR A="795"/>
 	</DET>
-	<DET A="DET-15" B="28" C="4" D="Section 10" E="14" F="9">
+	<DET A="DET-10014" B="28" C="4" D="Section 10" E="14" F="9">
 		<DOR A="540"/>
 		<DOR A="284"/>
 		<DOR A="796"/>
 	</DET>
-	<DET A="DET-16" B="29" C="4" D="Section 11" E="15" F="9">
+	<DET A="DET-10015" B="29" C="4" D="Section 11" E="15" F="9">
 		<DOR A="541"/>
 		<DOR A="285"/>
 		<DOR A="797"/>
 	</DET>
-	<DET A="DET-17" B="30" C="4" D="Section 12" E="16" F="9">
+	<DET A="DET-10016" B="30" C="4" D="Section 12" E="16" F="9">
 		<DOR A="542"/>
 		<DOR A="286"/>
 		<DOR A="798"/>
 	</DET>
-	<DET A="DET-18" B="31" C="4" D="Section 13" E="17" F="9">
+	<DET A="DET-10017" B="31" C="4" D="Section 13" E="17" F="9">
 		<DOR A="543"/>
 		<DOR A="287"/>
 		<DOR A="799"/>
 	</DET>
-	<DET A="DET-19" B="32" C="4" D="Section 14" E="18" F="9">
+	<DET A="DET-10018" B="32" C="4" D="Section 14" E="18" F="9">
 		<DOR A="544"/>
 		<DOR A="288"/>
 		<DOR A="800"/>
 	</DET>
-	<DET A="DET-20" B="33" C="4" D="Section 15" E="19" F="9">
+	<DET A="DET-10019" B="33" C="4" D="Section 15" E="19" F="9">
 		<DOR A="545"/>
 		<DOR A="289"/>
 		<DOR A="801"/>
@@ -719,12 +725,12 @@ TEST(DDOP_TESTS, ISOXMLOutput)
 	<DPT A="289" B="0086" C="-20" D="Offset X" E="1085"/>
 	<DPT A="545" B="0087" C="17145" D="Offset Y" E="1085"/>
 	<DPT A="801" B="0043" C="2286" D="Width" E="1085"/>
-	<DVP A="1084" B="0" C="1.000000" D="0" E="mm"/>
-	<DVP A="1085" B="0" C="0.001000" D="0" E="m"/>
-	<DVP A="1082" B="0" C="1.000000" D="0" E="m^2"/>
-	<DVP A="1086" B="0" C="0.001000" D="0" E="L"/>
-	<DVP A="1083" B="0" C="1.000000" D="1" E="minutes"/>
-	<DVP A="1087" B="0" C="0.001000" D="1" E="L/ha"/>
+	<DVP A="1084" B="0" C="1" D="0" E="mm"/>
+	<DVP A="1085" B="0" C="0.001" D="0" E="m"/>
+	<DVP A="1082" B="0" C="1" D="0" E="m^2"/>
+	<DVP A="1086" B="0" C="0.001" D="0" E="L"/>
+	<DVP A="1083" B="0" C="1" D="1" E="minutes"/>
+	<DVP A="1087" B="0" C="0.001" D="1" E="L/ha"/>
 </DVC>
 </ISO11783_TaskData>
 )ISOXML";
@@ -762,6 +768,7 @@ TEST(DDOP_TESTS, ISOXMLOutputPadsShortStructureLabel)
 	std::string isoxml;
 
 	ASSERT_TRUE(testDDOP.add_device("Sprayer", "1.0", "1", "AB", testLanguageInterface.get_localization_raw_data(), std::vector<std::uint8_t>(), 0));
+	ASSERT_TRUE(testDDOP.add_device_element("Sprayer", 0, 0, task_controller_object::DeviceElementObject::Type::Device, 1));
 
 	ASSERT_TRUE(testDDOP.generate_task_data_iso_xml(isoxml));
 	EXPECT_NE(std::string::npos, isoxml.find(R"(F="20202020204241")"));
@@ -800,4 +807,939 @@ TEST(DDOP_TESTS, DataSpanOfBytesIsUnchanged)
 	EXPECT_EQ(3u, span.size());
 	EXPECT_EQ(3, span.end() - span.begin());
 	EXPECT_EQ(3, span[2]);
+}
+
+TEST(DDOP_TESTS, TruncatedDeviceElementIsRejected)
+{
+	std::vector<std::uint8_t> binaryPool = { 'D', 'E', 'T', 0x01, 0x00 };
+	DeviceDescriptorObjectPool pool;
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(binaryPool, NAME(0)));
+}
+
+class DDOPConformanceTest : public testing::Test
+{
+protected:
+	static constexpr std::uint16_t ROOT_ELEMENT_ID = 1;
+	static constexpr std::uint16_t FUNCTION_ELEMENT_ID = 2;
+	static constexpr std::uint16_t PROCESS_DATA_ID = 3;
+	static constexpr std::uint16_t PRESENTATION_ID = 4;
+	static constexpr std::array<std::uint8_t, 7> LOCALIZATION_LABEL = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+
+	void add_minimal_pool(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		ASSERT_TRUE(pool.add_device("Dev", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), 0));
+		ASSERT_TRUE(pool.add_device_element("Root", 0, 0, task_controller_object::DeviceElementObject::Type::Device, ROOT_ELEMENT_ID));
+		ASSERT_TRUE(pool.add_device_element("Func", 1, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, FUNCTION_ELEMENT_ID));
+		ASSERT_TRUE(pool.add_device_process_data("PD", 1, PRESENTATION_ID, 1, 1, PROCESS_DATA_ID));
+		ASSERT_TRUE(pool.add_device_value_presentation("", 0, 1.0f, 1, PRESENTATION_ID));
+		element(pool, FUNCTION_ELEMENT_ID)->add_reference_to_child_object(PROCESS_DATA_ID);
+	}
+
+	std::shared_ptr<task_controller_object::DeviceElementObject> element(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t id)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool.get_object_by_id(id));
+	}
+
+	std::shared_ptr<task_controller_object::DeviceProcessDataObject> process_data(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceProcessDataObject>(pool.get_object_by_id(PROCESS_DATA_ID));
+	}
+
+	std::shared_ptr<task_controller_object::DeviceValuePresentationObject> presentation(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceValuePresentationObject>(pool.get_object_by_id(PRESENTATION_ID));
+	}
+
+	std::shared_ptr<task_controller_object::DeviceObject> device(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		return std::static_pointer_cast<task_controller_object::DeviceObject>(pool.get_object_by_id(0));
+	}
+
+	std::vector<std::uint8_t> generate(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		std::vector<std::uint8_t> binary;
+		EXPECT_TRUE(pool.generate_binary_object_pool(binary)) << "generate";
+		return binary;
+	}
+
+	bool is_valid(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		std::uint16_t parentObjectID = 0;
+		std::uint16_t faultyObjectID = 0;
+		bool unknownObjectReference = false;
+		return pool.validate(parentObjectID, faultyObjectID, unknownObjectReference);
+	}
+
+	void expect_fault(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t faulty, std::uint16_t parent, bool unknown, const std::string &label)
+	{
+		std::uint16_t parentObjectID = 0;
+		std::uint16_t faultyObjectID = 0;
+		bool unknownObjectReference = !unknown;
+		std::vector<std::uint8_t> binary;
+
+		EXPECT_FALSE(pool.validate(parentObjectID, faultyObjectID, unknownObjectReference)) << label;
+		EXPECT_EQ(faulty, faultyObjectID) << label;
+		EXPECT_EQ(parent, parentObjectID) << label;
+		EXPECT_EQ(unknown, unknownObjectReference) << label;
+		EXPECT_FALSE(pool.generate_binary_object_pool(binary)) << label;
+	}
+};
+
+TEST_F(DDOPConformanceTest, MinimalPoolIsValid)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	std::uint16_t parentObjectID = 0;
+	std::uint16_t faultyObjectID = 0;
+	bool unknownObjectReference = true;
+	EXPECT_TRUE(pool.validate(parentObjectID, faultyObjectID, unknownObjectReference));
+	EXPECT_EQ(NULL_OBJECT_ID, parentObjectID);
+	EXPECT_EQ(NULL_OBJECT_ID, faultyObjectID);
+	EXPECT_FALSE(unknownObjectReference);
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	EXPECT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	EXPECT_TRUE(is_valid(parsedPool));
+}
+
+TEST_F(DDOPConformanceTest, ValidateReportsTheFaultyObjectAndItsParent)
+{
+	constexpr std::uint16_t MISSING_CHILD_ID = 99;
+	constexpr std::uint16_t MISSING_PRESENTATION_ID = 98;
+	constexpr std::uint16_t MISSING_PARENT_ID = 97;
+	constexpr std::uint16_t UNREFERENCED_PRESENTATION_ID = 5;
+
+	DeviceDescriptorObjectPool missingChild;
+	add_minimal_pool(missingChild);
+	element(missingChild, FUNCTION_ELEMENT_ID)->add_reference_to_child_object(MISSING_CHILD_ID);
+	expect_fault(missingChild, MISSING_CHILD_ID, FUNCTION_ELEMENT_ID, true, "missing child");
+
+	DeviceDescriptorObjectPool missingPresentation;
+	add_minimal_pool(missingPresentation);
+	process_data(missingPresentation)->set_device_value_presentation_object_id(MISSING_PRESENTATION_ID);
+	expect_fault(missingPresentation, MISSING_PRESENTATION_ID, PROCESS_DATA_ID, true, "missing presentation");
+
+	DeviceDescriptorObjectPool missingParent;
+	add_minimal_pool(missingParent);
+	element(missingParent, FUNCTION_ELEMENT_ID)->set_parent_object(MISSING_PARENT_ID);
+	expect_fault(missingParent, FUNCTION_ELEMENT_ID, MISSING_PARENT_ID, true, "missing parent");
+
+	DeviceDescriptorObjectPool wrongChildType;
+	add_minimal_pool(wrongChildType);
+	element(wrongChildType, FUNCTION_ELEMENT_ID)->add_reference_to_child_object(PRESENTATION_ID);
+	expect_fault(wrongChildType, PRESENTATION_ID, FUNCTION_ELEMENT_ID, false, "wrong child type");
+
+	DeviceDescriptorObjectPool noDevice;
+	add_minimal_pool(noDevice);
+	ASSERT_TRUE(noDevice.remove_object_with_id(0));
+	expect_fault(noDevice, 0, NULL_OBJECT_ID, true, "no device object");
+
+	DeviceDescriptorObjectPool duplicateId;
+	add_minimal_pool(duplicateId);
+	ASSERT_TRUE(duplicateId.add_device_value_presentation("", 0, 1.0f, 1, UNREFERENCED_PRESENTATION_ID));
+	duplicateId.get_object_by_id(UNREFERENCED_PRESENTATION_ID)->set_object_id(PROCESS_DATA_ID);
+	expect_fault(duplicateId, PROCESS_DATA_ID, NULL_OBJECT_ID, false, "duplicate object ID");
+
+	DeviceDescriptorObjectPool reservedId;
+	add_minimal_pool(reservedId);
+	ASSERT_TRUE(reservedId.add_device_value_presentation("", 0, 1.0f, 1, UNREFERENCED_PRESENTATION_ID));
+	reservedId.get_object_by_id(UNREFERENCED_PRESENTATION_ID)->set_object_id(NULL_OBJECT_ID);
+	expect_fault(reservedId, NULL_OBJECT_ID, NULL_OBJECT_ID, false, "reserved object ID");
+
+	DeviceDescriptorObjectPool deviceElementUnderElement;
+	add_minimal_pool(deviceElementUnderElement);
+	element(deviceElementUnderElement, ROOT_ELEMENT_ID)->set_type(task_controller_object::DeviceElementObject::Type::Function);
+	element(deviceElementUnderElement, FUNCTION_ELEMENT_ID)->set_type(task_controller_object::DeviceElementObject::Type::Device);
+	element(deviceElementUnderElement, FUNCTION_ELEMENT_ID)->set_element_number(0);
+	expect_fault(deviceElementUnderElement, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "Device element under another element");
+}
+
+TEST_F(DDOPConformanceTest, ParentLoopIsRejected)
+{
+	constexpr std::uint16_t FIRST_LOOP_ELEMENT_ID = 5;
+	constexpr std::uint16_t SECOND_LOOP_ELEMENT_ID = 6;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Loop1", 2, SECOND_LOOP_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, FIRST_LOOP_ELEMENT_ID));
+	ASSERT_TRUE(pool.add_device_element("Loop2", 3, FIRST_LOOP_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, SECOND_LOOP_ELEMENT_ID));
+	expect_fault(pool, FIRST_LOOP_ELEMENT_ID, SECOND_LOOP_ELEMENT_ID, false, "elements that are each other's parent");
+
+	element(pool, SECOND_LOOP_ELEMENT_ID)->set_parent_object(ROOT_ELEMENT_ID);
+	EXPECT_TRUE(is_valid(pool));
+}
+
+TEST_F(DDOPConformanceTest, ValidateRejectsValuesOutOfRange)
+{
+	constexpr std::uint16_t BEYOND_MAX_ELEMENT_NUMBER = 4096;
+	constexpr std::uint8_t BEYOND_MAX_PROPERTIES = 8;
+	constexpr std::uint8_t BEYOND_MAX_TRIGGER_METHODS = 32;
+	constexpr std::uint8_t BEYOND_MAX_DECIMALS = 8;
+
+	DeviceDescriptorObjectPool invalidType;
+	add_minimal_pool(invalidType);
+	element(invalidType, FUNCTION_ELEMENT_ID)->set_type(static_cast<task_controller_object::DeviceElementObject::Type>(0));
+	expect_fault(invalidType, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "element type 0");
+
+	DeviceDescriptorObjectPool elementNumber;
+	add_minimal_pool(elementNumber);
+	element(elementNumber, FUNCTION_ELEMENT_ID)->set_element_number(BEYOND_MAX_ELEMENT_NUMBER);
+	expect_fault(elementNumber, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "element number 4096");
+
+	DeviceDescriptorObjectPool properties;
+	add_minimal_pool(properties);
+	process_data(properties)->set_properties_bitfield(BEYOND_MAX_PROPERTIES);
+	expect_fault(properties, PROCESS_DATA_ID, NULL_OBJECT_ID, false, "properties 8");
+
+	DeviceDescriptorObjectPool triggers;
+	add_minimal_pool(triggers);
+	process_data(triggers)->set_trigger_methods_bitfield(BEYOND_MAX_TRIGGER_METHODS);
+	expect_fault(triggers, PROCESS_DATA_ID, NULL_OBJECT_ID, false, "trigger methods 32");
+
+	DeviceDescriptorObjectPool decimals;
+	add_minimal_pool(decimals);
+	presentation(decimals)->set_number_of_decimals(BEYOND_MAX_DECIMALS);
+	expect_fault(decimals, PRESENTATION_ID, NULL_OBJECT_ID, false, "decimals 8");
+
+	DeviceDescriptorObjectPool secondDeviceElement;
+	add_minimal_pool(secondDeviceElement);
+	element(secondDeviceElement, FUNCTION_ELEMENT_ID)->set_type(task_controller_object::DeviceElementObject::Type::Device);
+	element(secondDeviceElement, FUNCTION_ELEMENT_ID)->set_element_number(0);
+	expect_fault(secondDeviceElement, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "second Device element");
+
+	DeviceDescriptorObjectPool rootElementNumber;
+	add_minimal_pool(rootElementNumber);
+	element(rootElementNumber, ROOT_ELEMENT_ID)->set_element_number(1);
+	expect_fault(rootElementNumber, ROOT_ELEMENT_ID, 0, false, "Device element number 1");
+
+	DeviceDescriptorObjectPool noDeviceElement;
+	add_minimal_pool(noDeviceElement);
+	element(noDeviceElement, ROOT_ELEMENT_ID)->set_type(task_controller_object::DeviceElementObject::Type::Function);
+	expect_fault(noDeviceElement, 0, NULL_OBJECT_ID, false, "no Device element");
+
+	DeviceDescriptorObjectPool structureLabelWithFF;
+	add_minimal_pool(structureLabelWithFF);
+	device(structureLabelWithFF)->set_structure_label("AB\xFF");
+	expect_fault(structureLabelWithFF, 0, NULL_OBJECT_ID, false, "0xFF in the structure label");
+
+	DeviceDescriptorObjectPool settableAndControlSource;
+	add_minimal_pool(settableAndControlSource);
+	process_data(settableAndControlSource)->set_properties_bitfield(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable) | static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource));
+	expect_fault(settableAndControlSource, PROCESS_DATA_ID, NULL_OBJECT_ID, false, "settable and control source");
+
+	DeviceDescriptorObjectPool controlSourceBelowVersion4(3);
+	add_minimal_pool(controlSourceBelowVersion4);
+	process_data(controlSourceBelowVersion4)->set_properties_bitfield(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource));
+	expect_fault(controlSourceBelowVersion4, PROCESS_DATA_ID, NULL_OBJECT_ID, false, "control source at version 3");
+}
+
+TEST_F(DDOPConformanceTest, ValidateRejectsLengthsOutOfRange)
+{
+	DeviceDescriptorObjectPool longDesignator;
+	add_minimal_pool(longDesignator);
+	device(longDesignator)->set_designator(std::string(task_controller_object::Object::MAX_DESIGNATOR_LENGTH + 1, 'a'));
+	expect_fault(longDesignator, 0, NULL_OBJECT_ID, false, "device designator 129");
+
+	DeviceDescriptorObjectPool longSoftwareVersion;
+	add_minimal_pool(longSoftwareVersion);
+	device(longSoftwareVersion)->set_software_version(std::string(300, 'a'));
+	expect_fault(longSoftwareVersion, 0, NULL_OBJECT_ID, false, "software version 300");
+
+	DeviceDescriptorObjectPool longExtendedLabel;
+	add_minimal_pool(longExtendedLabel);
+	device(longExtendedLabel)->set_extended_structure_label(std::vector<std::uint8_t>(task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH + 1, 1));
+	expect_fault(longExtendedLabel, 0, NULL_OBJECT_ID, false, "extended label 33");
+
+	DeviceDescriptorObjectPool legacyPool(3);
+	add_minimal_pool(legacyPool);
+	element(legacyPool, FUNCTION_ELEMENT_ID)->set_designator(std::string(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH + 1, 'a'));
+	expect_fault(legacyPool, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "legacy designator 33");
+
+	DeviceDescriptorObjectPool longElementDesignator;
+	add_minimal_pool(longElementDesignator);
+	element(longElementDesignator, FUNCTION_ELEMENT_ID)->set_designator(std::string(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH + 1, 'a'));
+	expect_fault(longElementDesignator, FUNCTION_ELEMENT_ID, ROOT_ELEMENT_ID, false, "33 characters at version 4");
+}
+
+TEST_F(DDOPConformanceTest, AddingTextLongerThan32CharactersTruncatesIt)
+{
+	constexpr std::uint16_t PROPERTY_ID = 5;
+	const std::string longText(40, 'a');
+	const std::string expectedText(32, 'a');
+
+	DeviceDescriptorObjectPool pool(4);
+	ASSERT_TRUE(pool.add_device(longText, longText, longText, "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), 0));
+	ASSERT_TRUE(pool.add_device_element(longText, 0, 0, task_controller_object::DeviceElementObject::Type::Device, ROOT_ELEMENT_ID));
+	ASSERT_TRUE(pool.add_device_process_data(longText, 1, NULL_OBJECT_ID, 1, 1, PROCESS_DATA_ID));
+	ASSERT_TRUE(pool.add_device_property(longText, 0, 1, NULL_OBJECT_ID, PROPERTY_ID));
+	ASSERT_TRUE(pool.add_device_value_presentation(longText, 0, 1.0f, 1, PRESENTATION_ID));
+	element(pool, ROOT_ELEMENT_ID)->add_reference_to_child_object(PROCESS_DATA_ID);
+	element(pool, ROOT_ELEMENT_ID)->add_reference_to_child_object(PROPERTY_ID);
+
+	EXPECT_EQ(expectedText, device(pool)->get_designator());
+	EXPECT_EQ(expectedText, device(pool)->get_software_version());
+	EXPECT_EQ(expectedText, device(pool)->get_serial_number());
+	EXPECT_EQ(expectedText, element(pool, ROOT_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(expectedText, process_data(pool)->get_designator());
+	EXPECT_EQ(expectedText, pool.get_object_by_id(PROPERTY_ID)->get_designator());
+	EXPECT_EQ(expectedText, presentation(pool)->get_designator());
+	generate(pool);
+}
+
+TEST_F(DDOPConformanceTest, TruncatingTextKeepsWholeUtf8Characters)
+{
+	constexpr std::uint16_t TWO_BYTE_ELEMENT_ID = 5;
+	constexpr std::uint16_t FOUR_BYTE_ELEMENT_ID = 6;
+	std::string tooManyTwoByteCharacters;
+	std::string fittingFourByteCharacters;
+
+	for (std::size_t i = 0; i < 40; i++)
+	{
+		tooManyTwoByteCharacters += "\xC3\xA9";
+	}
+	for (std::size_t i = 0; i < 32; i++)
+	{
+		fittingFourByteCharacters += "\xF0\x9F\x9A\x9C";
+	}
+
+	DeviceDescriptorObjectPool pool(4);
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element(tooManyTwoByteCharacters, 2, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, TWO_BYTE_ELEMENT_ID));
+	ASSERT_TRUE(pool.add_device_element(fittingFourByteCharacters, 3, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, FOUR_BYTE_ELEMENT_ID));
+
+	EXPECT_EQ(64U, element(pool, TWO_BYTE_ELEMENT_ID)->get_designator().size());
+	EXPECT_EQ(tooManyTwoByteCharacters.substr(0, 64), element(pool, TWO_BYTE_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(fittingFourByteCharacters, element(pool, FOUR_BYTE_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(128U, element(pool, FOUR_BYTE_ELEMENT_ID)->get_designator().size());
+	generate(pool);
+}
+
+TEST_F(DDOPConformanceTest, LocalizationLabelByte7IsAlwaysFF)
+{
+	constexpr std::uint8_t RESERVED_BYTE = 0xFF;
+	const std::array<std::uint8_t, 7> badLabel = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0x00 };
+
+	DeviceDescriptorObjectPool pool;
+	ASSERT_TRUE(pool.add_device("Dev", "1", "1", "S", badLabel, std::vector<std::uint8_t>(), 0));
+	EXPECT_EQ(RESERVED_BYTE, device(pool)->get_localization_label()[6]);
+
+	device(pool)->set_localization_label(badLabel);
+	EXPECT_EQ(RESERVED_BYTE, device(pool)->get_localization_label()[6]);
+
+	auto deviceRecord = device(pool)->get_binary_object();
+	ASSERT_GE(deviceRecord.size(), 2U);
+	EXPECT_EQ(RESERVED_BYTE, deviceRecord[deviceRecord.size() - 2]);
+}
+
+TEST_F(DDOPConformanceTest, LocalizationLabelMayHoldFFForUnavailableUnits)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_localization_label({ 'e', 'n', 0x50, 0x00, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(is_valid(pool));
+}
+
+TEST_F(DDOPConformanceTest, DowngradingToVersion3TruncatesVersion4Fields)
+{
+	constexpr std::size_t LEGACY_LENGTH = task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH;
+	constexpr std::size_t LONG_LENGTH = 40;
+	constexpr std::uint8_t MEMBER_OF_DEFAULT_SET = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet);
+	constexpr std::uint8_t CONTROL_SOURCE = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource);
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_designator(std::string(LONG_LENGTH, 'a'));
+	device(pool)->set_software_version(std::string(LONG_LENGTH, 'b'));
+	device(pool)->set_serial_number(std::string(LONG_LENGTH, 'c'));
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(std::string(LONG_LENGTH, 'd'));
+	process_data(pool)->set_properties_bitfield(MEMBER_OF_DEFAULT_SET | CONTROL_SOURCE);
+
+	pool.set_task_controller_compatibility_level(3);
+
+	EXPECT_EQ(LEGACY_LENGTH, device(pool)->get_designator().size());
+	EXPECT_EQ(LEGACY_LENGTH, device(pool)->get_software_version().size());
+	EXPECT_EQ(LEGACY_LENGTH, device(pool)->get_serial_number().size());
+	EXPECT_EQ(LEGACY_LENGTH, element(pool, FUNCTION_ELEMENT_ID)->get_designator().size());
+	EXPECT_EQ(MEMBER_OF_DEFAULT_SET, process_data(pool)->get_properties_bitfield());
+
+	EXPECT_TRUE(is_valid(pool));
+}
+
+TEST_F(DDOPConformanceTest, VersionAboveTheSupportedOneIsClamped)
+{
+	const auto maxVersion = DeviceDescriptorObjectPool::get_max_supported_task_controller_version();
+
+	DeviceDescriptorObjectPool pool;
+	pool.set_task_controller_compatibility_level(maxVersion + 1);
+	EXPECT_EQ(maxVersion, pool.get_task_controller_compatibility_level());
+
+	DeviceDescriptorObjectPool constructedPool(maxVersion + 1);
+	EXPECT_EQ(maxVersion, constructedPool.get_task_controller_compatibility_level());
+}
+
+TEST_F(DDOPConformanceTest, DowngradeTruncatesAtCharacterBoundary)
+{
+	const std::string asciiPart(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH - 1, 'a');
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(asciiPart + "\xC3\xA9");
+	ASSERT_EQ(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH + 1, element(pool, FUNCTION_ELEMENT_ID)->get_designator().size());
+
+	pool.set_task_controller_compatibility_level(3);
+
+	EXPECT_EQ(asciiPart, element(pool, FUNCTION_ELEMENT_ID)->get_designator());
+}
+
+TEST_F(DDOPConformanceTest, ScaleLimitsAreEnforcedByValidate)
+{
+	std::uint16_t parentObjectID = 0;
+	std::uint16_t faultyObjectID = 0;
+	bool unknownObjectReference = false;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	for (const float scale : { 0.0f, 1e-10f, 1e9f, std::numeric_limits<float>::infinity() })
+	{
+		presentation(pool)->set_scale(scale);
+		EXPECT_FALSE(pool.validate(parentObjectID, faultyObjectID, unknownObjectReference)) << scale;
+		EXPECT_EQ(PRESENTATION_ID, faultyObjectID) << scale;
+	}
+
+	for (const float scale : { 1e-9f, 1e8f })
+	{
+		presentation(pool)->set_scale(scale);
+		EXPECT_TRUE(pool.validate(parentObjectID, faultyObjectID, unknownObjectReference)) << scale;
+	}
+}
+
+TEST_F(DDOPConformanceTest, DeviceObjectConstructorForcesReservedByte)
+{
+	constexpr std::uint8_t RESERVED_BYTE = 0xFF;
+	const std::array<std::uint8_t, 7> badLabel = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0x00 };
+
+	task_controller_object::DeviceObject deviceObject("Dev", "1", "1", "S", badLabel, std::vector<std::uint8_t>(), 0, true);
+
+	EXPECT_EQ(RESERVED_BYTE, deviceObject.get_localization_label()[6]);
+}
+
+TEST_F(DDOPConformanceTest, MalformedTextFailsBinaryGenerationOnly)
+{
+	const std::vector<std::pair<std::string, std::string>> cases = {
+		{ "\x80\x80\x80\x80", "orphan continuation" },
+		{ std::string("\xEF\xBB\xBF") + "Boom", "byte order mark" },
+		{ "\xC0\xAF", "overlong" },
+		{ "\xED\xA0\x80", "surrogate" },
+		{ "\xF4\x90\x80\x80", "above U+10FFFF" },
+		{ "\xE2\x82", "cut short" },
+		{ "\xFF", "invalid lead byte" }
+	};
+
+	for (const auto &currentCase : cases)
+	{
+		DeviceDescriptorObjectPool pool;
+		add_minimal_pool(pool);
+		element(pool, FUNCTION_ELEMENT_ID)->set_designator(currentCase.first);
+
+		std::vector<std::uint8_t> binary;
+
+		EXPECT_TRUE(is_valid(pool)) << currentCase.second;
+		EXPECT_FALSE(pool.generate_binary_object_pool(binary)) << currentCase.second;
+	}
+}
+
+TEST_F(DDOPConformanceTest, MalformedDeviceTextFailsBinaryGeneration)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	std::vector<std::uint8_t> binary;
+
+	device(pool)->set_serial_number("\x80");
+	EXPECT_FALSE(pool.generate_binary_object_pool(binary));
+
+	device(pool)->set_serial_number("1");
+	device(pool)->set_software_version("\xFF");
+	EXPECT_FALSE(pool.generate_binary_object_pool(binary));
+}
+
+TEST_F(DDOPConformanceTest, WellFormedUtf8Generates)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(std::string("\xC3\xA9") + "\xE2\x82\xAC" + "\xF0\x9F\x8C\xBE" + "a");
+
+	std::vector<std::uint8_t> binary;
+	EXPECT_TRUE(pool.generate_binary_object_pool(binary));
+}
+
+TEST_F(DDOPConformanceTest, ObjectIDRepeatedInOneTransferIsRejected)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto binary = generate(pool);
+	auto presentationRecord = pool.get_object_by_id(PRESENTATION_ID)->get_binary_object();
+	binary.insert(binary.end(), presentationRecord.begin(), presentationRecord.end());
+	DeviceDescriptorObjectPool parsedPool;
+	EXPECT_FALSE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+
+	auto deviceRecord = pool.get_object_by_id(0)->get_binary_object();
+	auto twoDevices = deviceRecord;
+	twoDevices.insert(twoDevices.end(), deviceRecord.begin(), deviceRecord.end());
+	DeviceDescriptorObjectPool secondParsedPool;
+	EXPECT_FALSE(secondParsedPool.deserialize_binary_object_pool(twoDevices, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, ObjectInALaterTransferReplacesTheSameID)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	ASSERT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	const auto sizeBefore = parsedPool.size();
+
+	auto replacement = task_controller_object::DeviceValuePresentationObject("", 0, 1.0f, 3, PRESENTATION_ID).get_binary_object();
+	EXPECT_TRUE(parsedPool.deserialize_binary_object_pool(replacement, NAME(0)));
+	EXPECT_EQ(sizeBefore, parsedPool.size());
+	EXPECT_EQ(3, presentation(parsedPool)->get_number_of_decimals());
+}
+
+TEST_F(DDOPConformanceTest, OnlyTheDeviceObjectHasIDZero)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto deviceRecord = pool.get_object_by_id(0)->get_binary_object();
+	deviceRecord[3] = 1;
+	deviceRecord[4] = 0;
+	DeviceDescriptorObjectPool deviceWithNonZeroID;
+	EXPECT_FALSE(deviceWithNonZeroID.deserialize_binary_object_pool(deviceRecord, NAME(0)));
+
+	auto elementRecord = pool.get_object_by_id(ROOT_ELEMENT_ID)->get_binary_object();
+	elementRecord[3] = 0;
+	elementRecord[4] = 0;
+	DeviceDescriptorObjectPool elementWithZeroID;
+	EXPECT_FALSE(elementWithZeroID.deserialize_binary_object_pool(elementRecord, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, DeviceElementWithMoreThan255ChildrenParses)
+{
+	constexpr std::uint16_t MANY_CHILDREN_ELEMENT_ID = 5;
+	constexpr std::uint16_t FIRST_CHILD_ID = 100;
+	constexpr std::uint16_t NUMBER_OF_CHILDREN = 300;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Many", 2, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, MANY_CHILDREN_ELEMENT_ID));
+	for (std::uint16_t i = 0; i < NUMBER_OF_CHILDREN; i++)
+	{
+		ASSERT_TRUE(pool.add_device_process_data("", 1, NULL_OBJECT_ID, 1, 1, FIRST_CHILD_ID + i));
+		element(pool, MANY_CHILDREN_ELEMENT_ID)->add_reference_to_child_object(FIRST_CHILD_ID + i);
+	}
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	ASSERT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	EXPECT_EQ(NUMBER_OF_CHILDREN, element(parsedPool, MANY_CHILDREN_ELEMENT_ID)->get_number_child_objects());
+}
+
+TEST_F(DDOPConformanceTest, DesignatorLimitIs128Bytes)
+{
+	std::string designator;
+	for (std::size_t i = 0; i < task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH; i++)
+	{
+		designator += "\xF0\x9F\x8C\xBE";
+	}
+	ASSERT_EQ(task_controller_object::Object::MAX_DESIGNATOR_LENGTH, designator.size());
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	pool.get_object_by_id(0)->set_designator(designator);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(designator);
+	presentation(pool)->set_designator(designator);
+
+	auto binary = generate(pool);
+	DeviceDescriptorObjectPool parsedPool;
+	ASSERT_TRUE(parsedPool.deserialize_binary_object_pool(binary, NAME(0)));
+	EXPECT_EQ(designator, parsedPool.get_object_by_id(0)->get_designator());
+	EXPECT_EQ(designator, element(parsedPool, FUNCTION_ELEMENT_ID)->get_designator());
+	EXPECT_EQ(designator, presentation(parsedPool)->get_designator());
+
+	auto elementRecord = pool.get_object_by_id(FUNCTION_ELEMENT_ID)->get_binary_object();
+	elementRecord.insert(elementRecord.begin() + 7, 'a');
+	elementRecord[6] = static_cast<std::uint8_t>(task_controller_object::Object::MAX_DESIGNATOR_LENGTH + 1);
+	DeviceDescriptorObjectPool tooLongPool;
+	EXPECT_FALSE(tooLongPool.deserialize_binary_object_pool(elementRecord, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, FailedRedefinitionKeepsOldObject)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	presentation(pool)->set_designator("Unit");
+	presentation(pool)->set_scale(2.5f);
+	const auto sizeBefore = pool.size();
+
+	auto truncatedRecord = task_controller_object::DeviceValuePresentationObject("Other", 0, 1.0f, 3, PRESENTATION_ID).get_binary_object();
+	truncatedRecord.pop_back();
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(truncatedRecord, NAME(0)));
+
+	ASSERT_EQ(sizeBefore, pool.size());
+	ASSERT_NE(nullptr, pool.get_object_by_id(PRESENTATION_ID));
+	EXPECT_EQ("Unit", presentation(pool)->get_designator());
+	EXPECT_FLOAT_EQ(2.5f, presentation(pool)->get_scale());
+}
+
+TEST_F(DDOPConformanceTest, NameMismatchDoesNotReplaceDevice)
+{
+	constexpr std::uint64_t CLIENT_NAME = 0x1234;
+	constexpr std::uint64_t OTHER_NAME = 0x5678;
+
+	DeviceDescriptorObjectPool pool;
+	ASSERT_TRUE(pool.add_device("Dev", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), CLIENT_NAME));
+
+	auto otherDeviceRecord = task_controller_object::DeviceObject("Other", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), OTHER_NAME, true).get_binary_object();
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(otherDeviceRecord, NAME(CLIENT_NAME)));
+	ASSERT_NE(nullptr, pool.get_object_by_id(0));
+	EXPECT_EQ("Dev", device(pool)->get_designator());
+}
+
+TEST_F(DDOPConformanceTest, ParserRejectsLongDesignatorBelowVersion4)
+{
+	DeviceDescriptorObjectPool version4Pool;
+	add_minimal_pool(version4Pool);
+	ASSERT_TRUE(version4Pool.add_device_element("", 3, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, 5));
+	version4Pool.get_object_by_id(5)->set_designator(std::string(task_controller_object::Object::MAX_DESIGNATOR_LEGACY_LENGTH + 1, 'a'));
+	auto longElementRecord = version4Pool.get_object_by_id(5)->get_binary_object();
+
+	DeviceDescriptorObjectPool version3Pool(3);
+	EXPECT_FALSE(version3Pool.deserialize_binary_object_pool(longElementRecord, NAME(0)));
+
+	DeviceDescriptorObjectPool secondVersion4Pool;
+	EXPECT_TRUE(secondVersion4Pool.deserialize_binary_object_pool(longElementRecord, NAME(0)));
+}
+
+TEST_F(DDOPConformanceTest, ReplacedDeviceObjectKeepsItsPosition)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	auto replacement = task_controller_object::DeviceObject("Other", "1", "1", "S", LOCALIZATION_LABEL, std::vector<std::uint8_t>(), 0, true).get_binary_object();
+	ASSERT_TRUE(pool.deserialize_binary_object_pool(replacement, NAME(0)));
+	EXPECT_EQ("Other", device(pool)->get_designator());
+
+	auto binary = generate(pool);
+	ASSERT_GE(binary.size(), 3U);
+	EXPECT_EQ('D', binary[0]);
+	EXPECT_EQ('V', binary[1]);
+	EXPECT_EQ('C', binary[2]);
+}
+
+TEST_F(DDOPConformanceTest, FailedTransferRestoresTheWholePool)
+{
+	constexpr std::uint16_t ADDED_PRESENTATION_ID = 9;
+	constexpr std::uint16_t TRUNCATED_PRESENTATION_ID = 10;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	const auto sizeBefore = pool.size();
+
+	auto transfer = task_controller_object::DeviceValuePresentationObject("New", 0, 4.0f, 3, PRESENTATION_ID).get_binary_object();
+	auto added = task_controller_object::DeviceValuePresentationObject("", 0, 1.0f, 1, ADDED_PRESENTATION_ID).get_binary_object();
+	auto truncated = task_controller_object::DeviceValuePresentationObject("", 0, 1.0f, 1, TRUNCATED_PRESENTATION_ID).get_binary_object();
+	truncated.pop_back();
+	transfer.insert(transfer.end(), added.begin(), added.end());
+	transfer.insert(transfer.end(), truncated.begin(), truncated.end());
+
+	EXPECT_FALSE(pool.deserialize_binary_object_pool(transfer, NAME(0)));
+	EXPECT_EQ(sizeBefore, pool.size());
+	EXPECT_EQ(nullptr, pool.get_object_by_id(ADDED_PRESENTATION_ID));
+	EXPECT_EQ(nullptr, pool.get_object_by_id(TRUNCATED_PRESENTATION_ID));
+	EXPECT_EQ("", presentation(pool)->get_designator());
+	EXPECT_FLOAT_EQ(1.0f, presentation(pool)->get_scale());
+	EXPECT_EQ(1, presentation(pool)->get_number_of_decimals());
+}
+
+class DDOPISOXMLTest : public DDOPConformanceTest
+{
+protected:
+	struct CommaNumberFormat : public std::numpunct<char>
+	{
+	protected:
+		char do_decimal_point() const override
+		{
+			return ',';
+		}
+
+		char do_thousands_sep() const override
+		{
+			return '.';
+		}
+
+		std::string do_grouping() const override
+		{
+			return "\3";
+		}
+	};
+
+	void TearDown() override
+	{
+		std::locale::global(originalLocale);
+	}
+
+	std::string export_file(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		std::string retVal;
+		EXPECT_TRUE(pool.generate_task_data_iso_xml(retVal));
+		return retVal;
+	}
+
+	std::string export_device(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t deviceNumber)
+	{
+		std::string retVal;
+		EXPECT_TRUE(pool.generate_device_iso_xml(retVal, deviceNumber));
+		return retVal;
+	}
+
+	void expect_contains(const std::string &xml, const std::string &text)
+	{
+		EXPECT_NE(std::string::npos, xml.find(text)) << text << "\nnot in\n"
+		                                             << xml;
+	}
+
+	std::locale originalLocale;
+};
+
+TEST_F(DDOPISOXMLTest, NotAvailableInTheLocalizationLabelIsWrittenAsFE)
+{
+	const std::array<std::uint8_t, 7> label = { 'd', 'e', 0xFF, 0x00, 0xFF, 0xFF, 0xFF };
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_localization_label(label);
+
+	expect_contains(export_file(pool), "G=\"FFFEFE00FE6564\"");
+	EXPECT_EQ(label, device(pool)->get_localization_label());
+}
+
+TEST_F(DDOPISOXMLTest, NotAvailableInTheStructureLabelIsWrittenAsFE)
+{
+	const std::string label = "\xFF"
+	                          "BCDEF\xFF";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	device(pool)->set_structure_label(label);
+
+	expect_contains(export_device(pool, 1), "F=\"FE4645444342FE\"");
+	EXPECT_EQ(label, device(pool)->get_structure_label());
+}
+
+TEST_F(DDOPISOXMLTest, ControlSourcePropertyIsLeftOut)
+{
+	constexpr std::uint8_t PROPERTIES = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet) |
+	  static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::ControlSource);
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	process_data(pool)->set_properties_bitfield(PROPERTIES);
+
+	expect_contains(export_file(pool), "<DPD A=\"3\" B=\"0001\" C=\"1\"");
+	EXPECT_EQ(PROPERTIES, process_data(pool)->get_properties_bitfield());
+}
+
+TEST_F(DDOPISOXMLTest, TextOver32CharactersIsCutAfterAWholeCharacter)
+{
+	constexpr std::uint16_t PROPERTY_ID = 5;
+	const std::string longText = "&" + std::string(30, 'a') + "\xC3\xA9" + "b";
+	const std::string expected = "&amp;" + std::string(30, 'a') + "\xC3\xA9";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_property("", 0, 1, NULL_OBJECT_ID, PROPERTY_ID));
+	device(pool)->set_designator(longText);
+	device(pool)->set_software_version(longText);
+	device(pool)->set_serial_number(longText);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator(longText);
+	process_data(pool)->set_designator(longText);
+	presentation(pool)->set_designator(longText);
+	pool.get_object_by_id(PROPERTY_ID)->set_designator(longText);
+
+	const std::string xml = export_device(pool, 1);
+	expect_contains(xml, "B=\"" + expected + "\" C=\"" + expected + "\" D=\"");
+	expect_contains(xml, "E=\"" + expected + "\" F=\"20202020202053\"");
+	expect_contains(xml, "D=\"" + expected + "\" E=\"1\"");
+	expect_contains(xml, "E=\"" + expected + "\" F=\"4\"");
+	expect_contains(xml, "<DPT A=\"5\" B=\"0001\" C=\"0\" D=\"" + expected + "\"/>");
+	expect_contains(xml, "<DVP A=\"4\" B=\"0\" C=\"1\" D=\"1\" E=\"" + expected + "\"/>");
+
+	std::string file = "not empty";
+	EXPECT_FALSE(pool.generate_task_data_iso_xml(file));
+	EXPECT_TRUE(file.empty());
+}
+
+TEST_F(DDOPISOXMLTest, ScaleIsTheShortestDecimalThatReadsBackTheSame)
+{
+	const std::pair<float, const char *> scales[] = {
+		{ 0.00024710537f, "0.00024710537" },
+		{ 0.1f, "0.1" },
+		{ 1e-9f, "0.000000001" },
+		{ 4e-7f, "0.0000004" },
+		{ 1.0f, "1" },
+		{ 1e8f, "100000000" },
+		{ 16777216.0f, "16777216" }
+	};
+
+	for (const auto &scale : scales)
+	{
+		DeviceDescriptorObjectPool pool;
+		add_minimal_pool(pool);
+		presentation(pool)->set_scale(scale.first);
+
+		expect_contains(export_device(pool, 1), std::string("C=\"") + scale.second + "\" D=\"1\"");
+		EXPECT_EQ(scale.first, std::strtof(scale.second, nullptr)) << scale.second;
+	}
+}
+
+TEST_F(DDOPISOXMLTest, GlobalLocaleDoesNotChangeTheNumbers)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Wide", 2345, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, 1234));
+	presentation(pool)->set_scale(0.5f);
+
+	const std::string fileBefore = export_file(pool);
+	const std::string deviceBefore = export_device(pool, 2);
+
+	std::locale::global(std::locale(std::locale::classic(), new CommaNumberFormat));
+	const std::string deviceAfter = export_device(pool, 2);
+
+	EXPECT_EQ(fileBefore, export_file(pool));
+	EXPECT_EQ(deviceBefore, deviceAfter);
+	expect_contains(deviceAfter, "A=\"DET-22345\" B=\"1234\"");
+	expect_contains(deviceAfter, "C=\"0.5\"");
+}
+
+TEST_F(DDOPISOXMLTest, DeviceElementIDsComeFromTheDeviceNumber)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_EQ(R"(<DVC A="DVC-2" B="Dev" C="1" D="0000000000000000" E="1" F="20202020202053" G="FF555500506E65">
+	<DET A="DET-20000" B="1" C="1" D="Root" E="0" F="0"/>
+	<DET A="DET-20001" B="2" C="2" D="Func" E="1" F="1">
+		<DOR A="3"/>
+	</DET>
+	<DPD A="3" B="0001" C="1" D="1" E="PD" F="4"/>
+	<DVP A="4" B="0" C="1" D="1" E=""/>
+</DVC>
+)",
+	          export_device(pool, 2));
+}
+
+TEST_F(DDOPISOXMLTest, TheFileHoldsTheSameDeviceElement)
+{
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_EQ(R"(<?xml version="1.0" encoding="UTF-8"?>
+<ISO11783_TaskData VersionMajor="3" VersionMinor="3" ManagementSoftwareManufacturer="" ManagementSoftwareVersion="" DataTransferOrigin="1">
+)" + export_device(pool, 1) +
+	            "</ISO11783_TaskData>\n",
+	          export_file(pool));
+}
+
+TEST_F(DDOPISOXMLTest, ManagementSoftwareTextIsEscapedAndShortened)
+{
+	const std::string longText = "&" + std::string(30, 'a') + "\xC3\xA9" + "b";
+	const std::string expected = "&amp;" + std::string(30, 'a') + "\xC3\xA9";
+	std::string xml;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_TRUE(pool.generate_task_data_iso_xml(xml, longText, longText));
+	expect_contains(xml, "ManagementSoftwareManufacturer=\"" + expected + "\" ManagementSoftwareVersion=\"" + expected + "\" DataTransferOrigin=\"1\"");
+}
+
+TEST_F(DDOPISOXMLTest, PoolWithoutADeviceIsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 1));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, DeviceNumberZeroIsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 0));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, BadlyEncodedPoolFromAnImplementIsExported)
+{
+	std::vector<std::uint8_t> binary;
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	element(pool, FUNCTION_ELEMENT_ID)->set_designator("T\xC3");
+
+	EXPECT_FALSE(pool.generate_binary_object_pool(binary));
+	expect_contains(export_device(pool, 1), "D=\"T\"");
+}
+
+TEST_F(DDOPISOXMLTest, PoolWithADuplicateElementNumberIsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+	ASSERT_TRUE(pool.add_device_element("Same", 1, ROOT_ELEMENT_ID, task_controller_object::DeviceElementObject::Type::Function, 5));
+
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 1));
+	EXPECT_TRUE(xml.empty());
+
+	xml = "not empty";
+	EXPECT_FALSE(pool.generate_task_data_iso_xml(xml));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, PoolWithAnElementNumberAbove4095IsNotExported)
+{
+	std::string xml = "not empty";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	element(pool, FUNCTION_ELEMENT_ID)->set_element_number(4095);
+	expect_contains(export_device(pool, 1), "<DET A=\"DET-14095\"");
+
+	element(pool, FUNCTION_ELEMENT_ID)->set_element_number(4096);
+	EXPECT_FALSE(pool.generate_device_iso_xml(xml, 1));
+	EXPECT_TRUE(xml.empty());
+}
+
+TEST_F(DDOPISOXMLTest, ManagementSoftwareTextCanBeTheResultString)
+{
+	std::string expected;
+	std::string xml = "Maker";
+
+	DeviceDescriptorObjectPool pool;
+	add_minimal_pool(pool);
+
+	ASSERT_TRUE(pool.generate_task_data_iso_xml(expected, "Maker", "Maker"));
+	EXPECT_TRUE(pool.generate_task_data_iso_xml(xml, xml, xml));
+	EXPECT_EQ(expected, xml);
 }

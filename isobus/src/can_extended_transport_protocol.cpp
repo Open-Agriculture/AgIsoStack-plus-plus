@@ -30,8 +30,9 @@ namespace isobus
 
 	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::set_state(StateMachineState value)
 	{
-		state = value;
+		// Timestamp first, so a thread that sees the new state doesn't time it out from the old timestamp
 		update_timestamp();
+		state = value;
 	}
 
 	std::uint32_t ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::get_total_bytes_transferred() const
@@ -79,7 +80,13 @@ namespace isobus
 
 	std::uint32_t ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::get_last_packet_number() const
 	{
-		return lastSequenceNumber + sequenceNumberOffset;
+		const std::uint32_t offset = sequenceNumberOffset;
+		return offset + lastSequenceNumber;
+	}
+
+	std::uint32_t ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::get_highest_packet_number() const
+	{
+		return highestPacketNumber;
 	}
 
 	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::set_sequence_number_offset(std::uint32_t value)
@@ -92,6 +99,11 @@ namespace isobus
 	{
 		lastSequenceNumber = value;
 		update_timestamp();
+	}
+
+	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::update_highest_packet_number()
+	{
+		highestPacketNumber = std::max(highestPacketNumber, get_last_packet_number());
 	}
 
 	void ExtendedTransportProtocolManager::ExtendedTransportProtocolSession::set_acknowledged_packet_number(std::uint32_t value)
@@ -134,30 +146,36 @@ namespace isobus
 	                                                               std::uint32_t parameterGroupNumber,
 	                                                               std::uint32_t totalMessageSize)
 	{
-		if (get_sessions().size() >= configuration->get_max_number_transport_protocol_sessions())
+		auto oldSession = get_session(source, destination);
+		if ((nullptr == oldSession) && (get_sessions().size() >= configuration->get_max_number_transport_protocol_sessions()))
 		{
 			// TODO: consider using maximum memory instead of maximum number of sessions
 			LOG_WARNING("[ETP]: Replying with abort to Request To Send (RTS) for 0x%05X, configured maximum number of sessions reached.",
 			            parameterGroupNumber);
 			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession);
 		}
+		else if (totalMessageSize > configuration->get_max_extended_transport_protocol_receive_size())
+		{
+			// The whole message would be allocated now, before any data is received
+			LOG_WARNING("[ETP]: Replying with abort to Request To Send (RTS) for 0x%05X, message size (%u) is greater than the maximum (%u).",
+			            parameterGroupNumber,
+			            totalMessageSize,
+			            configuration->get_max_extended_transport_protocol_receive_size());
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AnyOtherError);
+		}
+		else if ((nullptr != oldSession) && (oldSession->get_parameter_group_number() != parameterGroupNumber))
+		{
+			LOG_ERROR("[ETP]: Received Request To Send (RTS) while a session already existed for this source and destination, rejecting the one for 0x%05X...",
+			          parameterGroupNumber);
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession);
+		}
 		else
 		{
-			auto oldSession = get_session(source, destination);
 			if (nullptr != oldSession)
 			{
-				if (oldSession->get_parameter_group_number() != parameterGroupNumber)
-				{
-					LOG_ERROR("[ETP]: Received Request To Send (RTS) while a session already existed for this source and destination, aborting for 0x%05X...",
-					          parameterGroupNumber);
-					abort_session(oldSession, ConnectionAbortReason::AlreadyInCMSession);
-				}
-				else
-				{
-					LOG_WARNING("[ETP]: Received Request To Send (RTS) while a session already existed for this source and destination and parameterGroupNumber, overwriting for 0x%05X...",
-					            parameterGroupNumber);
-					close_session(oldSession, false);
-				}
+				LOG_WARNING("[ETP]: Received Request To Send (RTS) while a session already existed for this source and destination and parameterGroupNumber, overwriting for 0x%05X...",
+				            parameterGroupNumber);
+				close_session(oldSession, false);
 			}
 
 			auto newSession = std::make_shared<ExtendedTransportProtocolSession>(ExtendedTransportProtocolSession::Direction::Receive,
@@ -170,7 +188,7 @@ namespace isobus
 			                                                                     nullptr);
 
 			// Request the maximum number of packets per DPO via the CTS message
-			newSession->set_cts_number_of_packet_limit(configuration->get_number_of_packets_per_dpo_message());
+			newSession->set_cts_number_of_packet_limit(configuration->get_number_of_packets_per_etp_cts_message());
 
 			newSession->set_state(StateMachineState::SendClearToSend);
 			{
@@ -197,28 +215,39 @@ namespace isobus
 				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
 				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
 			}
-			else if (nextPacketNumber > session->get_total_number_of_packets())
-			{
-				LOG_ERROR("[ETP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
-				abort_session(session, ConnectionAbortReason::NumberOfClearToSendPacketsExceedsMessage);
-			}
-			else if (StateMachineState::WaitForClearToSend != session->state)
+			else if ((StateMachineState::WaitForClearToSend != session->state) &&
+			         (StateMachineState::WaitForEndOfMessageAcknowledge != session->state))
 			{
 				// The session exists, but we're not in the right state to receive a CTS, so we must abort
 				LOG_WARNING("[ETP]: Received a Clear To Send (CTS) message for 0x%05X, but not expecting one, aborting session->", parameterGroupNumber);
 				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
 			}
-			else
+			// A CTS with 0 packets holds the connection open; its next packet number is not valid then
+			else if ((0 != packetsToBeSent) && (nextPacketNumber > session->get_total_number_of_packets()))
 			{
+				LOG_ERROR("[ETP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::NumberOfClearToSendPacketsExceedsMessage);
+			}
+			else if ((0 != packetsToBeSent) &&
+			         ((0 == nextPacketNumber) || (nextPacketNumber > session->get_highest_packet_number() + 1)))
+			{
+				LOG_ERROR("[ETP]: Received a Clear To Send (CTS) message for 0x%05X with an invalid next packet number, aborting...", parameterGroupNumber);
+				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
+			}
+			else if (0 != packetsToBeSent)
+			{
+				// Sequence number first, so another thread reading the progress doesn't add it to the new offset
+				session->set_last_sequency_number(0);
+				session->set_sequence_number_offset(nextPacketNumber - 1);
 				session->set_acknowledged_packet_number(nextPacketNumber - 1);
 				session->set_cts_number_of_packet_limit(packetsToBeSent);
-
-				// If 0 was sent as the packet number, they want us to wait.
-				// Just sit here in this state until we get a non-zero packet count
-				if (0 != packetsToBeSent)
-				{
-					session->set_state(StateMachineState::SendDataPacketOffset);
-				}
+				session->connectionOnHold = false;
+				session->set_state(StateMachineState::SendDataPacketOffset);
+			}
+			else
+			{
+				session->connectionOnHold = true;
+				session->set_state((session->get_highest_packet_number() == session->get_total_number_of_packets()) ? StateMachineState::WaitForEndOfMessageAcknowledge : StateMachineState::WaitForClearToSend);
 			}
 		}
 		else
@@ -262,8 +291,8 @@ namespace isobus
 			else
 			{
 				session->set_dpo_number_of_packets(numberOfPackets);
-				session->set_sequence_number_offset(packetOffset);
 				session->set_last_sequency_number(0);
+				session->set_sequence_number_offset(packetOffset);
 
 				// If 0 was sent as the packet number, they want us to wait.
 				// Just sit here in this state until we get a non-zero packet count
@@ -288,7 +317,11 @@ namespace isobus
 		auto session = get_session(destination, source);
 		if (nullptr != session)
 		{
-			if (StateMachineState::WaitForEndOfMessageAcknowledge == session->state)
+			if (session->get_parameter_group_number() != parameterGroupNumber)
+			{
+				LOG_WARNING("[ETP]: Received an End Of Message Acknowledgement message for 0x%05X while a session for another PGN exists for this source and destination, ignoring.", parameterGroupNumber);
+			}
+			else if (session->get_highest_packet_number() == session->get_total_number_of_packets())
 			{
 				session->state = StateMachineState::None;
 				bool successful = (numberOfBytesTransferred == session->get_message_length());
@@ -297,7 +330,7 @@ namespace isobus
 			}
 			else
 			{
-				// The session exists, but we're not in the right state to receive an EOM, by the standard we must ignore it
+				// The session exists, but not all packets were sent yet, by the standard we must ignore it
 				LOG_WARNING("[ETP]: Received an End Of Message Acknowledgement message for 0x%05X, but not expecting one, ignoring.", parameterGroupNumber);
 			}
 		}
@@ -472,11 +505,21 @@ namespace isobus
 					}
 				}
 
+				if (0 == currentDataIndex)
+				{
+					session->set_first_data_byte(message.get_data().data()[1]);
+				}
+
 				session->set_last_sequency_number(sequenceNumber);
 				if (session->get_number_of_remaining_packets() == 0)
 				{
 					// Send End of Message Acknowledgement for sessions with specific destination only
-					send_end_of_session_acknowledgement(session);
+					const bool isAcknowledged = send_end_of_session_acknowledgement(session);
+					if (!isAcknowledged)
+					{
+						// Set before the delivery, so that a slow callback counts towards the timeout
+						session->set_state(StateMachineState::SendEndOfMessageAcknowledge);
+					}
 
 					// Construct the completed message
 					CANIdentifier identifier(CANIdentifier::Type::Extended,
@@ -493,7 +536,10 @@ namespace isobus
 					                            message.get_timestamp_us());
 
 					canMessageReceivedCallback(completedMessage);
-					close_session(session, true);
+					if (isAcknowledged)
+					{
+						close_session(session, true);
+					}
 					LOG_DEBUG("[ETP]: Completed rx session for 0x%05X from %hu", session->get_parameter_group_number(), source->get_address());
 				}
 				else if (session->get_dpo_number_of_packets_remaining() == 0)
@@ -543,7 +589,7 @@ namespace isobus
 	                                                                 void *parentPointer)
 	{
 		// Return false early if we can't send the message
-		if ((nullptr == data) || (data->size() <= 1785) || (data->size() > MAX_PROTOCOL_DATA_LENGTH))
+		if ((nullptr == data) || (data->size() <= 1785) || (data->size() > CANNetworkConfiguration::MAX_EXTENDED_TRANSPORT_PROTOCOL_MESSAGE_SIZE))
 		{
 			// Invalid message length
 			return false;
@@ -641,6 +687,7 @@ namespace isobus
 			                         CANIdentifier::CANPriority::PriorityLowest7))
 			{
 				session->set_last_sequency_number(session->get_last_sequence_number() + 1);
+				session->update_highest_packet_number();
 			}
 			else
 			{
@@ -655,7 +702,7 @@ namespace isobus
 		}
 		else if (session->get_dpo_number_of_packets_remaining() == 0)
 		{
-			session->set_state(StateMachineState::WaitForClearToSend);
+			session->set_state((session->get_highest_packet_number() == session->get_total_number_of_packets()) ? StateMachineState::WaitForEndOfMessageAcknowledge : StateMachineState::WaitForClearToSend);
 		}
 	}
 
@@ -681,10 +728,10 @@ namespace isobus
 
 			case StateMachineState::WaitForClearToSend:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_time_since_last_update() > (session->connectionOnHold ? std::uint32_t{ T4_TIMEOUT_MS } : std::uint32_t{ T2_T3_TIMEOUT_MS }))
 				{
 					LOG_ERROR("[ETP]: Timeout tx session for 0x%05X (expected CTS)", session->get_parameter_group_number());
-					if (session->get_cts_number_of_packet_limit() > 0)
+					if (session->connectionOnHold || (session->get_cts_number_of_packet_limit() > 0))
 					{
 						// A connection is only considered established if we've received at least one CTS before
 						// And we can only abort a connection if it's considered established
@@ -700,7 +747,12 @@ namespace isobus
 
 			case StateMachineState::SendClearToSend:
 			{
-				if (send_clear_to_send(session))
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[ETP]: Timeout rx session for 0x%05X (could not send CTS)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_clear_to_send(session))
 				{
 					session->set_state(StateMachineState::WaitForDataPacketOffset);
 				}
@@ -744,10 +796,24 @@ namespace isobus
 
 			case StateMachineState::WaitForEndOfMessageAcknowledge:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_time_since_last_update() > (session->connectionOnHold ? std::uint32_t{ T4_TIMEOUT_MS } : std::uint32_t{ T2_T3_TIMEOUT_MS }))
 				{
 					LOG_ERROR("[ETP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
 					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+			}
+			break;
+
+			case StateMachineState::SendEndOfMessageAcknowledge:
+			{
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[ETP]: Timeout rx session for 0x%05X (could not send EOMA)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_end_of_session_acknowledgement(session))
+				{
+					close_session(session, true);
 				}
 			}
 			break;
@@ -878,7 +944,7 @@ namespace isobus
 		}
 		if (packetsThisSegment > configuration->get_number_of_packets_per_dpo_message())
 		{
-			LOG_DEBUG("[TP]: Received Request To Send (RTS) with a CTS packet count of %hu, which is greater than the configured maximum of %hu, using the configured maximum instead.",
+			LOG_DEBUG("[ETP]: Received Clear To Send (CTS) allows %hu packets, which is greater than the configured maximum of %hu per DPO, using the configured maximum instead.",
 			          packetsThisSegment,
 			          configuration->get_number_of_packets_per_dpo_message());
 			packetsThisSegment = configuration->get_number_of_packets_per_dpo_message();
@@ -902,8 +968,6 @@ namespace isobus
 		if (retVal)
 		{
 			session->set_dpo_number_of_packets(packetsThisSegment);
-			session->set_sequence_number_offset(session->get_last_packet_number());
-			session->set_last_sequency_number(0);
 		}
 		return retVal;
 	}

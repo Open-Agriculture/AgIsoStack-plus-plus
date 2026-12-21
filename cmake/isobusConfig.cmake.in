@@ -2,6 +2,7 @@
 include(CMakeFindDependencyMacro)
 
 if (NOT WIN32)
+	@ISOBUS_FIND_DEPENDENCIES@
 	# Add the targets file
 	include("${CMAKE_CURRENT_LIST_DIR}/isobusTargets.cmake")
 endif()

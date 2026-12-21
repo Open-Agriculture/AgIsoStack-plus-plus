@@ -14,6 +14,10 @@
 #include "isobus/hardware_integration/socket_can_interface.hpp"
 #endif
 
+#ifdef ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE
+#include "isobus/hardware_integration/candlelight_windows_plugin.hpp"
+#endif
+
 #ifdef ISOBUS_WINDOWSPCANBASIC_AVAILABLE
 #include "isobus/hardware_integration/pcan_basic_windows_plugin.hpp"
 #endif
@@ -46,12 +50,24 @@
 #include "isobus/hardware_integration/sys_tec_windows_plugin.hpp"
 #endif
 
+#ifdef ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE
+#include "isobus/hardware_integration/kvaser_canlib_windows_plugin.hpp"
+#endif
+
 #ifdef ISOBUS_NTCAN_AVAILABLE
 #include "isobus/hardware_integration/ntcan_plugin.hpp"
 #endif
 
 #ifdef ISOBUS_SILKIT_AVAILABLE
 #include "isobus/hardware_integration/sil_kit_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_CANSUB_AVAILABLE
+#include "isobus/hardware_integration/cansub_plugin.hpp"
+#endif
+
+#ifdef ISOBUS_PROEMIONCANLINK_AVAILABLE
+#include "isobus/hardware_integration/proemion_canlink_interface.hpp"
 #endif
 
 #endif // AVAILABLE_CAN_DRIVERS_HPP

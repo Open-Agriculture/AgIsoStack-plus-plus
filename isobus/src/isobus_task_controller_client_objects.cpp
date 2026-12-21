@@ -64,6 +64,7 @@ namespace isobus
 		  NAME(clientIsoNAME),
 		  useExtendedStructureLabel(shouldUseExtendedStructureLabel)
 		{
+			localizationLabel[6] = 0xFF;
 		}
 
 		std::string DeviceObject::get_table_id() const
@@ -186,6 +187,7 @@ namespace isobus
 		void DeviceObject::set_localization_label(std::array<std::uint8_t, 7> label)
 		{
 			localizationLabel = label;
+			localizationLabel[6] = 0xFF;
 		}
 
 		std::vector<std::uint8_t> DeviceObject::get_extended_structure_label() const

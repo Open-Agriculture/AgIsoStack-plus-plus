@@ -12,6 +12,7 @@
 
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 
+#include <atomic>
 #include <mutex>
 
 namespace isobus
@@ -32,6 +33,24 @@ namespace isobus
 		/// @param[in] colourIndex The index into the VT's colour table to retrieve
 		/// @returns A colour from this working set's current colour table, by index
 		VTColourVector get_colour(std::uint8_t colourIndex) const;
+
+		/// @brief Selects a Colour Map object, through which every colour index of this working set's objects is shown (ISO 11783-6:2018 4.8 and B.17)
+		/// @details get_colour() and get_mapped_colour_index() then map each colour index through it.
+		/// A colour index past the end of the Colour Map object keeps its own colour.
+		/// @param[in] colourMap The Colour Map object to select
+		void select_colour_map(const ColourMap &colourMap);
+
+		/// @brief Restores the default colour mapping, in which each colour index is shown with its own colour
+		void reset_colour_map();
+
+		/// @brief Returns the Colour Map object that select_colour_map() selected
+		/// @returns The object ID of the selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping
+		std::uint16_t get_selected_colour_map() const;
+
+		/// @brief Returns the VT colour index that a colour index of this working set's objects is shown with, through the selected Colour Map object
+		/// @param[in] colourIndex The colour index of an object attribute
+		/// @returns The VT colour index to show, the same index for the default colour mapping
+		std::uint8_t get_mapped_colour_index(std::uint8_t colourIndex) const;
 
 		/// @brief Returns the working set's object tree
 		/// @returns The working set's object tree
@@ -59,6 +78,16 @@ namespace isobus
 		/// @returns The IOP file data by index of IOP file
 		std::vector<std::uint8_t> &get_iop_raw_data(std::size_t index);
 
+		/// @brief Returns a copy of an IOP file with the current state of its objects written into it
+		/// @details Store Version stores the objects as they are, with their current attributes and values
+		/// (ISO 11783-6:2018 E.4 and E.12), and the IOP files hold the objects as they were transferred.
+		/// The copy gets the current attributes, values, child positions, list items, polygon points and strings
+		/// of the objects in the object tree. Records stay at their length, so a string is padded with spaces,
+		/// and a record of an object that is not in the object tree, or of a type this does not know, is copied as it is.
+		/// @param[in] index The index of the IOP file to copy
+		/// @returns The IOP file with the current state of its objects
+		std::vector<std::uint8_t> get_iop_raw_data_with_current_state(std::size_t index);
+
 		/// @brief Returns the object ID of the the faulting object if parsing the object pool failed
 		/// @returns The object ID of the faulting object if parsing the object pool failed
 		std::uint16_t get_object_pool_faulting_object_id();
@@ -69,9 +98,9 @@ namespace isobus
 
 	protected:
 		/// @brief Adds an object to the object tree, and replaces an object
-		/// if there's already one in the tree with the same ID.
+		/// if there's already one in the tree with the same ID and of the same type.
 		/// @param[in] objectToAdd The object to add to the object tree
-		/// @returns true if the object was added or replaced, otherwise false
+		/// @returns true if the object was added or replaced, false if it is nullptr or the object with its ID is of another type
 		bool add_or_replace_object(std::shared_ptr<VTObject> objectToAdd);
 
 		/// @brief Parses one object in the remaining object pool data
@@ -92,8 +121,14 @@ namespace isobus
 		static EventID get_event_from_byte(std::uint8_t eventByte);
 
 		/// @brief Sets the object ID associated with a faulting object during pool parsing
+		/// @details get_object_pool_faulting_parent_object_id() then looks for its parent in this object tree.
 		/// @param[in] value The object ID to set as the faulting object
 		void set_object_pool_faulting_object_id(std::uint16_t value);
+
+		/// @brief Sets the faulting object together with its parent, for a pool that was parsed into another object tree
+		/// @param[in] objectID The object ID of the faulting object, or NULL_OBJECT_ID
+		/// @param[in] parentObjectID The object ID of its parent, or NULL_OBJECT_ID
+		void set_object_pool_fault(std::uint16_t objectID, std::uint16_t parentObjectID);
 
 		/// @brief Parses macro references from IOP data and updates the given object.
 		/// Advances iopData and decrements iopLength accordingly.
@@ -123,12 +158,16 @@ namespace isobus
 
 		std::mutex managedWorkingSetMutex; ///< A mutex to protect the interface of the managed working set
 		VTColourTable workingSetColourTable; ///< This working set's colour table
-		std::uint32_t iopSize = 0; ///< Total size of the IOP in bytes
-		std::uint32_t transferredIopSize = 0; ///< Total number of IOP bytes transferred
+		std::array<std::uint8_t, 256> colourMapIndexes = {}; ///< The VT colour index of each colour index, while a Colour Map object is selected
+		std::atomic<std::uint16_t> selectedColourMapObjectID = { NULL_OBJECT_ID }; ///< The selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping
+		std::atomic<std::uint32_t> iopSize = { 0 }; ///< Total size of the IOP in bytes, read by other threads to report progress
+		std::atomic<std::uint32_t> transferredIopSize = { 0 }; ///< Total number of IOP bytes transferred, read by other threads to report progress
 		std::map<std::uint16_t, std::shared_ptr<VTObject>> vtObjectTree; ///< The C++ object representation (deserialized) of the object pool being managed
 		std::vector<IopDataComponent> iopFilesRawData; ///< Raw IOP data from the client
 		std::uint16_t workingSetID = NULL_OBJECT_ID; ///< Stores the object ID of the working set object itself
 		std::uint16_t faultingObjectID = NULL_OBJECT_ID; ///< Stores the faulting object ID to send to a client when parsing the pool fails
+		std::uint16_t faultingParentObjectID = NULL_OBJECT_ID; ///< Stores the parent of the faulting object, if set_object_pool_fault() set it
+		bool isFaultingParentObjectIDSet = false; ///< Tells if faultingParentObjectID is set, or if the parent has to be looked up in this object tree
 	};
 } // namespace isobus
 #endif // ISOBUS_VIRTUAL_TERMINAL_WORKING_SET_BASE_HPP

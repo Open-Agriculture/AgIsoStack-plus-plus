@@ -604,7 +604,8 @@ namespace isobus
 		std::condition_variable updateWakeupCondition; ///< A condition variable you can optionally use to update the interface when messages are received
 		std::mutex messagesMutex; ///< A mutex used to protect the rxMessageQueue.
 #endif
-		std::uint32_t lastStatusMessageTimestamp_ms = 0; ///< The timestamp of the last status message sent on the bus
+		std::uint32_t lastStatusMessageTimestamp_ms = 0; ///< Where the period of the periodic status message started, which is when the last one was due
+		std::uint32_t lastStatusMessageSentTimestamp_ms = 0; ///< When the last status message was sent, for the minimum interval between two of them
 		bool statusUpdatePending = false; ///< Flag to indicate a status update should be sent after minimum interval.
 
 		const TaskControllerVersion reportedVersion; ///< The version of the TC that will be reported to the clients.
