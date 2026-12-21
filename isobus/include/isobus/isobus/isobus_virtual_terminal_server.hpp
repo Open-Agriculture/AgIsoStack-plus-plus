@@ -454,7 +454,8 @@ namespace isobus
 		/// @returns The bitfield of supported large fonts
 		virtual std::uint8_t get_supported_large_fonts_bitfield() const;
 
-		/// @brief By default, the VT server will report that it supports normal, bold, italic, proportional
+		/// @brief By default, a version 6 VT server will report that it supports all font styles, and an older one
+		/// that it supports normal, bold, crossed out, underlined, italic and proportional.
 		/// If you want to override this, you can override this function.
 		/// @returns The bitfield of supported font styles
 		virtual std::uint8_t get_supported_font_styles_bitfield() const;

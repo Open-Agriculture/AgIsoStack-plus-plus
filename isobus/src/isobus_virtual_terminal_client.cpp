@@ -1429,7 +1429,6 @@ namespace isobus
 			ObjectPoolDataStruct tempData;
 
 			tempData.objectPoolDataPointer = pool;
-			tempData.objectPoolVectorPointer = nullptr;
 			tempData.dataCallback = nullptr;
 			tempData.objectPoolSize = size;
 			tempData.autoScaleDataMaskOriginalDimension = 0;
@@ -1452,31 +1451,9 @@ namespace isobus
 
 	void VirtualTerminalClient::set_object_pool(std::uint8_t poolIndex, const std::vector<std::uint8_t> *pool, const std::string &version)
 	{
-		/// @todo Coordinate AUX-N Input pool reconfiguration as described in the pointer overload (J.7.10).
-		if ((nullptr != pool) &&
-		    (!pool->empty()))
+		if (nullptr != pool)
 		{
-			ObjectPoolDataStruct tempData;
-
-			tempData.objectPoolDataPointer = nullptr;
-			tempData.objectPoolVectorPointer = pool;
-			tempData.dataCallback = nullptr;
-			tempData.objectPoolSize = static_cast<std::uint32_t>(pool->size());
-			tempData.autoScaleDataMaskOriginalDimension = 0;
-			tempData.autoScaleSoftKeyDesignatorOriginalHeight = 0;
-			tempData.useDataCallback = false;
-			tempData.uploaded = false;
-			tempData.versionLabel = version;
-
-			if (poolIndex < objectPools.size())
-			{
-				objectPools[poolIndex] = tempData;
-			}
-			else
-			{
-				objectPools.resize(poolIndex + 1);
-				objectPools[poolIndex] = tempData;
-			}
+			set_object_pool(poolIndex, pool->data(), static_cast<std::uint32_t>(pool->size()), version);
 		}
 	}
 
@@ -1499,7 +1476,6 @@ namespace isobus
 			ObjectPoolDataStruct tempData;
 
 			tempData.objectPoolDataPointer = nullptr;
-			tempData.objectPoolVectorPointer = nullptr;
 			tempData.dataCallback = value;
 			tempData.objectPoolSize = poolTotalSize;
 			tempData.useDataCallback = true;
@@ -3922,17 +3898,21 @@ namespace isobus
 						{
 							std::uint8_t unsupportedFunction = message.get_uint8_at(0);
 							LOG_WARNING("[VT]: Server sent function '%hu' which we do not support", unsupportedFunction);
-							std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
-								static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
-								unsupportedFunction,
-								0xFF,
-								0xFF,
-								0xFF,
-								0xFF,
-								0xFF,
-								0xFF,
-							};
-							parentVT->send_message_to_vt(buffer.data(), buffer.size());
+							// A global message must never be answered, and a VT before version 5 may not know this message
+							if (!message.is_broadcast() && parentVT->is_vt_version_supported(VTVersion::Version5))
+							{
+								std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
+									static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
+									unsupportedFunction,
+									0xFF,
+									0xFF,
+									0xFF,
+									0xFF,
+									0xFF,
+									0xFF,
+								};
+								parentVT->send_message_to_vt(buffer.data(), buffer.size());
+							}
 						}
 						break;
 					}
@@ -4361,11 +4341,6 @@ namespace isobus
 			{
 				objectPool.scaledObjectPool.resize(objectPool.objectPoolSize);
 				memcpy(&objectPool.scaledObjectPool[0], objectPool.objectPoolDataPointer, objectPool.objectPoolSize);
-			}
-			else if (nullptr != objectPool.objectPoolVectorPointer)
-			{
-				objectPool.scaledObjectPool.resize(objectPool.objectPoolVectorPointer->size());
-				std::copy(objectPool.objectPoolVectorPointer->begin(), objectPool.objectPoolVectorPointer->end(), objectPool.scaledObjectPool.begin());
 			}
 			else if (objectPool.useDataCallback)
 			{

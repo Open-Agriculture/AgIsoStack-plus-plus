@@ -107,6 +107,12 @@ if("ProemionCANlink" IN_LIST CAN_DRIVER AND NOT CAN_STACK_DISABLE_THREADS)
   endif()
 endif()
 
+# The AX141150 driver is only built when it is selected, and its tests run a
+# fake converter on a thread
+if("AX141150" IN_LIST CAN_DRIVER AND NOT CAN_STACK_DISABLE_THREADS)
+  target_sources(unit_tests PRIVATE axiomatic_ax141150_plugin_tests.cpp)
+endif()
+
 # Read the test object pool from the source tree, so the tests work from any
 # working directory and without building the examples
 target_compile_definitions(
