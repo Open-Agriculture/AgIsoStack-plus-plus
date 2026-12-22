@@ -56,6 +56,18 @@ if("WindowsCandleLight" IN_LIST CAN_DRIVER)
     "candlelight_protocol.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_windows_plugin.hpp")
 endif()
+if("AndroidCandleLight" IN_LIST CAN_DRIVER)
+  if(NOT ANDROID)
+    message(
+      FATAL_ERROR
+        "AndroidCandleLight requires an Android NDK build. Use WindowsCandleLight on Windows, or SocketCAN (gs_usb) on Linux."
+    )
+  endif()
+  list(APPEND HARDWARE_INTEGRATION_SRC "candlelight_android_plugin.cpp"
+       "candlelight_bittiming.hpp" "candlelight_protocol.hpp"
+       "candlelight_usb_descriptors.hpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_android_plugin.hpp")
+endif()
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "pcan_basic_windows_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "pcan_basic_windows_plugin.hpp")

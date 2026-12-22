@@ -18,6 +18,10 @@
 #include "isobus/hardware_integration/candlelight_windows_plugin.hpp"
 #endif
 
+#ifdef ISOBUS_ANDROIDCANDLELIGHT_AVAILABLE
+#include "isobus/hardware_integration/candlelight_android_plugin.hpp"
+#endif
+
 #ifdef ISOBUS_WINDOWSPCANBASIC_AVAILABLE
 #include "isobus/hardware_integration/pcan_basic_windows_plugin.hpp"
 #endif
