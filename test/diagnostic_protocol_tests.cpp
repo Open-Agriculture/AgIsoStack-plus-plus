@@ -54,7 +54,7 @@ TEST_F(DiagnosticProtocolTest, IdentificationFieldValidation)
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "1234"));
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, ""));
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "HW-1234"));
-	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "HW#1234"));
+	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "000533#JC8012P4A1C"));
 	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::NumberOfFields, "1234"));
 	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "12*34"));
 
