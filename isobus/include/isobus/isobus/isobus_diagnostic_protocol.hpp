@@ -294,7 +294,7 @@ namespace isobus
 		/// data for all fields. Any additional ECU identification fields defined in the future will be appended at the end.
 		/// @attention Only use HardwareID when not in J1939 mode.
 		/// @param[in] field The field to set
-		/// @param[in] value The string value associated with the ECU ID field. It must not contain the "*" delimiter or a control character. HardwareID also excludes "#".
+		/// @param[in] value The string value associated with the ECU ID field. It must not contain the "*" delimiter or a control character. HardwareID may contain "#", as in the AEF database format "<number>#<model>".
 		/// @returns true if the value was set, false if the field or value is invalid
 		bool set_ecu_id_field(ECUIdentificationFields field, const std::string &value);
 
