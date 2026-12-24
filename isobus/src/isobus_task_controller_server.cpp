@@ -712,7 +712,6 @@ namespace isobus
 								else
 								{
 									LOG_ERROR("[TC Server]: Client %hhu sent an acknowledge command but the object pool is not active.", rxMessage.get_source_control_function()->get_address());
-									send_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, static_cast<std::uint8_t>(ProcessDataAcknowledgeErrorCodes::ProcessDataNotSettable), static_cast<ProcessDataCommands>(rxData[0] & 0x0F));
 								}
 							}
 							else
@@ -836,32 +835,9 @@ namespace isobus
 	bool TaskControllerServer::send_generic_process_data_default_payload(std::uint8_t multiplexer, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> payload = { multiplexer, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-		CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority5;
-
-		switch (multiplexer & 0x0F)
-		{
-			case static_cast<std::uint8_t>(ProcessDataCommands::Value):
-			case static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge):
-			case static_cast<std::uint8_t>(ProcessDataCommands::Status):
-			case static_cast<std::uint8_t>(ProcessDataCommands::ClientTask):
-			{
-				priority = CANIdentifier::CANPriority::Priority3;
-			}
-			break;
-
-			case static_cast<std::uint8_t>(ProcessDataCommands::Acknowledge):
-			{
-				priority = CANIdentifier::CANPriority::Priority4;
-			}
-			break;
-
-			default:
-				break;
-		}
 		return send_process_data_to_client(destination,
 		                                   payload.data(),
-		                                   payload.size(),
-		                                   priority);
+		                                   payload.size());
 	}
 
 	bool TaskControllerServer::send_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint8_t commandValue, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t processDataValue) const
@@ -883,8 +859,7 @@ namespace isobus
 
 			retVal = send_process_data_to_client(clientControlFunction,
 			                                     payload.data(),
-			                                     payload.size(),
-			                                     static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge) == commandValue ? CANIdentifier::CANPriority::Priority3 : CANIdentifier::CANPriority::Priority5);
+			                                     payload.size());
 		}
 		return retVal;
 	}
@@ -904,8 +879,7 @@ namespace isobus
 
 		return send_process_data_to_client(nullptr,
 		                                   payload.data(),
-		                                   payload.size(),
-		                                   CANIdentifier::CANPriority::Priority3);
+		                                   payload.size());
 	}
 
 	bool TaskControllerServer::send_version(std::shared_ptr<ControlFunction> clientControlFunction) const
@@ -914,12 +888,21 @@ namespace isobus
 			static_cast<std::uint8_t>(TechnicalDataCommandParameters::ParameterVersion) << 4,
 			static_cast<std::uint8_t>(reportedVersion),
 			0xFF,
-			optionsBitfieldToReport,
-			0x00,
-			numberBoomsSupportedToReport,
-			numberSectionsSupportedToReport,
-			numberChannelsSupportedForPositionBasedControlToReport
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF
 		};
+
+		if (TaskControllerVersion::SecondEditionDraft <= reportedVersion)
+		{
+			payload[3] = optionsBitfieldToReport;
+			payload[4] = 0x00;
+			payload[5] = numberBoomsSupportedToReport;
+			payload[6] = numberSectionsSupportedToReport;
+			payload[7] = numberChannelsSupportedForPositionBasedControlToReport;
+		}
 		return send_process_data_to_client(clientControlFunction,
 		                                   payload.data(),
 		                                   payload.size());
@@ -1134,7 +1117,7 @@ namespace isobus
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> payload = {
 				static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) | static_cast<std::uint8_t>(DeviceDescriptorCommandParameters::DeleteObjectPoolResponse) << 4,
 				static_cast<std::uint8_t>(!deletionResult), // 0 = No errors, 1 = Error
-				errorCode,
+				(TaskControllerVersion::SecondPublishedEdition <= reportedVersion) ? errorCode : static_cast<std::uint8_t>(ObjectPoolDeletionErrors::ErrorDetailsNotAvailable),
 				0xFF,
 				0xFF,
 				0xFF,
@@ -1177,22 +1160,52 @@ namespace isobus
 
 		if (nullptr != clientControlFunction)
 		{
+			// Before version 4, the acknowledge did not name the command
+			const std::uint8_t acknowledgedCommand = (TaskControllerVersion::SecondPublishedEdition <= reportedVersion) ? static_cast<std::uint8_t>(processDataCommand) : 0x0F;
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> payload = {
 				static_cast<std::uint8_t>(static_cast<std::uint8_t>(ProcessDataCommands::Acknowledge) | (static_cast<std::uint8_t>(elementNumber & 0x0F) << 4)),
 				static_cast<std::uint8_t>(elementNumber >> 4),
 				static_cast<std::uint8_t>(dataDescriptionIndex),
 				static_cast<std::uint8_t>(dataDescriptionIndex >> 8),
 				errorBitfield,
-				static_cast<std::uint8_t>(0xF0 | static_cast<std::uint8_t>(processDataCommand)),
+				static_cast<std::uint8_t>(0xF0 | acknowledgedCommand),
 				0xFF,
 				0xFF
 			};
 			retVal = send_process_data_to_client(clientControlFunction,
 			                                     payload.data(),
-			                                     payload.size(),
-			                                     CANIdentifier::CANPriority::Priority4);
+			                                     payload.size());
 		}
 		return retVal;
+	}
+
+	bool TaskControllerServer::send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
+	                                                       const std::uint8_t *dataBuffer,
+	                                                       std::uint32_t dataLength) const
+	{
+		// Before version 4, all process data had priority 3
+		CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority3;
+
+		if ((TaskControllerVersion::SecondPublishedEdition <= reportedVersion) && (nullptr != dataBuffer) && (dataLength > 0))
+		{
+			switch (static_cast<ProcessDataCommands>(dataBuffer[0] & 0x0F))
+			{
+				case ProcessDataCommands::Value:
+				case ProcessDataCommands::SetValueAndAcknowledge:
+				case ProcessDataCommands::Status:
+				case ProcessDataCommands::ClientTask:
+					break;
+
+				case ProcessDataCommands::Acknowledge:
+					priority = CANIdentifier::CANPriority::Priority4;
+					break;
+
+				default:
+					priority = CANIdentifier::CANPriority::Priority5;
+					break;
+			}
+		}
+		return send_process_data_to_client(clientControlFunction, dataBuffer, dataLength, priority);
 	}
 
 	bool TaskControllerServer::send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,

@@ -582,16 +582,25 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_process_data_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint8_t errorBitfield, ProcessDataCommands processDataCommand) const;
 
-		/// @brief Sends a process data message to a client with a slightly shorter signature than calling send_can_message.
+		/// @brief Sends a process data message to a client, with the priority the command has in the reported version.
 		/// @param[in] clientControlFunction The control function to send the message to
 		/// @param[in] dataBuffer The data to send
 		/// @param[in] dataLength The data buffer length
-		/// @param[in] priority The priority of the message, normally 5
+		/// @returns true if the message was sent, otherwise false
+		bool send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
+		                                 const std::uint8_t *dataBuffer,
+		                                 std::uint32_t dataLength) const;
+
+		/// @brief Sends a process data message to a client with a given priority.
+		/// @param[in] clientControlFunction The control function to send the message to
+		/// @param[in] dataBuffer The data to send
+		/// @param[in] dataLength The data buffer length
+		/// @param[in] priority The priority of the message
 		/// @returns true if the message was sent, otherwise false
 		bool send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
 		                                 const std::uint8_t *dataBuffer,
 		                                 std::uint32_t dataLength,
-		                                 CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority5) const;
+		                                 CANIdentifier::CANPriority priority) const;
 
 		static constexpr std::uint32_t STATUS_MESSAGE_RATE_MS = 2000; ///< The rate at which status messages are sent to the clients in milliseconds.
 		static constexpr std::uint32_t MIN_STATUS_MESSAGE_INTERVAL_MS = 200; ///< Minimum interval between status messages in milliseconds.
@@ -615,7 +624,7 @@ namespace isobus
 		const std::uint8_t optionsBitfieldToReport; ///< The options bitfield that will be reported as supported by the TC.
 		std::uint8_t currentStatusByte = 0; ///< The current status byte to send in the status message.
 		std::uint8_t currentCommandByte = 0; ///< The current command byte to send in the status message.
-		std::uint8_t currentCommandSourceAddress = NULL_CAN_ADDRESS; ///< The current command source address to send in the status message.
+		std::uint8_t currentCommandSourceAddress = 0x00; ///< The current command source address to send in the status message.
 		bool initialized = false; ///< Whether or not the task controller server has been initialized.
 	};
 } // namespace isobus
