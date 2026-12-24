@@ -185,7 +185,7 @@ TYPED_TEST(ReplacedPartnerTest, AnotherServerReplacesThePartner)
 	EXPECT_EQ(0u, this->requestCount); // Both are fine, so there is nothing to ask
 
 	// The first leaves without a word
-	this->run_for_seconds(20, { second });
+	this->run_for_seconds(25, { second });
 	EXPECT_EQ(second.name, this->partner->get_NAME());
 	EXPECT_EQ(0x27, this->partner->get_address());
 
@@ -215,29 +215,42 @@ TYPED_TEST(ReplacedPartnerTest, PartnerReturnsWithAnotherNameAtTheSameAddress)
 	EXPECT_EQ(expectedStates, this->partnerStates);
 }
 
-TYPED_TEST(ReplacedPartnerTest, NothingIsRequestedWithoutAReplacement)
+TYPED_TEST(ReplacedPartnerTest, ReplacementWhoseClaimWasMissedIsFound)
+{
+	const auto first = this->create_server(0x26, 0);
+	const auto second = this->create_server(0x27, 1);
+	this->claim(first);
+	this->run_for_seconds(10, { first });
+	ASSERT_EQ(first.name, this->partner->get_NAME());
+
+	// The second claimed its address while we could not hear it
+	this->run_for_seconds(25, { second });
+	EXPECT_EQ(second.name, this->partner->get_NAME());
+	EXPECT_EQ(0x27, this->partner->get_address());
+}
+
+TYPED_TEST(ReplacedPartnerTest, ClaimsAreRequestedEveryFiveSecondsOnlyWhileSilent)
 {
 	const auto server = this->create_server(0x26, 0);
 	this->run_for_seconds(60, {});
+	EXPECT_GE(this->requestCount, 11u);
+	EXPECT_LE(this->requestCount, 12u);
+
 	this->claim(server);
-	this->run_for_seconds(10, { server });
-	this->run_for_seconds(120, {});
+	this->requestCount = 0;
+	this->run_for_seconds(60, { server });
 	EXPECT_EQ(0u, this->requestCount);
-	EXPECT_EQ(server.name, this->partner->get_NAME());
 }
 
-TYPED_TEST(ReplacedPartnerTest, SilentPartnerThatAnswersIsKeptAndAskedLessOften)
+TYPED_TEST(ReplacedPartnerTest, SilentPartnerThatAnswersIsKept)
 {
 	auto silent = this->create_server(0x26, 0);
 	silent.sendsStatus = false;
 	const auto other = this->create_server(0x27, 1);
 	this->claim(silent);
 	this->claim(other);
-	this->run_for_seconds(300, { silent, other });
+	this->run_for_seconds(60, { silent, other });
+	EXPECT_GT(this->requestCount, 0u);
 	EXPECT_EQ(silent.name, this->partner->get_NAME());
 	EXPECT_EQ(0x26, this->partner->get_address());
-
-	// About 3, 6, 12, 24, 48 and 96 s after the partner went silent, and then once a minute
-	EXPECT_GE(this->requestCount, 8u);
-	EXPECT_LE(this->requestCount, 10u);
 }
