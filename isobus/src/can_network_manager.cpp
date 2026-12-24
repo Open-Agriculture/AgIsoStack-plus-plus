@@ -979,6 +979,7 @@ namespace isobus
 	void CANNetworkManager::update_control_functions(const CANMessageFrame &rxFrame)
 	{
 		std::shared_ptr<ControlFunction> onlineControlFunction;
+		std::vector<std::shared_ptr<ControlFunction>> evictedControlFunctions;
 		if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == CANIdentifier(rxFrame.identifier).get_parameter_group_number()) &&
 		    (CAN_DATA_LENGTH == rxFrame.dataLength) &&
 		    (rxFrame.channel < CAN_PORT_MAXIMUM) &&
@@ -1069,7 +1070,7 @@ namespace isobus
 			// Remove any CF that has the same address as the one claiming
 			std::for_each(controlFunctionTable[rxFrame.channel].begin(),
 			              controlFunctionTable[rxFrame.channel].end(),
-			              [&foundControlFunction, &claimedAddress, &claimedNAME](const std::shared_ptr<ControlFunction> &cf) {
+			              [&foundControlFunction, &claimedAddress, &claimedNAME, &evictedControlFunctions](const std::shared_ptr<ControlFunction> &cf) {
 				              bool wonContention = false;
 
 				              if ((nullptr != cf) && (foundControlFunction != cf) && (cf->get_address() == claimedAddress))
@@ -1122,6 +1123,10 @@ namespace isobus
 					              if (!wonContention)
 					              {
 						              cf->address = CANIdentifier::NULL_ADDRESS;
+						              if (ControlFunction::Type::Internal != cf->controlFunctionType)
+						              {
+							              evictedControlFunctions.push_back(cf);
+						              }
 					              }
 				              }
 			              });
@@ -1167,6 +1172,10 @@ namespace isobus
 			}
 		}
 
+		for (const auto &evictedControlFunction : evictedControlFunctions)
+		{
+			process_control_function_state_change_callback(evictedControlFunction, ControlFunctionState::Offline);
+		}
 		if (nullptr != onlineControlFunction)
 		{
 			process_control_function_state_change_callback(onlineControlFunction, ControlFunctionState::Online);

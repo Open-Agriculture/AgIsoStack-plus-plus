@@ -11,6 +11,7 @@
 
 #include "isobus/isobus/can_internal_control_function.hpp"
 #include "isobus/isobus/can_partnered_control_function.hpp"
+#include "isobus/isobus/can_replaced_partner_detector.hpp"
 #include "isobus/isobus/isobus_language_command_interface.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/utility/event_dispatcher.hpp"
@@ -1940,6 +1941,7 @@ namespace isobus
 		static constexpr std::uint32_t AUXILIARY_INPUT_DEVICE_TIMEOUT_MS = 300; ///< Timeout before a remote auxiliary input device is considered offline
 
 		std::shared_ptr<PartneredControlFunction> partnerControlFunction; ///< The partner control function this client will send to
+		ReplacedPartnerDetector replacedPartnerDetector; ///< Lets the partner take over another matching VT when its own is gone
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The internal control function the client uses to send from
 
 		ProcessingFlags txFlags; ///< A retry mechanism for internal Tx messages
