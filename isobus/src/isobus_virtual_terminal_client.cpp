@@ -1598,14 +1598,9 @@ namespace isobus
 
 				case StateMachineState::SendGetMemory:
 				{
-					std::uint32_t totalPoolSize = 0;
-
-					for (const auto &pool : objectPools)
-					{
-						totalPoolSize += pool.objectPoolSize;
-					}
-
-					if (send_get_memory(totalPoolSize))
+					// The memory for Graphics Context objects depends on the VT's version and graphic type, which are not
+					// known yet, so it's requested after the Get Hardware response
+					if (send_get_memory(get_object_pools_size()))
 					{
 						set_state(StateMachineState::WaitForGetMemoryResponse);
 					}
@@ -1675,6 +1670,27 @@ namespace isobus
 					{
 						set_state(StateMachineState::Failed);
 						LOG_ERROR("[VT]: Get Hardware Response Timeout");
+					}
+				}
+				break;
+
+				case StateMachineState::SendGetMemoryWithGraphicsContexts:
+				{
+					const std::uint64_t requiredMemory = static_cast<std::uint64_t>(get_object_pools_size()) + get_graphics_contexts_memory();
+
+					if (send_get_memory(static_cast<std::uint32_t>(std::min<std::uint64_t>(requiredMemory, std::numeric_limits<std::uint32_t>::max()))))
+					{
+						set_state(StateMachineState::WaitForGetMemoryWithGraphicsContextsResponse);
+					}
+				}
+				break;
+
+				case StateMachineState::WaitForGetMemoryWithGraphicsContextsResponse:
+				{
+					if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS))
+					{
+						set_state(StateMachineState::Failed);
+						LOG_ERROR("[VT]: Get Memory Response Timeout");
 					}
 				}
 				break;
@@ -2056,6 +2072,78 @@ namespace isobus
 			                                                         0xFF,
 			                                                         0xFF };
 		return send_message_to_vt(buffer.data(), buffer.size());
+	}
+
+	std::uint32_t VirtualTerminalClient::get_object_pools_size() const
+	{
+		std::uint32_t retVal = 0;
+
+		for (const auto &pool : objectPools)
+		{
+			retVal += pool.objectPoolSize;
+		}
+		return retVal;
+	}
+
+	std::uint32_t VirtualTerminalClient::get_graphics_contexts_memory() const
+	{
+		constexpr std::size_t CANVAS_WIDTH_OFFSET = 11;
+		constexpr std::size_t CANVAS_HEIGHT_OFFSET = 13;
+		std::uint64_t retVal = 0;
+
+		if (!is_vt_version_supported(VTVersion::Version4))
+		{
+			return 0;
+		}
+
+		std::uint32_t pixelsPerByte = 1;
+		if (GraphicMode::Monochrome == supportedGraphicsMode)
+		{
+			pixelsPerByte = 8;
+		}
+		else if (GraphicMode::SixteenColour == supportedGraphicsMode)
+		{
+			pixelsPerByte = 2;
+		}
+
+		for (const auto &objectPool : objectPools)
+		{
+			const std::uint8_t *const pool = objectPool.objectPoolDataPointer;
+			std::uint32_t offset = 0;
+
+			while ((nullptr != pool) && (offset < objectPool.objectPoolSize))
+			{
+				const std::uint32_t objectSize = get_number_bytes_in_object(&pool[offset], objectPool.objectPoolSize - offset);
+				if (0 == objectSize)
+				{
+					break; // A broken or truncated pool, which the VT reports
+				}
+
+				if (VirtualTerminalObjectType::GraphicsContext == static_cast<VirtualTerminalObjectType>(pool[offset + 2]))
+				{
+					const std::uint32_t width = read_little_endian_uint16(&pool[offset + CANVAS_WIDTH_OFFSET]);
+					const std::uint32_t height = read_little_endian_uint16(&pool[offset + CANVAS_HEIGHT_OFFSET]);
+					// Each row starts at a new byte
+					retVal += static_cast<std::uint64_t>((width + pixelsPerByte - 1) / pixelsPerByte) * height;
+				}
+				offset += objectSize;
+			}
+		}
+		return static_cast<std::uint32_t>(std::min<std::uint64_t>(retVal, std::numeric_limits<std::uint32_t>::max()));
+	}
+
+	void VirtualTerminalClient::start_version_query_or_upload()
+	{
+		// Only check the first pool, all pools are labeled the same per working set.
+		if ((!objectPools.empty()) &&
+		    (!objectPools[0].versionLabel.empty()))
+		{
+			set_state(StateMachineState::SendGetVersions);
+		}
+		else
+		{
+			set_state(StateMachineState::UploadObjectPool);
+		}
 	}
 
 	bool VirtualTerminalClient::send_get_number_of_softkeys() const
@@ -3551,6 +3639,18 @@ namespace isobus
 									LOG_ERROR("[VT]: Connection Failed Not Enough Memory");
 								}
 							}
+							else if (StateMachineState::WaitForGetMemoryWithGraphicsContextsResponse == parentVT->state)
+							{
+								if (0 == message.get_uint8_at(2))
+								{
+									parentVT->start_version_query_or_upload();
+								}
+								else
+								{
+									parentVT->set_state(StateMachineState::Failed);
+									LOG_ERROR("[VT]: Connection Failed Not Enough Memory for the Graphics Context objects");
+								}
+							}
 						}
 						break;
 
@@ -3592,16 +3692,13 @@ namespace isobus
 								parentVT->yPixels = message.get_uint16_at(6);
 								parentVT->lastObjectPoolIndex = 0;
 
-								// Check if we need to ask for pool versions
-								// Ony check the first pool, all pools are labeled the same per working set.
-								if ((!parentVT->objectPools.empty()) &&
-								    (!parentVT->objectPools[0].versionLabel.empty()))
+								if (0 != parentVT->get_graphics_contexts_memory())
 								{
-									parentVT->set_state(StateMachineState::SendGetVersions);
+									parentVT->set_state(StateMachineState::SendGetMemoryWithGraphicsContexts);
 								}
 								else
 								{
-									parentVT->set_state(StateMachineState::UploadObjectPool);
+									parentVT->start_version_query_or_upload();
 								}
 							}
 						}
