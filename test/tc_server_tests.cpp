@@ -22,6 +22,7 @@
 
 #include <chrono>
 #include <future>
+#include <memory>
 
 using namespace isobus;
 
@@ -203,14 +204,18 @@ public:
 		{
 			activationError = ObjectPoolActivationError::ThereAreErrorsInTheDDOP;
 			poolError = ObjectPoolErrorCodes::UnknownObjectReference;
-			parentObject = 1234;
-			faultyObject = 789;
+			if (reportFaultyObject)
+			{
+				parentObject = 1234;
+				faultyObject = 789;
+			}
 		}
 		return !failActivations;
 	}
 
-	bool change_designator(std::shared_ptr<ControlFunction>, std::uint16_t, const std::vector<std::uint8_t> &) override
+	bool change_designator(std::shared_ptr<ControlFunction>, std::uint16_t, const std::vector<std::uint8_t> &designator) override
 	{
+		designators.push_back(designator);
 		return true;
 	}
 
@@ -248,8 +253,9 @@ public:
 	{
 	}
 
-	void on_process_data_acknowledge(std::shared_ptr<ControlFunction>, std::uint16_t, std::uint16_t, std::uint8_t, ProcessDataCommands) override
+	void on_process_data_acknowledge(std::shared_ptr<ControlFunction>, std::uint16_t, std::uint16_t, std::uint8_t, ProcessDataCommands command) override
 	{
+		acknowledgedCommand = command;
 	}
 
 	void on_client_version_received(std::shared_ptr<ControlFunction>, std::uint8_t version) override
@@ -299,6 +305,9 @@ public:
 	std::array<std::uint8_t, 7> testLocalizationLabel = { 0 };
 	std::uint8_t identifyTC = 0xFF;
 	bool failActivations = false;
+	bool reportFaultyObject = true;
+	std::vector<std::vector<std::uint8_t>> designators;
+	ProcessDataCommands acknowledgedCommand = ProcessDataCommands::Reserved;
 	bool enoughMemory = true;
 	std::uint8_t lastClientVersion = 0xFF;
 	bool lastClientVersionReceived = false;
@@ -1089,7 +1098,11 @@ TEST_F(TaskControllerServerTest, MessageEncoding)
 		                                                                                                     0xFF }));
 		CANNetworkManager::CANNetwork.update();
 		server.update();
-		EXPECT_FALSE(readFrameFilterStatus(testPlugin, testFrame, time_source)); // We'd ignore this message ideally
+		EXPECT_TRUE(readFrameFilterStatus(testPlugin, testFrame, time_source));
+		EXPECT_EQ(0xD1, testFrame.data[0]);
+		EXPECT_EQ(0x01, testFrame.data[1]);
+		EXPECT_EQ(0x00, testFrame.data[2]);
+		EXPECT_EQ(0x01, testFrame.data[3]); // The pool is not active
 
 		// Now try with the pool activated
 		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(5,
@@ -2379,4 +2392,252 @@ TEST_F(TaskControllerServerTest, IgnoresMessagesWithoutSourceControlFunction)
 	EXPECT_EQ(0u, server.get_number_of_active_clients());
 
 	CANHardwareInterface::stop();
+}
+
+class TaskControllerServerConnectedTest : public AgIsoStackTestFixture
+{
+protected:
+	using Messages = std::vector<std::vector<std::uint8_t>>;
+
+	static constexpr std::uint8_t SERVER_ADDRESS = 0xB8;
+	static constexpr std::uint8_t CLIENT_ADDRESS = 0xB9;
+
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		testPlugin.open();
+		CANHardwareInterface::set_number_of_can_channels(1);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::start(false);
+		serverECU = test_helpers::claim_internal_control_function(SERVER_ADDRESS, 0, time_source);
+		client = test_helpers::force_claim_partnered_control_function(CLIENT_ADDRESS, 0);
+	}
+
+	void TearDown() override
+	{
+		server.reset();
+		AgIsoStackTestFixture::TearDown();
+	}
+
+	void connect()
+	{
+		server = std::make_unique<DerivedTcServer>(serverECU, 4, 255, 16, TaskControllerOptions().with_documentation());
+		server->initialize();
+		announce_working_set(client);
+		// Gets the server's own version request out of the way, so that it doesn't show up in the answers
+		answers_to({ 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void announce_working_set(std::shared_ptr<ControlFunction> master)
+	{
+		receive(test_helpers::create_message_frame_broadcast(6, 0xFE0D, master, { 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), master);
+	}
+
+	void receive(CANMessageFrame frame, std::shared_ptr<ControlFunction> source)
+	{
+		frame.channel = source->get_can_port();
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(frame);
+		CANNetworkManager::CANNetwork.update();
+		server->update();
+	}
+
+	std::vector<CANMessageFrame> read_sent_frames()
+	{
+		std::vector<CANMessageFrame> frames;
+		time_source.update_for_ms(5);
+		while (!testPlugin.get_queue_empty())
+		{
+			CANMessageFrame frame = {};
+			testPlugin.read_frame(frame);
+			frames.push_back(frame);
+		}
+		return frames;
+	}
+
+	Messages sent_messages()
+	{
+		Messages messages;
+		for (const auto &frame : read_sent_frames())
+		{
+			if (0xFE != frame.data[0])
+			{
+				messages.emplace_back(frame.data, frame.data + frame.dataLength);
+			}
+		}
+		return messages;
+	}
+
+	Messages answers_to(std::initializer_list<std::uint8_t> data)
+	{
+		return answers_to(data, client, serverECU);
+	}
+
+	// A null destination sends the message globally
+	Messages answers_to(std::initializer_list<std::uint8_t> data, std::shared_ptr<ControlFunction> source, std::shared_ptr<ControlFunction> destination)
+	{
+		if (nullptr == destination)
+		{
+			receive(test_helpers::create_message_frame_broadcast(5, 0xCB00, source, data), source);
+		}
+		else
+		{
+			receive(test_helpers::create_message_frame(5, 0xCB00, destination, source, data), source);
+		}
+		return sent_messages();
+	}
+
+	Messages answers_to_designator(std::uint8_t length, std::size_t textSize)
+	{
+		std::vector<std::uint8_t> data = { 0xC1, 0x01, 0x00, length };
+		data.insert(data.end(), textSize, 'A');
+		while (data.size() < CAN_DATA_LENGTH)
+		{
+			data.push_back(0xFF);
+		}
+		server->test_receive_message(test_helpers::create_message(5, 0xCB00, serverECU, client, data.data(), static_cast<std::uint32_t>(data.size())), server.get());
+		server->update();
+		return sent_messages();
+	}
+
+	void activate_pool()
+	{
+		EXPECT_EQ(Messages({ { 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF } }), answers_to({ 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	}
+
+	VirtualCANPlugin testPlugin;
+	std::shared_ptr<InternalControlFunction> serverECU;
+	std::shared_ptr<PartneredControlFunction> client;
+	std::unique_ptr<DerivedTcServer> server;
+};
+
+TEST_F(TaskControllerServerConnectedTest, DesignatorIsPassedWithoutItsLengthAndPadding)
+{
+	connect();
+	activate_pool();
+
+	const Messages accepted = { { 0xD1, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF } };
+	EXPECT_EQ(accepted, answers_to({ 0xC1, 0x01, 0x00, 0x02, 'A', 'B', 0xFF, 0xFF }));
+	EXPECT_EQ(Messages({ { 'A', 'B' } }), server->designators);
+
+	EXPECT_EQ(accepted, answers_to_designator(0, 0));
+	ASSERT_EQ(2u, server->designators.size());
+	EXPECT_TRUE(server->designators.back().empty());
+
+	EXPECT_EQ(accepted, answers_to_designator(128, 128));
+	ASSERT_EQ(3u, server->designators.size());
+	EXPECT_EQ(std::vector<std::uint8_t>(128, 'A'), server->designators.back());
+}
+
+TEST_F(TaskControllerServerConnectedTest, DesignatorLongerThanAllowedOrThanTheMessageIsRefused)
+{
+	connect();
+	activate_pool();
+
+	EXPECT_EQ(Messages({ { 0xD1, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF } }), answers_to_designator(4, 4));
+
+	const std::pair<std::uint8_t, std::size_t> refused[] = { { 5, 4 }, { 129, 129 }, { 200, 4 } };
+	for (const auto &lengthAndTextSize : refused)
+	{
+		EXPECT_EQ(Messages({ { 0xD1, 0x01, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF } }), answers_to_designator(lengthAndTextSize.first, lengthAndTextSize.second))
+		  << "length " << static_cast<int>(lengthAndTextSize.first);
+	}
+	EXPECT_EQ(1u, server->designators.size());
+}
+
+TEST_F(TaskControllerServerConnectedTest, CommandsWithoutAnActivePoolAreAnsweredWithAnError)
+{
+	connect();
+
+	EXPECT_EQ(Messages({ { 0x4D, 0x00, 0x07, 0x00, 0x10, 0xFA, 0xFF, 0xFF } }), answers_to({ 0x4A, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }));
+	EXPECT_EQ(Messages({ { 0xD1, 0x01, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF } }), answers_to({ 0xC1, 0x01, 0x00, 0x02, 'A', 'B', 0xFF, 0xFF }));
+	EXPECT_TRUE(server->designators.empty());
+	EXPECT_EQ(Messages(), answers_to({ 0x43, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }));
+}
+
+TEST_F(TaskControllerServerConnectedTest, ActivationWithAnUnknownByteIsAnsweredWithAnError)
+{
+	connect();
+
+	EXPECT_EQ(Messages({ { 0x91, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF } }), answers_to({ 0x81, 0x55, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+}
+
+TEST_F(TaskControllerServerConnectedTest, FailedActivationWithoutObjectIDsReportsTheNullID)
+{
+	connect();
+	server->failActivations = true;
+	server->reportFaultyObject = false;
+
+	EXPECT_EQ(Messages({ { 0x91, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x02, 0xFF } }), answers_to({ 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+}
+
+TEST_F(TaskControllerServerConnectedTest, AcknowledgedCommandIsPassedToTheApplication)
+{
+	connect();
+	activate_pool();
+
+	EXPECT_EQ(Messages(), answers_to({ 0x4D, 0x00, 0x07, 0x00, 0x00, 0xFA, 0xFF, 0xFF }));
+	EXPECT_EQ(TaskControllerServer::ProcessDataCommands::SetValueAndAcknowledge, server->acknowledgedCommand);
+
+	EXPECT_EQ(Messages(), answers_to({ 0x4D, 0x00, 0x07, 0x00, 0x00, 0xFF, 0xFF, 0xFF }));
+	EXPECT_EQ(TaskControllerServer::ProcessDataCommands::ClientTask, server->acknowledgedCommand);
+}
+
+TEST_F(TaskControllerServerConnectedTest, MessagesForAnotherControlFunctionAreIgnored)
+{
+	const auto other = test_helpers::claim_internal_control_function(0xBA, 0, time_source);
+	const auto stranger = test_helpers::force_claim_partnered_control_function(0xBB, 0);
+	connect();
+	activate_pool();
+
+	EXPECT_EQ(Messages(), answers_to({ 0x4A, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, client, other)) << "set value and acknowledge";
+	EXPECT_EQ(Messages(), answers_to({ 0x61, 1, 2, 3, 4, 5, 6, 7 }, client, other)) << "object pool transfer";
+	EXPECT_EQ(Messages(), answers_to({ 0x10, 0x03, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00 }, client, other)) << "version";
+	EXPECT_EQ(Messages(), answers_to({ 0x20, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, client, other)) << "identify";
+	EXPECT_EQ(Messages(), answers_to({ 0x11, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, stranger, other)) << "server side message";
+	EXPECT_EQ(Messages(), answers_to({ 0x44, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, stranger, other)) << "measurement command";
+
+	EXPECT_FALSE(server->lastClientVersionReceived);
+	EXPECT_EQ(0xFF, server->identifyTC);
+}
+
+TEST_F(TaskControllerServerConnectedTest, MessagesFromAnotherChannelAreIgnored)
+{
+	const auto foreign = test_helpers::force_claim_partnered_control_function(0xBC, 1);
+	connect();
+
+	announce_working_set(foreign);
+	EXPECT_EQ(Messages(), answers_to({ 0x4A, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, foreign, nullptr));
+
+	EXPECT_EQ(Messages({ { 0x4D, 0x00, 0x07, 0x00, 0x10, 0xFA, 0xFF, 0xFF } }), answers_to({ 0x4A, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, client, nullptr));
+}
+
+TEST_F(TaskControllerServerConnectedTest, GlobalMessagesAreNotRefused)
+{
+	const auto stranger = test_helpers::force_claim_partnered_control_function(0xBB, 0);
+	connect();
+
+	EXPECT_EQ(Messages(), answers_to({ 0x43, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, stranger, nullptr)) << "value";
+	EXPECT_EQ(Messages(), answers_to({ 0x4A, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, stranger, nullptr)) << "set value and acknowledge";
+	EXPECT_EQ(Messages(), answers_to({ 0x4D, 0x00, 0x07, 0x00, 0x00, 0xFA, 0xFF, 0xFF }, stranger, nullptr)) << "acknowledge";
+	EXPECT_EQ(Messages(), answers_to({ 0x44, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, stranger, nullptr)) << "measurement command";
+	EXPECT_EQ(Messages(), answers_to({ 0x44, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, client, nullptr)) << "measurement command from the client";
+
+	const Messages nack = answers_to({ 0x43, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }, stranger, serverECU);
+	ASSERT_EQ(1u, nack.size());
+	EXPECT_EQ(0x01, nack.front().at(0));
+}
+
+TEST_F(TaskControllerServerConnectedTest, NothingIsSentToANullClient)
+{
+	connect();
+
+	EXPECT_FALSE(server->send_request_value(nullptr, 1, 0));
+	EXPECT_FALSE(server->send_time_interval_measurement_command(nullptr, 1, 0, 1000));
+	EXPECT_FALSE(server->send_distance_interval_measurement_command(nullptr, 1, 0, 1000));
+	EXPECT_FALSE(server->send_minimum_threshold_measurement_command(nullptr, 1, 0, 1));
+	EXPECT_FALSE(server->send_maximum_threshold_measurement_command(nullptr, 1, 0, 1));
+	EXPECT_FALSE(server->send_change_threshold_measurement_command(nullptr, 1, 0, 1));
+	EXPECT_FALSE(server->send_set_value_and_acknowledge(nullptr, 1, 0, 1));
+	EXPECT_FALSE(server->send_set_value(nullptr, 1, 0, 1));
+	EXPECT_EQ(Messages(), sent_messages());
 }
