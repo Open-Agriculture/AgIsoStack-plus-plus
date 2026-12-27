@@ -307,8 +307,9 @@ namespace isobus
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
-		// A new object pool starts with the default colour mapping (ISO 11783-6:2018 B.17)
+		// A new object pool starts with the default colour mapping and the VT standard colour palette (ISO 11783-6:2018 4.6.13)
 		reset_colour_map();
+		reset_colour_palette();
 		workingSetID = NULL_OBJECT_ID;
 		focusedObject.store(NULL_OBJECT_ID);
 		openForInputObject.store(NULL_OBJECT_ID);

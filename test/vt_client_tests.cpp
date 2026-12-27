@@ -2275,6 +2275,8 @@ TEST_F(VirtualTerminalTest, ObjectMetadataTests)
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ObjectPointer));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::Macro));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourMap));
+	EXPECT_EQ(6, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourPalette));
+	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::WorkingSetSpecialControls));
 	EXPECT_EQ(34, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::GraphicsContext));
 	EXPECT_EQ(17, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::WindowMask));
 	EXPECT_EQ(10, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::KeyGroup));
@@ -3318,6 +3320,14 @@ TEST_F(VirtualTerminalTest, TestNumberBytesInVariableLengthObjects)
 	// Colour Map with 2 indexes
 	std::uint8_t colourMap[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap), 0x02, 0x00, 0x00, 0x01 };
 	EXPECT_EQ(7, clientUnderTest.test_wrapper_get_number_bytes_in_object(colourMap, sizeof(colourMap)));
+
+	// Colour Palette with 2 colours
+	std::uint8_t colourPalette[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourPalette), 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	EXPECT_EQ(14, clientUnderTest.test_wrapper_get_number_bytes_in_object(colourPalette, sizeof(colourPalette)));
+
+	// Working Set Special Controls with 1 language pair
+	std::uint8_t specialControls[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSetSpecialControls), 0x09, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 'e', 'n', 'U', 'S' };
+	EXPECT_EQ(14, clientUnderTest.test_wrapper_get_number_bytes_in_object(specialControls, sizeof(specialControls)));
 
 	// Object Label Reference List with 1 labelled object
 	std::uint8_t labels[] = { 0x02, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), 0x01, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF };

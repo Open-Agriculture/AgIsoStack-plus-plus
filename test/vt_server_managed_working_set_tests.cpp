@@ -248,6 +248,8 @@ TEST(VirtualTerminalServerTest, ObjectThatRunsPastTheEndOfTheTransferIsRejected)
 		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::InputAttributes), 0x00, 0x02, 'A', 'B' },
 		// Colour Map of 2 indexes with only 1 present
 		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap), 0x02, 0x00, 0x01 },
+		// Colour Palette of 2 colours with only 7 of their 8 bytes
+		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourPalette), 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF },
 		// Macro whose Change String Value is 9 bytes long in an 8 byte macro
 		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::Macro), 0x08, 0x00, static_cast<std::uint8_t>(Macro::Command::ChangeStringValue), 0x34, 0x12, 0x04, 0x00, 'A', 'B', 'C' },
 		// 1x1 Picture Graphic with an odd RLE byte count
@@ -483,6 +485,28 @@ TEST(VirtualTerminalServerTest, SixteenBitMacroReferenceTakesTwoMacroGroupings)
 	std::vector<std::uint8_t> oneGrouping = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::Container), 0x0A, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x01, 0xFF, 0x58, 0x04, 0x1B };
 	VirtualTerminalServerManagedWorkingSet oneGroupingWorkingSet;
 	EXPECT_FALSE(oneGroupingWorkingSet.parse_iop_into_objects(oneGrouping.data(), static_cast<std::uint32_t>(oneGrouping.size())));
+}
+
+TEST(VirtualTerminalServerTest, ColourPaletteReadsItsColours)
+{
+	// Colour Palette 1 with the colours 0xFF112233 and 0x80445566, sent as blue, green, red, alpha
+	std::vector<std::uint8_t> object = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourPalette), 0x00, 0x02, 0x00, 0x33, 0x22, 0x11, 0xFF, 0x66, 0x55, 0x44, 0x80 };
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	ASSERT_TRUE(workingSet.parse_iop_into_objects(object.data(), static_cast<std::uint32_t>(object.size())));
+
+	auto palette = std::static_pointer_cast<ColourPalette>(workingSet.get_object_by_id(1));
+	ASSERT_NE(nullptr, palette);
+	EXPECT_EQ((std::vector<std::uint32_t>{ 0xFF112233, 0x80445566 }), palette->get_colours());
+
+	// A palette can define no colour at all, and at most 256
+	std::vector<std::uint8_t> empty = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourPalette), 0x00, 0x00, 0x00 };
+	VirtualTerminalServerManagedWorkingSet emptyWorkingSet;
+	EXPECT_TRUE(emptyWorkingSet.parse_iop_into_objects(empty.data(), static_cast<std::uint32_t>(empty.size())));
+
+	std::vector<std::uint8_t> tooLong = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourPalette), 0x00, 0x01, 0x01 };
+	tooLong.resize(6 + (257 * 4), 0x00);
+	VirtualTerminalServerManagedWorkingSet tooLongWorkingSet;
+	EXPECT_FALSE(tooLongWorkingSet.parse_iop_into_objects(tooLong.data(), static_cast<std::uint32_t>(tooLong.size())));
 }
 
 TEST(VirtualTerminalServerTest, WorkingSetSpecialControlsReadsEachLanguagePairOnce)

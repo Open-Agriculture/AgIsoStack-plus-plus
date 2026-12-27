@@ -598,6 +598,7 @@ namespace isobus
 			case VirtualTerminalObjectType::WorkingSetSpecialControls:
 			{
 				set_record_value(record, recordLength, 5, 2, static_cast<const WorkingSetSpecialControlsObject &>(object).get_colour_map_object_id());
+				set_record_value(record, recordLength, 7, 2, static_cast<const WorkingSetSpecialControlsObject &>(object).get_colour_palette_object_id());
 			}
 			break;
 
@@ -709,6 +710,36 @@ namespace isobus
 	std::uint16_t VirtualTerminalWorkingSetBase::get_selected_colour_map() const
 	{
 		return selectedColourMapObjectID;
+	}
+
+	void VirtualTerminalWorkingSetBase::select_colour_palette(const ColourPalette &colourPalette)
+	{
+		constexpr float MAX_CHANNEL_VALUE = 255.0f;
+		VTColourTable colourTable; // Starts with the VT standard colour palette (ISO 11783-6:2018 B.26)
+		const auto &colours = colourPalette.get_colours();
+
+		for (std::size_t i = 0; i < colours.size(); i++)
+		{
+			const std::uint32_t argb = colours[i];
+			colourTable.set_colour(static_cast<std::uint8_t>(i),
+			                       VTColourVector(((argb >> 16) & 0xFF) / MAX_CHANNEL_VALUE,
+			                                      ((argb >> 8) & 0xFF) / MAX_CHANNEL_VALUE,
+			                                      (argb & 0xFF) / MAX_CHANNEL_VALUE,
+			                                      (argb >> 24) / MAX_CHANNEL_VALUE));
+		}
+		workingSetColourTable = colourTable;
+		selectedColourPaletteObjectID = colourPalette.get_id();
+	}
+
+	void VirtualTerminalWorkingSetBase::reset_colour_palette()
+	{
+		workingSetColourTable = VTColourTable();
+		selectedColourPaletteObjectID = NULL_OBJECT_ID;
+	}
+
+	std::uint16_t VirtualTerminalWorkingSetBase::get_selected_colour_palette() const
+	{
+		return selectedColourPaletteObjectID;
 	}
 
 	std::uint8_t VirtualTerminalWorkingSetBase::get_mapped_colour_index(std::uint8_t colourIndex) const
@@ -2641,6 +2672,54 @@ namespace isobus
 					else
 					{
 						LOG_ERROR("[WS]: Not enough IOP data to parse colour map object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
+				}
+				break;
+
+				case VirtualTerminalObjectType::ColourPalette:
+				{
+					auto tempObject = std::make_shared<ColourPalette>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						constexpr std::uint32_t BYTES_PER_COLOUR = 4;
+						const std::uint16_t numberOfColours = get_little_endian_uint16(iopData, 4);
+						const std::uint32_t objectLength = tempObject->get_minumum_object_length() + (BYTES_PER_COLOUR * numberOfColours);
+
+						tempObject->set_id(decodedID);
+						if (numberOfColours > ColourPalette::MAX_NUMBER_OF_COLOURS)
+						{
+							LOG_ERROR("[WS]: Colour palette object %u has %u colours, but can have at most 256", decodedID, numberOfColours);
+						}
+						else if (iopLength < objectLength)
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse colour palette object %u", decodedID);
+						}
+						else
+						{
+							std::vector<std::uint32_t> colours;
+							colours.reserve(numberOfColours);
+							for (std::uint32_t offset = tempObject->get_minumum_object_length(); offset < objectLength; offset += BYTES_PER_COLOUR)
+							{
+								// The bytes are in the order blue, green, red, alpha
+								colours.push_back(static_cast<std::uint32_t>(iopData[offset]) |
+								                  (static_cast<std::uint32_t>(iopData[offset + 1]) << 8) |
+								                  (static_cast<std::uint32_t>(iopData[offset + 2]) << 16) |
+								                  (static_cast<std::uint32_t>(iopData[offset + 3]) << 24));
+							}
+							retVal = tempObject->set_colours(std::move(colours));
+							iopData += objectLength;
+							iopLength -= objectLength;
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse colour palette object");
 					}
 
 					if (retVal)

@@ -3160,6 +3160,33 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ColourMapTests)
 	EXPECT_EQ(testValue, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap));
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ColourPaletteTests)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	ColourPalette palette;
+
+	run_baseline_tests(&palette);
+	EXPECT_EQ(palette.get_object_type(), VirtualTerminalObjectType::ColourPalette);
+
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	EXPECT_FALSE(palette.set_attribute(static_cast<std::uint8_t>(ColourPalette::AttributeName::Type), 4, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidAttributeID, error);
+	EXPECT_FALSE(palette.set_attribute(static_cast<std::uint8_t>(ColourPalette::AttributeName::Options), 1, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(palette.set_attribute(static_cast<std::uint8_t>(ColourPalette::AttributeName::Options), 0, objects, error));
+
+	std::uint32_t value = 0xFF;
+	EXPECT_TRUE(palette.get_attribute(static_cast<std::uint8_t>(ColourPalette::AttributeName::Type), value));
+	EXPECT_EQ(45U, value);
+	EXPECT_TRUE(palette.get_attribute(static_cast<std::uint8_t>(ColourPalette::AttributeName::Options), value));
+	EXPECT_EQ(0U, value);
+	EXPECT_FALSE(palette.get_attribute(static_cast<std::uint8_t>(ColourPalette::AttributeName::NumberOfAttributes), value));
+
+	EXPECT_TRUE(palette.set_colours(std::vector<std::uint32_t>(256, 0xFF000000)));
+	EXPECT_FALSE(palette.set_colours(std::vector<std::uint32_t>(257, 0xFFFFFFFF)));
+	EXPECT_EQ(std::vector<std::uint32_t>(256, 0xFF000000), palette.get_colours());
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, GraphicsContextTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;

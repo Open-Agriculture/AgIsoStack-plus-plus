@@ -2010,27 +2010,47 @@ namespace isobus
 	void VirtualTerminalServer::process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint16_t objectID = get_little_endian_uint16(message.get_data(), 1);
-		const std::uint8_t errorBitfield = select_colour_map(objectID, *workingSet);
+		const auto selectedObject = workingSet->get_object_by_id(objectID);
+		// Colour Palette objects can be selected from VT version 6 on (ISO 11783-6:2018 F.60)
+		const bool isPalette = (VTVersion::Version6 == get_version()) &&
+		  (nullptr != selectedObject) &&
+		  (VirtualTerminalObjectType::ColourPalette == selectedObject->get_object_type());
+		const std::uint8_t errorBitfield = isPalette ? select_colour_palette(objectID, *workingSet) : select_colour_map(objectID, *workingSet);
 
 		if (0 == errorBitfield)
 		{
-			// From VT version 6 on, the Working Set Special Controls object follows the selected Colour Map (ISO 11783-6:2018 F.60)
+			if (NULL_OBJECT_ID == objectID)
+			{
+				// The NULL object ID restores the colours of A.3, so it also ends the use of a Colour Palette (ISO 11783-6:2018 F.60)
+				workingSet->reset_colour_palette();
+			}
+
+			// From VT version 6 on, the Working Set Special Controls object follows the selected objects (ISO 11783-6:2018 F.60)
 			if (VTVersion::Version6 == get_version())
 			{
 				for (const auto &object : workingSet->get_object_tree())
 				{
 					if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
 					{
-						std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->set_colour_map_object_id(objectID);
+						const auto specialControls = std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second);
+
+						if (!isPalette)
+						{
+							specialControls->set_colour_map_object_id(objectID);
+						}
+						if (isPalette || (NULL_OBJECT_ID == objectID))
+						{
+							specialControls->set_colour_palette_object_id(objectID);
+						}
 					}
 				}
 			}
-			LOG_DEBUG("[VT Server]: Client %u selected colour map %u", workingSet->get_control_function()->get_address(), objectID);
+			LOG_DEBUG("[VT Server]: Client %u selected colour map or palette %u", workingSet->get_control_function()->get_address(), objectID);
 			onRepaintEventDispatcher.call(workingSet);
 		}
 		else
 		{
-			LOG_WARNING("[VT Server]: Client %u select colour map %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), objectID, errorBitfield);
+			LOG_WARNING("[VT Server]: Client %u select colour map or palette %u failed with error bits 0x%02X", workingSet->get_control_function()->get_address(), objectID, errorBitfield);
 		}
 		send_select_colour_map_response(objectID, errorBitfield, message.get_source_control_function());
 	}
@@ -2086,21 +2106,55 @@ namespace isobus
 		return errorBitfield;
 	}
 
-	void VirtualTerminalServer::select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const
+	std::uint8_t VirtualTerminalServer::select_colour_palette(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const
+	{
+		std::uint8_t errorBitfield = 0;
+
+		if (NULL_OBJECT_ID == objectID)
+		{
+			workingSet.reset_colour_palette();
+		}
+		else
+		{
+			const auto object = workingSet.get_object_by_id(objectID);
+
+			if ((nullptr != object) && (VirtualTerminalObjectType::ColourPalette == object->get_object_type()))
+			{
+				workingSet.select_colour_palette(static_cast<const ColourPalette &>(*object));
+			}
+			else
+			{
+				errorBitfield = get_bit(static_cast<std::uint8_t>(SelectColourMapErrorBit::InvalidObjectID));
+			}
+		}
+		return errorBitfield;
+	}
+
+	void VirtualTerminalServer::select_initial_colours(VirtualTerminalServerManagedWorkingSet &workingSet) const
 	{
 		if (VTVersion::Version6 == get_version())
 		{
+			// Without a Working Set Special Controls object the selected palette stays, but the update can have replaced it (ISO 11783-6:2018 B.26)
+			std::uint16_t colourPaletteID = workingSet.get_selected_colour_palette();
+
 			for (const auto &object : workingSet.get_object_tree())
 			{
 				if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
 				{
-					const std::uint16_t colourMapID = std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second)->get_colour_map_object_id();
+					const auto specialControls = std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second);
+					const std::uint16_t colourMapID = specialControls->get_colour_map_object_id();
+					colourPaletteID = specialControls->get_colour_palette_object_id();
 
 					if (0 != select_colour_map(colourMapID, workingSet))
 					{
 						LOG_WARNING("[VT Server]: The initial colour map %u of client %u is not usable. The previous colour mapping stays.", colourMapID, workingSet.get_control_function()->get_address());
 					}
 				}
+			}
+
+			if (0 != select_colour_palette(colourPaletteID, workingSet))
+			{
+				LOG_WARNING("[VT Server]: The initial colour palette %u of client %u is not usable. The previous colour palette stays.", colourPaletteID, workingSet.get_control_function()->get_address());
 			}
 		}
 	}
@@ -7467,7 +7521,7 @@ namespace isobus
 				else
 				{
 					success = true;
-					select_initial_colour_map(*ws);
+					select_initial_colours(*ws);
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
 						send_restored_object_pool_response(*ws, 0);

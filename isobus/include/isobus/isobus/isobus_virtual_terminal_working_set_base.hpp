@@ -47,6 +47,18 @@ namespace isobus
 		/// @returns The object ID of the selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping
 		std::uint16_t get_selected_colour_map() const;
 
+		/// @brief Selects a Colour Palette object, whose colours replace those of the VT standard colour palette (ISO 11783-6:2018 4.6.13 and B.26)
+		/// @details The colours that the Colour Palette object does not define are those of the VT standard colour palette.
+		/// @param[in] colourPalette The Colour Palette object to select
+		void select_colour_palette(const ColourPalette &colourPalette);
+
+		/// @brief Restores the VT standard colour palette
+		void reset_colour_palette();
+
+		/// @brief Returns the Colour Palette object that select_colour_palette() selected
+		/// @returns The object ID of the selected Colour Palette object, or NULL_OBJECT_ID for the VT standard colour palette
+		std::uint16_t get_selected_colour_palette() const;
+
 		/// @brief Returns the VT colour index that a colour index of this working set's objects is shown with, through the selected Colour Map object
 		/// @param[in] colourIndex The colour index of an object attribute
 		/// @returns The VT colour index to show, the same index for the default colour mapping
@@ -160,6 +172,7 @@ namespace isobus
 		VTColourTable workingSetColourTable; ///< This working set's colour table
 		std::array<std::uint8_t, 256> colourMapIndexes = {}; ///< The VT colour index of each colour index, while a Colour Map object is selected
 		std::atomic<std::uint16_t> selectedColourMapObjectID = { NULL_OBJECT_ID }; ///< The selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping
+		std::atomic<std::uint16_t> selectedColourPaletteObjectID = { NULL_OBJECT_ID }; ///< The selected Colour Palette object, or NULL_OBJECT_ID for the VT standard colour palette
 		std::atomic<std::uint32_t> iopSize = { 0 }; ///< Total size of the IOP in bytes, read by other threads to report progress
 		std::atomic<std::uint32_t> transferredIopSize = { 0 }; ///< Total number of IOP bytes transferred, read by other threads to report progress
 		std::map<std::uint16_t, std::shared_ptr<VTObject>> vtObjectTree; ///< The C++ object representation (deserialized) of the object pool being managed
