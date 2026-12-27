@@ -12,6 +12,9 @@
 #include "helpers/object_pool_helpers.hpp"
 #include "helpers/test_fixture.hpp"
 
+#include <atomic>
+#include <thread>
+
 using namespace isobus;
 
 TEST(VirtualTerminalServerTest, AlreadyParsedIOPSegmentIsNotReparsed)
@@ -507,6 +510,45 @@ TEST(VirtualTerminalServerTest, ColourPaletteReadsItsColours)
 	tooLong.resize(6 + (257 * 4), 0x00);
 	VirtualTerminalServerManagedWorkingSet tooLongWorkingSet;
 	EXPECT_FALSE(tooLongWorkingSet.parse_iop_into_objects(tooLong.data(), static_cast<std::uint32_t>(tooLong.size())));
+}
+
+TEST(VirtualTerminalServerTest, AnotherThreadReadsColoursWhileTheSelectionChanges)
+{
+	ColourPalette red;
+	ColourPalette blue;
+	ColourMap colourMap;
+	ASSERT_TRUE(red.set_colours(std::vector<std::uint32_t>(256, 0xFFFF0000)));
+	ASSERT_TRUE(blue.set_colours(std::vector<std::uint32_t>(256, 0xFF0000FF)));
+	ASSERT_TRUE(colourMap.set_number_of_colour_indexes(256));
+	red.set_id(1);
+	blue.set_id(2);
+	colourMap.set_id(3);
+
+	VirtualTerminalServerManagedWorkingSet workingSet;
+	workingSet.select_colour_palette(red);
+	std::atomic_bool stop = { false };
+	std::atomic_bool mixedColourSeen = { false };
+
+	std::thread reader([&]() {
+		while (!stop)
+		{
+			const auto colour = workingSet.get_colour(5);
+			if (1.0f != (colour.r + colour.b))
+			{
+				mixedColourSeen = true;
+			}
+		}
+	});
+
+	for (std::uint32_t i = 0; i < 500; i++)
+	{
+		workingSet.select_colour_palette((0 == (i % 2)) ? blue : red);
+		workingSet.select_colour_map(colourMap);
+		workingSet.reset_colour_map();
+	}
+	stop = true;
+	reader.join();
+	EXPECT_FALSE(mixedColourSeen);
 }
 
 TEST(VirtualTerminalServerTest, WorkingSetSpecialControlsReadsEachLanguagePairOnce)

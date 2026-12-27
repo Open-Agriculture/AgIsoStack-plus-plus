@@ -2007,6 +2007,30 @@ namespace isobus
 		  ((0 != (get_supported_font_styles_bitfield() & proportionalBit)) && (fontSize <= get_largest_font_height()));
 	}
 
+	/// @brief Sets the Colour Map or Colour Palette object that a working set's Working Set Special Controls object names.
+	/// @param workingSet The working set whose Working Set Special Controls object to update, if it has one.
+	/// @param objectID The selected object, or NULL_OBJECT_ID to clear both.
+	/// @param isPalette true if the selected object is a Colour Palette object.
+	static void update_special_controls_colours(const VirtualTerminalServerManagedWorkingSet &workingSet, std::uint16_t objectID, bool isPalette)
+	{
+		for (const auto &object : workingSet.get_object_tree())
+		{
+			if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
+			{
+				const auto specialControls = std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second);
+
+				if (!isPalette)
+				{
+					specialControls->set_colour_map_object_id(objectID);
+				}
+				if (isPalette || (NULL_OBJECT_ID == objectID))
+				{
+					specialControls->set_colour_palette_object_id(objectID);
+				}
+			}
+		}
+	}
+
 	void VirtualTerminalServer::process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
 		const std::uint16_t objectID = get_little_endian_uint16(message.get_data(), 1);
@@ -2028,22 +2052,7 @@ namespace isobus
 			// From VT version 6 on, the Working Set Special Controls object follows the selected objects (ISO 11783-6:2018 F.60)
 			if (VTVersion::Version6 == get_version())
 			{
-				for (const auto &object : workingSet->get_object_tree())
-				{
-					if ((nullptr != object.second) && (VirtualTerminalObjectType::WorkingSetSpecialControls == object.second->get_object_type()))
-					{
-						const auto specialControls = std::static_pointer_cast<WorkingSetSpecialControlsObject>(object.second);
-
-						if (!isPalette)
-						{
-							specialControls->set_colour_map_object_id(objectID);
-						}
-						if (isPalette || (NULL_OBJECT_ID == objectID))
-						{
-							specialControls->set_colour_palette_object_id(objectID);
-						}
-					}
-				}
+				update_special_controls_colours(*workingSet, objectID, isPalette);
 			}
 			LOG_DEBUG("[VT Server]: Client %u selected colour map or palette %u", workingSet->get_control_function()->get_address(), objectID);
 			onRepaintEventDispatcher.call(workingSet);

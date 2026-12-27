@@ -31,6 +31,7 @@ namespace isobus
 
 		/// @brief Returns a colour from this working set's current colour table, by index
 		/// @param[in] colourIndex The index into the VT's colour table to retrieve
+		/// @note Another thread can call this while the selected Colour Map or Colour Palette object changes
 		/// @returns A colour from this working set's current colour table, by index
 		VTColourVector get_colour(std::uint8_t colourIndex) const;
 
@@ -156,6 +157,11 @@ namespace isobus
 		                                  std::uint8_t *&iopData,
 		                                  std::uint32_t &iopLength) const;
 
+		/// @brief Maps a colour index through the selected Colour Map object, for callers that hold colourMutex
+		/// @param[in] colourIndex The colour index of an object attribute
+		/// @returns The VT colour index to show, the same index for the default colour mapping
+		std::uint8_t map_colour_index(std::uint8_t colourIndex) const;
+
 		/// @brief A class to hold together IOP data and a processing state flag
 		class IopDataComponent
 		{
@@ -169,6 +175,7 @@ namespace isobus
 		};
 
 		std::mutex managedWorkingSetMutex; ///< A mutex to protect the interface of the managed working set
+		mutable std::mutex colourMutex; ///< Protects workingSetColourTable, colourMapIndexes and the selected object IDs, as another thread can draw with them
 		VTColourTable workingSetColourTable; ///< This working set's colour table
 		std::array<std::uint8_t, 256> colourMapIndexes = {}; ///< The VT colour index of each colour index, while a Colour Map object is selected
 		std::atomic<std::uint16_t> selectedColourMapObjectID = { NULL_OBJECT_ID }; ///< The selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping

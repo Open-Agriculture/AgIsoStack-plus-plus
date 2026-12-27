@@ -689,11 +689,13 @@ namespace isobus
 
 	VTColourVector VirtualTerminalWorkingSetBase::get_colour(std::uint8_t colourIndex) const
 	{
-		return workingSetColourTable.get_colour(get_mapped_colour_index(colourIndex));
+		const std::lock_guard<std::mutex> lock(colourMutex);
+		return workingSetColourTable.get_colour(map_colour_index(colourIndex));
 	}
 
 	void VirtualTerminalWorkingSetBase::select_colour_map(const ColourMap &colourMap)
 	{
+		const std::lock_guard<std::mutex> lock(colourMutex);
 		for (std::size_t i = 0; i < colourMapIndexes.size(); i++)
 		{
 			const auto colourIndex = static_cast<std::uint8_t>(i);
@@ -704,6 +706,7 @@ namespace isobus
 
 	void VirtualTerminalWorkingSetBase::reset_colour_map()
 	{
+		const std::lock_guard<std::mutex> lock(colourMutex);
 		selectedColourMapObjectID = NULL_OBJECT_ID;
 	}
 
@@ -727,12 +730,15 @@ namespace isobus
 			                                      (argb & 0xFF) / MAX_CHANNEL_VALUE,
 			                                      (argb >> 24) / MAX_CHANNEL_VALUE));
 		}
+
+		const std::lock_guard<std::mutex> lock(colourMutex);
 		workingSetColourTable = colourTable;
 		selectedColourPaletteObjectID = colourPalette.get_id();
 	}
 
 	void VirtualTerminalWorkingSetBase::reset_colour_palette()
 	{
+		const std::lock_guard<std::mutex> lock(colourMutex);
 		workingSetColourTable = VTColourTable();
 		selectedColourPaletteObjectID = NULL_OBJECT_ID;
 	}
@@ -743,6 +749,12 @@ namespace isobus
 	}
 
 	std::uint8_t VirtualTerminalWorkingSetBase::get_mapped_colour_index(std::uint8_t colourIndex) const
+	{
+		const std::lock_guard<std::mutex> lock(colourMutex);
+		return map_colour_index(colourIndex);
+	}
+
+	std::uint8_t VirtualTerminalWorkingSetBase::map_colour_index(std::uint8_t colourIndex) const
 	{
 		return (NULL_OBJECT_ID == selectedColourMapObjectID) ? colourIndex : colourMapIndexes[colourIndex];
 	}
