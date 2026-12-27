@@ -7255,6 +7255,261 @@ namespace isobus
 		return retVal;
 	}
 
+	VirtualTerminalObjectType ExternalObjectDefinition::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ExternalObjectDefinition;
+	}
+
+	std::uint32_t ExternalObjectDefinition::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ExternalObjectDefinition::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ExternalObjectDefinition::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Options:
+			{
+				// Only bit 0 is defined
+				if (rawAttributeData <= 1)
+				{
+					set_enabled(0 != rawAttributeData);
+				}
+				else
+				{
+					returnedError = AttributeError::InvalidValue;
+					retVal = false;
+				}
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				set_name((get_name() & 0xFFFFFFFF00000000ULL) | rawAttributeData);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				set_name((get_name() & 0xFFFFFFFFULL) | (static_cast<std::uint64_t>(rawAttributeData) << 32));
+			}
+			break;
+
+			default:
+			{
+				returnedError = AttributeError::InvalidAttributeID;
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalObjectDefinition::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Type:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				returnedAttributeData = get_enabled() ? 1 : 0;
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() & 0xFFFFFFFFULL);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() >> 32);
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalObjectDefinition::get_enabled() const
+	{
+		return enabled;
+	}
+
+	void ExternalObjectDefinition::set_enabled(bool isEnabled)
+	{
+		enabled = isEnabled;
+	}
+
+	std::uint64_t ExternalObjectDefinition::get_name() const
+	{
+		return name;
+	}
+
+	void ExternalObjectDefinition::set_name(std::uint64_t newName)
+	{
+		name = newName;
+	}
+
+	const std::vector<std::uint16_t> &ExternalObjectDefinition::get_object_ids() const
+	{
+		return objectIDs;
+	}
+
+	void ExternalObjectDefinition::add_object_id(std::uint16_t objectID)
+	{
+		objectIDs.push_back(objectID);
+	}
+
+	bool ExternalObjectDefinition::change_list_item(std::uint8_t index, std::uint16_t objectID, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
+	{
+		const bool retVal = (index < objectIDs.size()) && ((NULL_OBJECT_ID == objectID) || (nullptr != get_object_by_id(objectID, objectPool)));
+
+		if (retVal)
+		{
+			objectIDs[index] = objectID;
+		}
+		return retVal;
+	}
+
+	VirtualTerminalObjectType ExternalReferenceNAME::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ExternalReferenceNAME;
+	}
+
+	std::uint32_t ExternalReferenceNAME::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ExternalReferenceNAME::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ExternalReferenceNAME::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Options:
+			{
+				// Only bit 0 is defined
+				if (rawAttributeData <= 1)
+				{
+					set_enabled(0 != rawAttributeData);
+				}
+				else
+				{
+					returnedError = AttributeError::InvalidValue;
+					retVal = false;
+				}
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				set_name((get_name() & 0xFFFFFFFF00000000ULL) | rawAttributeData);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				set_name((get_name() & 0xFFFFFFFFULL) | (static_cast<std::uint64_t>(rawAttributeData) << 32));
+			}
+			break;
+
+			default:
+			{
+				returnedError = AttributeError::InvalidAttributeID;
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalReferenceNAME::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Type:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				returnedAttributeData = get_enabled() ? 1 : 0;
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() & 0xFFFFFFFFULL);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() >> 32);
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalReferenceNAME::get_enabled() const
+	{
+		return enabled;
+	}
+
+	void ExternalReferenceNAME::set_enabled(bool isEnabled)
+	{
+		enabled = isEnabled;
+	}
+
+	std::uint64_t ExternalReferenceNAME::get_name() const
+	{
+		return name;
+	}
+
+	void ExternalReferenceNAME::set_name(std::uint64_t newName)
+	{
+		name = newName;
+	}
+
 	VirtualTerminalObjectType ExternalObjectPointer::get_object_type() const
 	{
 		return VirtualTerminalObjectType::ExternalObjectPointer;
@@ -7299,8 +7554,10 @@ namespace isobus
 
 				case AttributeName::ExternalReferenceNAMEID:
 				{
+					const auto reference = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
+
 					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    (nullptr != get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)))
+					    ((nullptr != reference) && (VirtualTerminalObjectType::ExternalReferenceNAME == reference->get_object_type())))
 					{
 						set_external_reference_name_id(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;

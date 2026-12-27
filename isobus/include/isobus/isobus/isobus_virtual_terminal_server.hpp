@@ -588,6 +588,40 @@ namespace isobus
 		/// for the order to shut down in.
 		virtual void on_update_needed();
 
+		/// @brief An object of another working set that an External Object Pointer shows
+		struct ExternalObject
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the object. Its pool gives all attributes, and it gets all messages about the object
+			std::shared_ptr<VTObject> object; ///< The object, after the Object Pointers that follow directly
+			std::uint16_t definitionObjectID = NULL_OBJECT_ID; ///< The External Object Definition that allows it, sent as the parent object ID in messages about the object
+		};
+
+		/// @brief Finds the object an External Object Pointer shows (ISO 11783-6:2018 4.6.11.6)
+		/// @details If there is none, the pointer shows its default object, which is in its own object pool. The result can change with
+		/// every command to either working set and when one of them disconnects, so look it up each time the object is drawn.
+		/// @param[in] workingSet The working set that owns the pointer
+		/// @param[in] pointer The External Object Pointer
+		/// @param[in] parentType The type of the object that holds the pointer. A Soft Key Mask shows only Keys, other parents no Keys
+		/// @param[in] workingSets The working sets to search
+		/// @param[out] externalObject The object, unchanged if there is none
+		/// @returns True if the reference is valid
+		static bool get_external_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                                const ExternalObjectPointer &pointer,
+		                                VirtualTerminalObjectType parentType,
+		                                const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets,
+		                                ExternalObject &externalObject);
+
+		/// @brief Finds the object an External Object Pointer shows, searching all working sets of this server
+		/// @param[in] workingSet The working set that owns the pointer
+		/// @param[in] pointer The External Object Pointer
+		/// @param[in] parentType The type of the object that holds the pointer
+		/// @param[out] externalObject The object, unchanged if there is none
+		/// @returns True if the reference is valid
+		bool get_external_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                         const ExternalObjectPointer &pointer,
+		                         VirtualTerminalObjectType parentType,
+		                         ExternalObject &externalObject) const;
+
 		//-------------- Callbacks/Event driven interface ---------------------
 
 		/// @brief Returns the event dispatcher for repaint events
@@ -1928,6 +1962,10 @@ namespace isobus
 		/// so that the first rendering of the object pool already uses it. Only from VT version 6 on.
 		/// @param[in] workingSet The working set whose object pool was parsed
 		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
+		/// @brief Puts the external object references of an object pool into the reset state, after it was loaded from non-volatile memory (ISO 11783-6:2018 4.6.11.6)
+		/// @param[in] workingSet The working set
+		static void reset_external_references(VirtualTerminalServerManagedWorkingSet &workingSet);
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()

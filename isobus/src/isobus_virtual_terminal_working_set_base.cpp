@@ -595,6 +595,41 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::ExternalObjectDefinition:
+			{
+				const auto &definition = static_cast<const ExternalObjectDefinition &>(object);
+				const auto &objectIDs = definition.get_object_ids();
+				set_record_attribute(record, recordLength, 3, 1, definition, ExternalObjectDefinition::AttributeName::Options);
+				set_record_attribute(record, recordLength, 4, 4, definition, ExternalObjectDefinition::AttributeName::NAME0);
+				set_record_attribute(record, recordLength, 8, 4, definition, ExternalObjectDefinition::AttributeName::NAME1);
+				if (record[12] == objectIDs.size())
+				{
+					for (std::uint32_t i = 0; i < objectIDs.size(); i++)
+					{
+						set_record_value(record, recordLength, 13U + (2U * i), 2, objectIDs[i]);
+					}
+				}
+			}
+			break;
+
+			case VirtualTerminalObjectType::ExternalReferenceNAME:
+			{
+				const auto &reference = static_cast<const ExternalReferenceNAME &>(object);
+				set_record_attribute(record, recordLength, 3, 1, reference, ExternalReferenceNAME::AttributeName::Options);
+				set_record_attribute(record, recordLength, 4, 4, reference, ExternalReferenceNAME::AttributeName::NAME0);
+				set_record_attribute(record, recordLength, 8, 4, reference, ExternalReferenceNAME::AttributeName::NAME1);
+			}
+			break;
+
+			case VirtualTerminalObjectType::ExternalObjectPointer:
+			{
+				const auto &pointer = static_cast<const ExternalObjectPointer &>(object);
+				set_record_value(record, recordLength, 3, 2, pointer.get_default_object_id());
+				set_record_value(record, recordLength, 5, 2, pointer.get_external_reference_name_id());
+				set_record_value(record, recordLength, 7, 2, pointer.get_external_object_id());
+			}
+			break;
+
 			case VirtualTerminalObjectType::WorkingSetSpecialControls:
 			{
 				set_record_value(record, recordLength, 5, 2, static_cast<const WorkingSetSpecialControlsObject &>(object).get_colour_map_object_id());
@@ -2726,19 +2761,92 @@ namespace isobus
 
 				case VirtualTerminalObjectType::ExternalObjectDefinition:
 				{
-					LOG_ERROR("[WS]: External object definition not supported yet (todo)");
+					auto tempObject = std::make_shared<ExternalObjectDefinition>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_enabled(0 != (iopData[3] & 0x01));
+						tempObject->set_name(get_little_endian_uint32(iopData, 4) | (static_cast<std::uint64_t>(get_little_endian_uint32(iopData, 8)) << 32));
+						const std::uint8_t numberOfObjects = iopData[12];
+						iopData += 13;
+						iopLength -= 13;
+
+						if (iopLength >= (2U * numberOfObjects))
+						{
+							for (std::uint_fast8_t i = 0; i < numberOfObjects; i++)
+							{
+								tempObject->add_object_id(get_little_endian_uint16(iopData, 0));
+								iopData += 2;
+								iopLength -= 2;
+							}
+							retVal = true;
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse the objects of external object definition " + isobus::to_string(static_cast<int>(decodedID)));
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse external object definition object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
 				case VirtualTerminalObjectType::ExternalReferenceNAME:
 				{
-					LOG_ERROR("[WS]: External reference name not supported yet (todo)");
+					auto tempObject = std::make_shared<ExternalReferenceNAME>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_enabled(0 != (iopData[3] & 0x01));
+						tempObject->set_name(get_little_endian_uint32(iopData, 4) | (static_cast<std::uint64_t>(get_little_endian_uint32(iopData, 8)) << 32));
+						iopData += 12;
+						iopLength -= 12;
+						retVal = true;
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse external reference NAME object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
 				case VirtualTerminalObjectType::ExternalObjectPointer:
 				{
-					LOG_ERROR("[WS]: External object pointer not supported yet (todo)");
+					auto tempObject = std::make_shared<ExternalObjectPointer>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_default_object_id(get_little_endian_uint16(iopData, 3));
+						tempObject->set_external_reference_name_id(get_little_endian_uint16(iopData, 5));
+						tempObject->set_external_object_id(get_little_endian_uint16(iopData, 7));
+						iopData += 9;
+						iopLength -= 9;
+						retVal = true;
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse external object pointer object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 

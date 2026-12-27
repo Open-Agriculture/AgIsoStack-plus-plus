@@ -8136,6 +8136,204 @@ TEST(VirtualTerminalServerManagedWorkingSetTest, ALaterTransferCannotReplaceAnOb
 	EXPECT_EQ(VirtualTerminalObjectType::Container, workingSet.get_object_by_id(2000)->get_object_type());
 }
 
+/// @brief Two working sets: the owner (client) lets the referencing one show its Output Rectangle 51 and Object Pointer 52 through Definition 70
+class VirtualTerminalServerExternalObjectTest : public VirtualTerminalServerBusTest
+{
+protected:
+	static void add_name(std::vector<std::uint8_t> &pool, std::uint64_t name)
+	{
+		for (std::uint8_t i = 0; i < 8; i++)
+		{
+			pool.push_back(static_cast<std::uint8_t>(name >> (8 * i)));
+		}
+	}
+
+	/// @brief Working Set 0 with an empty Data Mask 1000 and Output Rectangle 51
+	static std::vector<std::uint8_t> create_base_pool()
+	{
+		return { 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00, 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x33, 0x00, 0x0E, 0xFF, 0xFF, 0x05, 0x00, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0x00 };
+	}
+
+	std::vector<std::uint8_t> create_owner_pool() const
+	{
+		auto pool = create_base_pool();
+		pool.insert(pool.end(), { 0x34, 0x00, 0x1B, 0x33, 0x00 }); // Object Pointer 52 to 51
+		pool.insert(pool.end(), { 0x46, 0x00, 0x29, 0x01 });
+		add_name(pool, referencingClient->get_NAME().get_full_name());
+		pool.insert(pool.end(), { 0x03, 0x33, 0x00, 0x34, 0x00, 0xFF, 0xFF });
+		return pool;
+	}
+
+	std::vector<std::uint8_t> create_referencing_pool() const
+	{
+		auto pool = create_base_pool();
+		pool.insert(pool.end(), { 0x50, 0x00, 0x2A, 0x01 }); // External Reference NAME 80
+		add_name(pool, client->get_NAME().get_full_name());
+		pool.insert(pool.end(), { 0x51, 0x00, 0x2B, 0x33, 0x00, 0x50, 0x00, 0x33, 0x00 }); // External Object Pointer 81, default object 51
+		return pool;
+	}
+
+	static std::vector<std::uint8_t> with_transfer_function(std::vector<std::uint8_t> pool)
+	{
+		pool.insert(pool.begin(), 0x11);
+		return pool;
+	}
+
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		referencingClient = test_helpers::force_claim_partnered_control_function(0x82, 0);
+	}
+
+	void upload_both()
+	{
+		ASSERT_TRUE(upload_pool(with_transfer_function(create_referencing_pool()), referencingClient));
+		ASSERT_TRUE(upload_pool(with_transfer_function(create_owner_pool())));
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> working_set_of(const std::shared_ptr<ControlFunction> &controlFunction) const
+	{
+		for (const auto &workingSet : server->managedWorkingSetList)
+		{
+			if (controlFunction == workingSet->get_control_function())
+			{
+				return workingSet;
+			}
+		}
+		return nullptr;
+	}
+
+	/// @brief Returns the ID of the object the pointer shows, or the NULL object ID for the default object
+	std::uint16_t shown_object(VirtualTerminalObjectType parentType = VirtualTerminalObjectType::DataMask)
+	{
+		const auto workingSet = working_set_of(referencingClient);
+		const auto pointer = std::static_pointer_cast<ExternalObjectPointer>(workingSet->get_object_by_id(81));
+		external = {};
+		return server->get_external_object(workingSet, *pointer, parentType, external) ? external.object->get_id() : NULL_OBJECT_ID;
+	}
+
+	std::uint8_t error_of(const std::shared_ptr<ControlFunction> &sender, std::initializer_list<std::uint8_t> command, std::size_t index)
+	{
+		CANMessageFrame response = {};
+		receive_from_client(internalECU, sender, command);
+		return poll_for_response(*server, testPlugin, *command.begin(), response) ? response.data[index] : 0xFF;
+	}
+
+	std::shared_ptr<ControlFunction> referencingClient;
+	VirtualTerminalServer::ExternalObject external;
+};
+
+TEST_F(VirtualTerminalServerExternalObjectTest, ObjectsAreParsedWithAllAttributes)
+{
+	upload_both();
+
+	const auto definition = std::static_pointer_cast<ExternalObjectDefinition>(working_set_of(client)->get_object_by_id(70));
+	ASSERT_NE(nullptr, definition);
+	EXPECT_TRUE(definition->get_enabled());
+	EXPECT_EQ(referencingClient->get_NAME().get_full_name(), definition->get_name());
+	EXPECT_EQ((std::vector<std::uint16_t>{ 51, 52, NULL_OBJECT_ID }), definition->get_object_ids());
+
+	const auto reference = std::static_pointer_cast<ExternalReferenceNAME>(working_set_of(referencingClient)->get_object_by_id(80));
+	ASSERT_NE(nullptr, reference);
+	EXPECT_TRUE(reference->get_enabled());
+	EXPECT_EQ(client->get_NAME().get_full_name(), reference->get_name());
+
+	const auto pointer = std::static_pointer_cast<ExternalObjectPointer>(working_set_of(referencingClient)->get_object_by_id(81));
+	ASSERT_NE(nullptr, pointer);
+	EXPECT_EQ(51, pointer->get_default_object_id());
+	EXPECT_EQ(80, pointer->get_external_reference_name_id());
+	EXPECT_EQ(51, pointer->get_external_object_id());
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, ShowsTheObjectOfTheOwnerOnlyWhileBothSidesAllowIt)
+{
+	// Without the owner's pool there is nothing to show
+	ASSERT_TRUE(upload_pool(with_transfer_function(create_referencing_pool()), referencingClient));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+	ASSERT_TRUE(upload_pool(with_transfer_function(create_owner_pool())));
+
+	EXPECT_EQ(51, shown_object());
+	EXPECT_EQ(working_set_of(client), external.workingSet);
+	EXPECT_EQ(70, external.definitionObjectID);
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object(VirtualTerminalObjectType::SoftKeyMask)); // Only Keys there
+
+	// The owner disables its definition, and names another working set
+	EXPECT_EQ(0x00, error_of(client, { 0xAF, 0x46, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+	EXPECT_EQ(0x00, error_of(client, { 0xAF, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(51, shown_object());
+	EXPECT_EQ(0x00, error_of(client, { 0xAF, 0x46, 0x00, 0x03, 0x01, 0x02, 0x03, 0x04 }, 4));
+	EXPECT_EQ(0x04030201U, static_cast<std::uint32_t>(std::static_pointer_cast<ExternalObjectDefinition>(working_set_of(client)->get_object_by_id(70))->get_name() >> 32));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+	EXPECT_NE(0x00, error_of(client, { 0xAF, 0x46, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00 }, 4)); // Reserved option
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, ReferencingWorkingSetDisablesItsReference)
+{
+	upload_both();
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xAF, 0x50, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xAF, 0x50, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(51, shown_object());
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, ChangeListItemChangesTheAllowedObjects)
+{
+	upload_both();
+	EXPECT_EQ(0x00, error_of(client, { 0xB1, 0x46, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, 6));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+	EXPECT_EQ(0x00, error_of(client, { 0xB1, 0x46, 0x00, 0x02, 0x33, 0x00, 0xFF, 0xFF }, 6));
+	EXPECT_EQ(51, shown_object());
+	EXPECT_EQ(0x02, error_of(client, { 0xB1, 0x46, 0x00, 0x03, 0x33, 0x00, 0xFF, 0xFF }, 6)); // Invalid list index
+	EXPECT_EQ(0x04, error_of(client, { 0xB1, 0x46, 0x00, 0x00, 0x99, 0x00, 0xFF, 0xFF }, 6)); // Unknown object
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, ChangeNumericValueSelectsReferenceAndObject)
+{
+	upload_both();
+	std::uint32_t repaints = 0;
+	server->get_on_repaint_event_dispatcher().add_listener([&repaints](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+
+	// Through the owner's Object Pointer
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x50, 0x00, 0x34, 0x00 }, 3));
+	EXPECT_EQ(1U, repaints);
+	EXPECT_EQ(51, shown_object());
+	EXPECT_EQ(0x00, error_of(client, { 0xA8, 0x34, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00 }, 3));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+
+	// An object that the owner does not list, and the NULL object
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x50, 0x00, 0xE8, 0x03 }, 3));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 3));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+
+	// Object 51 is not an External Reference NAME
+	EXPECT_NE(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x33, 0x00, 0x33, 0x00 }, 3));
+	EXPECT_NE(0x00, error_of(referencingClient, { 0xAF, 0x51, 0x00, 0x02, 0x33, 0x00, 0x00, 0x00 }, 4));
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, ReferencesAreResetWhenThePoolIsLoadedFromNonVolatileMemory)
+{
+	upload_both();
+	for (const auto &sender : std::vector<std::shared_ptr<ControlFunction>>{ client, referencingClient })
+	{
+		server->versionToLoad = (client == sender) ? create_owner_pool() : create_referencing_pool();
+		EXPECT_EQ(0x00, error_of(sender, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' }, 5));
+	}
+
+	const auto pointer = std::static_pointer_cast<ExternalObjectPointer>(working_set_of(referencingClient)->get_object_by_id(81));
+	const auto reference = std::static_pointer_cast<ExternalReferenceNAME>(working_set_of(referencingClient)->get_object_by_id(80));
+	const auto definition = std::static_pointer_cast<ExternalObjectDefinition>(working_set_of(client)->get_object_by_id(70));
+	EXPECT_EQ(NULL_OBJECT_ID, pointer->get_external_object_id());
+	EXPECT_EQ(51, pointer->get_default_object_id());
+	EXPECT_EQ(80, pointer->get_external_reference_name_id());
+	EXPECT_FALSE(reference->get_enabled());
+	EXPECT_EQ(client->get_NAME().get_full_name(), reference->get_name());
+	EXPECT_FALSE(definition->get_enabled());
+	EXPECT_EQ(3U, definition->get_object_ids().size());
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+}
+
 namespace
 {
 	/// @brief A test server that records when its own destructor runs
