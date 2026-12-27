@@ -8247,6 +8247,8 @@ TEST_F(VirtualTerminalServerExternalObjectTest, ObjectsAreParsedWithAllAttribute
 
 TEST_F(VirtualTerminalServerExternalObjectTest, ShowsTheObjectOfTheOwnerOnlyWhileBothSidesAllowIt)
 {
+	EXPECT_FALSE(server->get_external_object(nullptr, ExternalObjectPointer(), VirtualTerminalObjectType::DataMask, external));
+
 	// Without the owner's pool there is nothing to show
 	ASSERT_TRUE(upload_pool(with_transfer_function(create_referencing_pool()), referencingClient));
 	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
@@ -8310,6 +8312,24 @@ TEST_F(VirtualTerminalServerExternalObjectTest, ChangeNumericValueSelectsReferen
 	// Object 51 is not an External Reference NAME
 	EXPECT_NE(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x33, 0x00, 0x33, 0x00 }, 3));
 	EXPECT_NE(0x00, error_of(referencingClient, { 0xAF, 0x51, 0x00, 0x02, 0x33, 0x00, 0x00, 0x00 }, 4));
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, MissingDefaultObjectIsAnErrorOfTheShownMask)
+{
+	auto pool = create_referencing_pool();
+	pool[16] = 0x01; // The Data Mask shows one object: the External Object Pointer 81
+	pool.insert(pool.begin() + 18, { 0x51, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	EXPECT_TRUE(upload_pool(with_transfer_function(pool), referencingClient));
+	server->run_update();
+	ASSERT_EQ(working_set_of(referencingClient), server->get_active_working_set());
+	pool[pool.size() - 6] = 0x99; // Default object 0x99 does not exist
+	CANMessageFrame response = {};
+	receive_tp_from_client(internalECU, referencingClient, with_transfer_function(pool));
+	receive_from_client(internalECU, referencingClient, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
+	// Object 0x99 of parent 81 is missing
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x12, 0x01, 0x51, 0x00, 0x99, 0x00, 0x0A, 0xFF }), payload_of(response));
 }
 
 TEST_F(VirtualTerminalServerExternalObjectTest, ReferencesAreResetWhenThePoolIsLoadedFromNonVolatileMemory)

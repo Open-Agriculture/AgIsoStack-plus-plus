@@ -2365,12 +2365,12 @@ namespace isobus
 	                                                const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets,
 	                                                ExternalObject &externalObject)
 	{
-		const auto reference = (NULL_OBJECT_ID == pointer.get_external_reference_name_id()) ? nullptr : workingSet->get_object_by_id(pointer.get_external_reference_name_id());
+		const auto reference = ((nullptr == workingSet) || (NULL_OBJECT_ID == pointer.get_external_reference_name_id())) ? nullptr : workingSet->get_object_by_id(pointer.get_external_reference_name_id());
 		const std::uint16_t objectID = pointer.get_external_object_id();
 
 		if ((NULL_OBJECT_ID == objectID) ||
-		    (nullptr == workingSet->get_control_function()) ||
 		    (nullptr == reference) ||
+		    (nullptr == workingSet->get_control_function()) ||
 		    (VirtualTerminalObjectType::ExternalReferenceNAME != reference->get_object_type()) ||
 		    (!std::static_pointer_cast<ExternalReferenceNAME>(reference)->get_enabled()))
 		{
@@ -2424,7 +2424,9 @@ namespace isobus
 		{
 			return false;
 		}
-		externalObject = { *owner, object, definition->first };
+		externalObject.workingSet = *owner;
+		externalObject.object = object;
+		externalObject.definitionObjectID = definition->first;
 		return true;
 	}
 
@@ -2642,7 +2644,8 @@ namespace isobus
 
 			if (VirtualTerminalObjectType::ExternalObjectPointer == type)
 			{
-				// It shows an object of another working set's pool
+				// It shows an object of another working set's pool, or its default object whenever the reference is not valid
+				stack.push_back({ std::static_pointer_cast<ExternalObjectPointer>(object)->get_default_object_id(), shown.objectID, shown.parentType, true });
 				continue;
 			}
 
@@ -4331,7 +4334,6 @@ namespace isobus
 							}
 							break;
 
-							case VirtualTerminalObjectType::Animation:
 							case VirtualTerminalObjectType::ExternalObjectDefinition:
 							{
 								const auto definition = std::static_pointer_cast<ExternalObjectDefinition>(targetObject);

@@ -599,6 +599,9 @@ namespace isobus
 		/// @brief Finds the object an External Object Pointer shows (ISO 11783-6:2018 4.6.11.6)
 		/// @details If there is none, the pointer shows its default object, which is in its own object pool. The result can change with
 		/// every command to either working set and when one of them disconnects, so look it up each time the object is drawn.
+		/// The repaint event names the working set that sent the command: also redraw a mask that shows objects of that working set.
+		/// Call this from the thread that calls update(), or hold the object tree locks of the working sets passed to it
+		/// (VirtualTerminalServerManagedWorkingSet::lock_object_tree()).
 		/// @param[in] workingSet The working set that owns the pointer
 		/// @param[in] pointer The External Object Pointer
 		/// @param[in] parentType The type of the object that holds the pointer. A Soft Key Mask shows only Keys, other parents no Keys
@@ -612,6 +615,7 @@ namespace isobus
 		                                ExternalObject &externalObject);
 
 		/// @brief Finds the object an External Object Pointer shows, searching all working sets of this server
+		/// @details Only for the thread that calls update(), as it reads the list of working sets
 		/// @param[in] workingSet The working set that owns the pointer
 		/// @param[in] pointer The External Object Pointer
 		/// @param[in] parentType The type of the object that holds the pointer
