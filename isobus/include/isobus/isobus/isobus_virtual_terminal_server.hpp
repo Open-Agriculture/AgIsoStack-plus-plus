@@ -19,6 +19,7 @@
 #include "isobus/utility/thread_synchronization.hpp"
 
 #include <deque>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,7 +43,8 @@ namespace isobus
 		enum class UnexpectedShutdownReason : std::uint8_t
 		{
 			MaintenanceTimeout, ///< No Working Set Maintenance message was received for 3 seconds
-			RepeatedInitiatingMessage ///< A Working Set Maintenance message with the Initiating bit set was received from an already managed working set
+			RepeatedInitiatingMessage, ///< A Working Set Maintenance message with the Initiating bit set was received from an already managed working set
+			ActivationMessageUnanswered ///< A version 6 or later working set did not answer an activation message, also not after the retries (ISO 11783-6:2018 H.1)
 		};
 
 		/// @brief A pixel position on the canvas of a Graphics Context object, relative to the canvas's upper left corner
@@ -1547,11 +1549,62 @@ namespace isobus
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The address of the active working set's master
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
 		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command being executed, 0xFF if none
-		std::uint8_t pointingEventTransactionNumber = 0; ///< The TAN of the next Pointing Event message, VT version 6 and later
-		std::uint8_t userLayoutHideShowTransactionNumber = 0; ///< The TAN of the next VT On User-Layout Hide/Show message, VT version 6 and later
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
 	private:
+		/// @brief An activation message (ISO 11783-6 Annex H) that a version 6 or later working set still has to answer
+		struct PendingActivationMessage
+		{
+			std::uint32_t identifier = 0; ///< Tells the messages of one working set apart
+			std::vector<std::uint8_t> data; ///< The message as it was sent, a retry sends it again with the same TAN
+			std::uint32_t timestamp_ms = 0; ///< When the message was last sent
+			std::uint8_t numberOfRetries = 0; ///< How often the message was sent again
+		};
+
+		/// @brief The activation messages of a working set that reported VT version 6 or later
+		struct ActivationMessageState
+		{
+			std::vector<PendingActivationMessage> pending; ///< The unanswered messages, oldest first
+			std::uint32_t nextIdentifier = 0; ///< The identifier of the next message
+			std::uint8_t nextTransactionNumber = 0; ///< The TAN of the next message, counted over all message types
+		};
+
+		/// @brief Returns the index of the byte with the TAN in an activation message and in its response (ISO 11783-6:2018 Annex H)
+		/// @param[in] function The VT function of the message
+		/// @returns The index of the byte, or 0 for a message without a TAN
+		static std::size_t get_transaction_number_index(std::uint8_t function);
+
+		/// @brief Checks if a new activation message reports the current state of what a prior one was about
+		/// @param[in] prior The message that was sent before
+		/// @param[in] current The message that is sent now
+		/// @returns true if the prior message is outdated
+		static bool is_replaced_by(const std::vector<std::uint8_t> &prior, const std::vector<std::uint8_t> &current);
+
+		/// @brief Sends an activation message. If the VT and the working set are both version 6 or later, it gets a TAN
+		/// and is sent again until the working set answers (ISO 11783-6:2018 H.1).
+		/// @param[in] data The message in the format for VT version 6. Its TAN is filled in here
+		/// @param[in] destination The working set master to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_activation_message(std::vector<std::uint8_t> data, const std::shared_ptr<ControlFunction> &destination) const;
+
+		/// @brief Returns if activation messages to a working set use the VT version 6 format and need a response
+		/// @param[in] destination The working set master
+		/// @returns true if the VT and the working set both reported version 6 or later
+		bool get_uses_activation_responses(const std::shared_ptr<ControlFunction> &destination) const;
+
+		/// @brief Starts or stops waiting for responses of a working set, based on the version it reported
+		/// @param[in] master The working set master
+		/// @param[in] version The version of its Working Set Maintenance message, 0xFF for version 2 or prior
+		void update_activation_message_state(const std::shared_ptr<ControlFunction> &master, std::uint8_t version);
+
+		/// @brief Removes the activation message that a working set answered
+		/// @param[in] master The working set master
+		/// @param[in] response The response of the working set
+		void process_activation_response(const std::shared_ptr<ControlFunction> &master, const std::vector<std::uint8_t> &response);
+
+		/// @brief Sends unanswered activation messages again, and shuts down the working sets that did not answer the last retry
+		void process_unanswered_activation_messages();
+
 		/// @brief Enumerates the different error bit indices that can be set in a delete version response
 		enum class DeleteVersionErrorBit : std::uint8_t
 		{
@@ -2032,6 +2085,8 @@ namespace isobus
 		std::vector<AuxiliaryFunctionState> auxiliaryFunctionStates; ///< The assignment of each known Auxiliary Function
 		std::vector<AuxiliaryInputState> auxiliaryInputStates; ///< The enable state of each Auxiliary Input in use
 		std::vector<std::pair<AuxiliaryAssignment, AuxiliaryAssignmentEvent>> pendingAuxiliaryAssignmentEvents; ///< Events for update() to dispatch
+		mutable Mutex activationMessageMutex; ///< Protects activationMessageStates, as the application can send from any thread
+		mutable std::map<std::shared_ptr<ControlFunction>, ActivationMessageState> activationMessageStates; ///< The masters of the version 6 or later working sets
 		mutable Mutex auxiliaryAssignmentMutex; ///< Protects the auxiliary assignment state
 		bool auxiliaryAssignmentsHandledByApplication = false; ///< True if the application makes the auxiliary assignments itself
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events

@@ -161,6 +161,22 @@ namespace isobus
 	/// @brief The VT status message busy code bit index for "VT is busy parsing an object pool" (VT version 3 and later)
 	constexpr std::uint8_t BUSY_PARSING_OBJECT_POOL_BIT = 4;
 
+	/// @brief How long a working set has to answer an activation message before it is sent again (ISO 11783-6:2018 H.1)
+	static constexpr std::uint32_t ACTIVATION_RESPONSE_TIMEOUT_MS = 300;
+
+	/// @brief How often an unanswered activation message is sent again (ISO 11783-6:2018 H.1)
+	static constexpr std::uint8_t MAX_ACTIVATION_MESSAGE_RETRIES = 3;
+
+	/// @brief Returns how long to wait for the response to an activation message
+	/// @details The time counts from sending the message, and a long VT Change String Value message also takes time on the bus
+	/// @param[in] messageLength The length of the message in bytes
+	/// @returns The time in milliseconds
+	static std::uint32_t get_activation_response_timeout_ms(std::size_t messageLength)
+	{
+		constexpr std::uint32_t TRANSPORT_PROTOCOL_PACKET_TIME_MS = 50;
+		return ACTIVATION_RESPONSE_TIMEOUT_MS + ((messageLength > CAN_DATA_LENGTH) ? static_cast<std::uint32_t>((messageLength / 7) + 1) * TRANSPORT_PROTOCOL_PACKET_TIME_MS : 0);
+	}
+
 	/// @brief Checks if a working set's object pool parse has started but its response has not been sent yet.
 	/// @param workingSet The working set to check.
 	/// @returns true if update() has not yet joined the parsing thread, otherwise false.
@@ -1792,6 +1808,7 @@ namespace isobus
 			{
 				workingSet->set_working_set_maintenance_message_timestamp_ms(rxMessageArrivalTimestamp_ms);
 				workingSet->set_working_set_version(clientVersion);
+				update_activation_message_state(workingSet->get_control_function(), clientVersion);
 			}
 		}
 
@@ -1817,6 +1834,7 @@ namespace isobus
 				auto newWorkingSet = std::make_shared<VirtualTerminalServerManagedWorkingSet>(message.get_source_control_function());
 				newWorkingSet->set_working_set_maintenance_message_timestamp_ms(rxMessageArrivalTimestamp_ms);
 				newWorkingSet->set_working_set_version(clientVersion);
+				update_activation_message_state(newWorkingSet->get_control_function(), clientVersion);
 				managedWorkingSetList.emplace_back(newWorkingSet);
 
 				LOG_INFO("[VT Server]: Client %u initiated working set maintenance messages with version %u", newWorkingSet->get_control_function()->get_address(), clientVersion);
@@ -2109,6 +2127,7 @@ namespace isobus
 	{
 		deactivate_working_set(workingSet);
 		remove_auxiliary_assignments(workingSet);
+		update_activation_message_state(workingSet->get_control_function(), 0xFF);
 		forget_working_set_members(workingSet->get_control_function());
 		managedWorkingSetIopLoadStateMap.erase(workingSet);
 		managedWorkingSetList.erase(std::remove(managedWorkingSetList.begin(), managedWorkingSetList.end(), workingSet), managedWorkingSetList.end());
@@ -5121,12 +5140,14 @@ namespace isobus
 			case Function::AuxiliaryAssignmentTypeOneCommand:
 			case Function::AuxiliaryInputTypeTwoStatusMessage:
 			{
-				// Todo, do something with the responses
+				process_activation_response(message.get_source_control_function(), data);
 			}
 			break;
 
 			case Function::VTOnUserLayoutHideShowMessage: // The response of the working set, with the states it accepts (H.21)
 			{
+				process_activation_response(message.get_source_control_function(), data);
+
 				const std::uint16_t objectID = get_little_endian_uint16(data, 1);
 				const std::uint16_t secondObjectID = get_little_endian_uint16(data, 4);
 
@@ -5412,12 +5433,7 @@ namespace isobus
 			get_high_byte(error.parentObjectID)
 		};
 		return (nullptr != destination) &&
-		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-		                                                 buffer.data(),
-		                                                 CAN_DATA_LENGTH,
-		                                                 serverInternalControlFunction,
-		                                                 destination,
-		                                                 get_priority());
+		  send_activation_message({ buffer.begin(), buffer.end() }, destination);
 	}
 
 	bool VirtualTerminalServer::send_vt_change_soft_key_mask_message(std::uint16_t maskObjectID, std::uint16_t softKeyMaskObjectID, std::uint8_t errorCodes, std::shared_ptr<ControlFunction> destination) const
@@ -5433,12 +5449,7 @@ namespace isobus
 			0xFF
 		};
 		return (nullptr != destination) &&
-		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-		                                                 buffer.data(),
-		                                                 CAN_DATA_LENGTH,
-		                                                 serverInternalControlFunction,
-		                                                 destination,
-		                                                 get_priority());
+		  send_activation_message({ buffer.begin(), buffer.end() }, destination);
 	}
 
 	bool VirtualTerminalServer::send_change_attribute_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::uint8_t attributeID, std::shared_ptr<ControlFunction> destination) const
@@ -5707,6 +5718,247 @@ namespace isobus
 		return retVal;
 	}
 
+	std::size_t VirtualTerminalServer::get_transaction_number_index(std::uint8_t function)
+	{
+		std::size_t retVal = 0;
+		switch (static_cast<Function>(function))
+		{
+			case Function::SoftKeyActivationMessage:
+			case Function::ButtonActivationMessage:
+			case Function::VTSelectInputObjectMessage:
+			case Function::VTESCMessage:
+			case Function::VTOnUserLayoutHideShowMessage:
+				retVal = 7;
+				break;
+
+			case Function::PointingEventMessage:
+				retVal = 5;
+				break;
+
+			case Function::VTChangeNumericValueMessage:
+				retVal = 3;
+				break;
+
+			case Function::VTControlAudioSignalTerminationMessage:
+				retVal = 2;
+				break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::is_replaced_by(const std::vector<std::uint8_t> &prior, const std::vector<std::uint8_t> &current)
+	{
+		bool retVal = false;
+
+		if (prior.front() == current.front())
+		{
+			switch (static_cast<Function>(current.front()))
+			{
+				case Function::SoftKeyActivationMessage:
+				case Function::ButtonActivationMessage:
+					retVal = std::equal(prior.begin() + 2, prior.begin() + 7, current.begin() + 2); // Object, parent and key number
+					break;
+
+				case Function::PointingEventMessage:
+					retVal = true;
+					break;
+
+				case Function::VTChangeNumericValueMessage:
+				case Function::VTChangeStringValueMessage:
+				case Function::VTSelectInputObjectMessage:
+					retVal = std::equal(prior.begin() + 1, prior.begin() + 3, current.begin() + 1); // Object
+					break;
+
+				case Function::VTOnUserLayoutHideShowMessage:
+					retVal = std::equal(prior.begin() + 1, prior.begin() + 3, current.begin() + 1) &&
+					  std::equal(prior.begin() + 4, prior.begin() + 6, current.begin() + 4); // Both objects
+					break;
+
+				default:
+					break;
+			}
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::get_uses_activation_responses(const std::shared_ptr<ControlFunction> &destination) const
+	{
+		LOCK_GUARD(Mutex, activationMessageMutex);
+		return (VTVersion::Version6 == get_version()) && (activationMessageStates.end() != activationMessageStates.find(destination));
+	}
+
+	bool VirtualTerminalServer::send_activation_message(std::vector<std::uint8_t> data, const std::shared_ptr<ControlFunction> &destination) const
+	{
+		if (nullptr == destination)
+		{
+			return false;
+		}
+
+		const bool needsResponse = get_uses_activation_responses(destination);
+		std::uint32_t identifier = 0;
+
+		if (needsResponse)
+		{
+			LOCK_GUARD(Mutex, activationMessageMutex);
+			auto &state = activationMessageStates[destination];
+			const std::size_t transactionNumberIndex = get_transaction_number_index(data.front());
+
+			if (0 != transactionNumberIndex)
+			{
+				data.at(transactionNumberIndex) = static_cast<std::uint8_t>((state.nextTransactionNumber << 4) | (data.at(transactionNumberIndex) & 0x0F));
+				state.nextTransactionNumber = (state.nextTransactionNumber + 1) & 0x0F;
+			}
+
+			// The current state replaces a prior one that was not answered, which must not be repeated (ISO 11783-6:2018 H.1).
+			// A press that is sent again after its release would look like a key that is stuck
+			state.pending.erase(std::remove_if(state.pending.begin(), state.pending.end(), [&data](const PendingActivationMessage &pending) {
+				                    return is_replaced_by(pending.data, data);
+			                    }),
+			                    state.pending.end());
+
+			// Recorded before sending, as the response is processed on another thread
+			PendingActivationMessage pending;
+			identifier = state.nextIdentifier++;
+			pending.identifier = identifier;
+			pending.data = data;
+			pending.timestamp_ms = SystemTiming::get_timestamp_ms();
+			state.pending.push_back(std::move(pending));
+		}
+
+		const bool retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                                   data.data(),
+		                                                                   static_cast<std::uint32_t>(data.size()),
+		                                                                   serverInternalControlFunction,
+		                                                                   destination,
+		                                                                   get_priority());
+
+		if (needsResponse && (!retVal))
+		{
+			// The caller knows that it was not sent
+			LOCK_GUARD(Mutex, activationMessageMutex);
+			const auto state = activationMessageStates.find(destination);
+			if (activationMessageStates.end() != state)
+			{
+				auto &pendingMessages = state->second.pending;
+				pendingMessages.erase(std::remove_if(pendingMessages.begin(), pendingMessages.end(), [identifier](const PendingActivationMessage &pending) {
+					                      return identifier == pending.identifier;
+				                      }),
+				                      pendingMessages.end());
+			}
+		}
+		return retVal;
+	}
+
+	void VirtualTerminalServer::update_activation_message_state(const std::shared_ptr<ControlFunction> &master, std::uint8_t version)
+	{
+		LOCK_GUARD(Mutex, activationMessageMutex);
+		if ((6 <= version) && (0xFF != version))
+		{
+			static_cast<void>(activationMessageStates[master]);
+		}
+		else
+		{
+			activationMessageStates.erase(master);
+		}
+	}
+
+	void VirtualTerminalServer::process_activation_response(const std::shared_ptr<ControlFunction> &master, const std::vector<std::uint8_t> &response)
+	{
+		LOCK_GUARD(Mutex, activationMessageMutex);
+		const auto state = activationMessageStates.find(master);
+
+		if (activationMessageStates.end() != state)
+		{
+			// The messages without a TAN are answered in the order they were sent
+			auto &pendingMessages = state->second.pending;
+			const std::size_t transactionNumberIndex = get_transaction_number_index(response.front());
+			const auto answered = std::find_if(pendingMessages.begin(), pendingMessages.end(), [&response, transactionNumberIndex](const PendingActivationMessage &pending) {
+				return (pending.data.front() == response.front()) &&
+				  ((0 == transactionNumberIndex) ||
+				   ((transactionNumberIndex < response.size()) && ((pending.data[transactionNumberIndex] >> 4) == (response[transactionNumberIndex] >> 4))));
+			});
+
+			if (pendingMessages.end() != answered)
+			{
+				pendingMessages.erase(answered);
+			}
+		}
+	}
+
+	void VirtualTerminalServer::process_unanswered_activation_messages()
+	{
+		struct Retry
+		{
+			std::shared_ptr<ControlFunction> master;
+			std::uint32_t identifier;
+			std::vector<std::uint8_t> data;
+		};
+		std::vector<Retry> retries;
+		std::vector<std::shared_ptr<ControlFunction>> unresponsiveMasters;
+
+		{
+			LOCK_GUARD(Mutex, activationMessageMutex);
+			for (auto &state : activationMessageStates)
+			{
+				for (auto &pending : state.second.pending)
+				{
+					if (SystemTiming::time_expired_ms(pending.timestamp_ms, get_activation_response_timeout_ms(pending.data.size())))
+					{
+						if (pending.numberOfRetries >= MAX_ACTIVATION_MESSAGE_RETRIES)
+						{
+							unresponsiveMasters.push_back(state.first);
+							break;
+						}
+						pending.timestamp_ms = SystemTiming::get_timestamp_ms();
+						retries.push_back({ state.first, pending.identifier, pending.data });
+					}
+				}
+			}
+		}
+
+		for (const auto &retry : retries)
+		{
+			if (CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                   retry.data.data(),
+			                                                   static_cast<std::uint32_t>(retry.data.size()),
+			                                                   serverInternalControlFunction,
+			                                                   retry.master,
+			                                                   get_priority()))
+			{
+				// Only a retry that was sent counts, the working set can't answer the others
+				LOCK_GUARD(Mutex, activationMessageMutex);
+				const auto state = activationMessageStates.find(retry.master);
+				if (activationMessageStates.end() != state)
+				{
+					for (auto &pending : state->second.pending)
+					{
+						if (retry.identifier == pending.identifier)
+						{
+							pending.numberOfRetries++;
+						}
+					}
+				}
+			}
+		}
+
+		for (const auto &master : unresponsiveMasters)
+		{
+			const auto workingSet = get_managed_working_set(master);
+			if (nullptr != workingSet)
+			{
+				LOG_WARNING("[VT Server]: Client %u did not answer an activation message, treating it as an unexpected shutdown", master->get_address());
+				shut_down_working_set(workingSet, UnexpectedShutdownReason::ActivationMessageUnanswered);
+			}
+			else
+			{
+				update_activation_message_state(master, 0xFF);
+			}
+		}
+	}
+
 	bool VirtualTerminalServer::send_button_activation_message(KeyActivationCode activationCode, std::uint16_t objectId, std::uint16_t parentObjectId, std::uint8_t keyNumber, std::shared_ptr<ControlFunction> destination) const
 	{
 		bool retVal = false;
@@ -5722,14 +5974,9 @@ namespace isobus
 			buffer[4] = get_low_byte(parentObjectId);
 			buffer[5] = get_high_byte(parentObjectId);
 			buffer[6] = keyNumber;
-			buffer[7] = 0xFF; // Reserved TODO: TAN
+			buffer[7] = 0xFF; // TAN from VT version 6 on, else reserved
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5744,19 +5991,14 @@ namespace isobus
 				static_cast<std::uint8_t>(Function::VTChangeNumericValueMessage),
 				get_low_byte(objectId),
 				get_high_byte(objectId),
-				0xFF, // TODO: TAN, version 6
+				0xFF, // TAN from VT version 6 on, else reserved
 				get_byte(value, 0),
 				get_byte(value, 1),
 				get_byte(value, 2),
 				get_byte(value, 3)
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5775,15 +6017,10 @@ namespace isobus
 				(get_vt_version_byte(get_version()) > 3) ? static_cast<std::uint8_t>(isObjectOpenForInput) : static_cast<std::uint8_t>(0xFF),
 				0xFF,
 				0xFF,
-				0xFF // Reserved TODO: TAN
+				0xFF // TAN from VT version 6 on, else reserved
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5802,15 +6039,10 @@ namespace isobus
 				0xFF,
 				0xFF,
 				0xFF,
-				0xFF // Reserved TODO: TAN
+				0xFF // TAN from VT version 6 on, else reserved
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5836,24 +6068,19 @@ namespace isobus
 				0xFF
 			};
 
-			if (get_version() >= VTVersion::Version6)
+			// The format depends on the versions of the VT and of the working set (ISO 11783-6:2018 H.6)
+			if (get_uses_activation_responses(destination))
 			{
-				buffer[5] = static_cast<std::uint8_t>((pointingEventTransactionNumber << 4) | (static_cast<std::uint8_t>(touchState) & 0x0F));
+				buffer[5] = static_cast<std::uint8_t>(touchState); // The TAN is added to bits 7-4
 				buffer[6] = get_low_byte(parentMaskObjectId);
 				buffer[7] = get_high_byte(parentMaskObjectId);
-				pointingEventTransactionNumber = (pointingEventTransactionNumber + 1) & 0x0F;
 			}
 			else if (get_version() >= VTVersion::Version4)
 			{
 				buffer[5] = static_cast<std::uint8_t>(touchState);
 			}
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5881,18 +6108,7 @@ namespace isobus
 				0xFF
 			};
 
-			if (get_version() >= VTVersion::Version6)
-			{
-				buffer[7] = static_cast<std::uint8_t>((userLayoutHideShowTransactionNumber << 4) | 0x0F);
-				userLayoutHideShowTransactionNumber = (userLayoutHideShowTransactionNumber + 1) & 0x0F;
-			}
-
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5911,15 +6127,10 @@ namespace isobus
 				get_low_byte(parentObjectId),
 				get_high_byte(parentObjectId),
 				keyNumber,
-				0xFF // Reserved TODO: TAN
+				0xFF // TAN from VT version 6 on, else reserved
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        CAN_DATA_LENGTH,
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message({ buffer.begin(), buffer.end() }, destination);
 		}
 		return retVal;
 	}
@@ -5952,12 +6163,7 @@ namespace isobus
 				buffer.push_back(0xFF); // The standard specifies the message must be padded to 8 bytes
 			}
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                        buffer.data(),
-			                                                        static_cast<std::uint32_t>(buffer.size()),
-			                                                        serverInternalControlFunction,
-			                                                        destination,
-			                                                        get_priority());
+			retVal = send_activation_message(std::move(buffer), destination);
 		}
 		return retVal;
 	}
@@ -7259,16 +7465,10 @@ namespace isobus
 
 	bool VirtualTerminalServer::send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const
 	{
-		// TODO: TAN, version 6 (H.22 byte 3 bits 7-4)
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(Function::VTControlAudioSignalTerminationMessage), 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 		return (nullptr != destination) &&
 		  (get_vt_version_byte(get_version()) >= 4) &&
-		  CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-		                                                 buffer.data(),
-		                                                 CAN_DATA_LENGTH,
-		                                                 serverInternalControlFunction,
-		                                                 destination,
-		                                                 get_priority());
+		  send_activation_message({ buffer.begin(), buffer.end() }, destination);
 	}
 
 	bool VirtualTerminalServer::send_audio_signal_response(std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const
@@ -7391,6 +7591,7 @@ namespace isobus
 			LOG_WARNING("[VT Server]: Client %u has not sent a working set maintenance message for %u ms, treating it as an unexpected shutdown", ws->get_control_function()->get_address(), WORKING_SET_MAINTENANCE_TIMEOUT_MS);
 			shut_down_working_set(ws, UnexpectedShutdownReason::MaintenanceTimeout);
 		}
+		process_unanswered_activation_messages();
 		report_shut_down_working_sets();
 		end_expired_or_hidden_mask_locks();
 

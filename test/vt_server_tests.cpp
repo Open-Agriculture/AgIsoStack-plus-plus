@@ -4227,8 +4227,17 @@ TEST_F(VirtualTerminalServerBusTest, PointingEventMessageMatchesTheVTVersion)
 	EXPECT_EQ(0xFF, frame.data[6]);
 	EXPECT_EQ(0xFF, frame.data[7]);
 
-	// VT version 6 adds the parent mask and a new transaction number for each message
+	// A version 5 working set gets the version 5 format from a version 6 VT
 	server->version = VirtualTerminalBase::VTVersion::Version6;
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(send_pointing_event(VirtualTerminalBase::KeyActivationCode::ButtonStillHeld));
+	EXPECT_EQ(0x02, frame.data[5]);
+	EXPECT_EQ(0xFF, frame.data[6]);
+
+	// VT version 6 adds the parent mask and a new transaction number for each message
+	receive_from_client(internalECU, client, { 0xFF, 0x00, 0x06, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
 	ASSERT_TRUE(send_pointing_event(VirtualTerminalBase::KeyActivationCode::ButtonPressedOrLatched));
 	EXPECT_EQ(0x01, frame.data[5]);
 	EXPECT_EQ(0x34, frame.data[6]);
@@ -4236,6 +4245,137 @@ TEST_F(VirtualTerminalServerBusTest, PointingEventMessageMatchesTheVTVersion)
 
 	ASSERT_TRUE(send_pointing_event(VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased));
 	EXPECT_EQ(0x10, frame.data[5]);
+}
+
+// ISO 11783-6:2018 H.1: a version 6 working set answers the activation messages of a version 6 VT
+class VirtualTerminalServerActivationResponseTest : public VirtualTerminalServerBusTest
+{
+protected:
+	using KeyActivationCode = VirtualTerminalBase::KeyActivationCode;
+
+	void connect(std::uint8_t workingSetVersion)
+	{
+		server->version = VirtualTerminalBase::VTVersion::Version6;
+		receive_from_client(internalECU, client, { 0xFF, 0x01, workingSetVersion, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		ASSERT_EQ(1U, server->managedWorkingSetList.size());
+		testPlugin.clear_queue();
+	}
+
+	// The messages with this function code that the server sends within the time
+	std::vector<std::vector<std::uint8_t>> sent_within(std::uint32_t time_ms, std::uint8_t function)
+	{
+		std::vector<std::vector<std::uint8_t>> retVal;
+		constexpr std::uint32_t STEP_MS = 20; // One hardware update per step, as each takes real time
+		for (std::uint32_t elapsed = 0; elapsed < time_ms; elapsed += STEP_MS)
+		{
+			server->run_update();
+			time_source.update_for_ms(1);
+			time_source.simulate_delay_ms(STEP_MS - 1);
+			CANMessageFrame frame = {};
+			while (testPlugin.read_frame(frame))
+			{
+				if ((0xE6 == get_pdu_format(frame)) && (function == frame.data[0]))
+				{
+					retVal.push_back(payload_of(frame));
+				}
+			}
+		}
+		return retVal;
+	}
+
+	bool press(KeyActivationCode code)
+	{
+		return server->send_soft_key_activation_message(code, 0x1234, 1000, 7, client);
+	}
+};
+
+TEST_F(VirtualTerminalServerActivationResponseTest, TheTransactionNumberIsCountedOverAllMessageTypes)
+{
+	connect(6);
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched));
+	ASSERT_TRUE(server->send_button_activation_message(KeyActivationCode::ButtonPressedOrLatched, 1, 2, 3, client));
+	ASSERT_TRUE(server->send_select_input_object_message(1, true, true, client));
+	ASSERT_TRUE(server->send_esc_message(1, 0, client));
+	ASSERT_TRUE(server->send_change_numeric_value_message(1, 0x01020304, client));
+	ASSERT_TRUE(server->send_control_audio_signal_termination(client));
+	time_source.update_for_ms(20);
+
+	const std::vector<std::vector<std::uint8_t>> expected = {
+		{ 0x00, 0x01, 0x34, 0x12, 0xE8, 0x03, 0x07, 0x0F },
+		{ 0x01, 0x01, 0x01, 0x00, 0x02, 0x00, 0x03, 0x1F },
+		{ 0x03, 0x01, 0x00, 0x01, 0x01, 0xFF, 0xFF, 0x2F },
+		{ 0x04, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x3F },
+		{ 0x05, 0x01, 0x00, 0x4F, 0x04, 0x03, 0x02, 0x01 },
+		{ 0x0A, 0x01, 0x5F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }
+	};
+	for (const auto &message : expected)
+	{
+		CANMessageFrame frame = {};
+		ASSERT_TRUE(testPlugin.read_frame(frame));
+		EXPECT_EQ(message, payload_of(frame));
+	}
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AnAnsweredMessageIsNotSentAgain)
+{
+	connect(6);
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched));
+	receive_from_client(internalECU, client, { 0x00, 0x01, 0x34, 0x12, 0xE8, 0x03, 0x07, 0x0F });
+	EXPECT_EQ(1U, sent_within(1500, 0x00).size());
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AnUnansweredMessageIsSentAgainAndThenShutsDownTheWorkingSet)
+{
+	connect(6);
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched));
+
+	// The response has another TAN, so it answers another message
+	receive_from_client(internalECU, client, { 0x00, 0x01, 0x34, 0x12, 0xE8, 0x03, 0x07, 0x1F });
+	const auto messages = sent_within(1000, 0x00);
+	ASSERT_EQ(4U, messages.size());
+	for (const auto &message : messages)
+	{
+		EXPECT_EQ((std::vector<std::uint8_t>{ 0x00, 0x01, 0x34, 0x12, 0xE8, 0x03, 0x07, 0x0F }), message);
+	}
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
+
+	EXPECT_TRUE(sent_within(400, 0x00).empty());
+	EXPECT_TRUE(server->managedWorkingSetList.empty());
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, OnlyTheCurrentStateIsSentAgain)
+{
+	connect(6);
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched));
+	EXPECT_EQ(1U, sent_within(100, 0x00).size());
+	ASSERT_TRUE(press(KeyActivationCode::ButtonUnlatchedOrReleased));
+
+	const auto messages = sent_within(500, 0x00);
+	ASSERT_EQ(2U, messages.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x00, 0x00, 0x34, 0x12, 0xE8, 0x03, 0x07, 0x1F }), messages[0]);
+	EXPECT_EQ(messages[0], messages[1]);
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AVersion5WorkingSetDoesNotHaveToAnswer)
+{
+	connect(5);
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched));
+	const auto messages = sent_within(1500, 0x00);
+	ASSERT_EQ(1U, messages.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x00, 0x01, 0x34, 0x12, 0xE8, 0x03, 0x07, 0xFF }), messages[0]);
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AVersion5VTDoesNotWaitForAnswers)
+{
+	connect(6);
+	server->version = VirtualTerminalBase::VTVersion::Version5;
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched));
+	const auto messages = sent_within(1500, 0x00);
+	ASSERT_EQ(1U, messages.size());
+	EXPECT_EQ(0xFF, messages[0][7]);
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
 }
 
 // A connected working set that records the VT On User-Layout Hide/Show responses the server reports
@@ -4290,6 +4430,9 @@ TEST_F(VirtualTerminalServerUserLayoutHideShowTest, TwoObjectsAreSentInOneMessag
 TEST_F(VirtualTerminalServerUserLayoutHideShowTest, AVersion6VTAddsATransactionNumber)
 {
 	server->version = VirtualTerminalBase::VTVersion::Version6;
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0xFF }), sent_hide_show(1000, true, 1001, true)); // To a version 3 working set
+	receive_from_client(internalECU, client, { 0xFF, 0x00, 0x06, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0x0F }), sent_hide_show(1000, true, 1001, true));
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x00, 0x1F }), sent_hide_show(1000, false, 1001, false));
 }
