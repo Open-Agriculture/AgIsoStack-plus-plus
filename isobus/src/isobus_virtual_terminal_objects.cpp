@@ -9472,7 +9472,7 @@ namespace isobus
 		return scaleType;
 	}
 
-	bool ScaledGraphicObject::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	bool ScaledGraphicObject::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
@@ -9499,6 +9499,29 @@ namespace isobus
 			case AttributeName::Options:
 				optionsBitfield = static_cast<std::uint8_t>(rawAttributeData & 0xFF);
 				return true;
+
+			case AttributeName::Value:
+			{
+				const auto newGraphicID = static_cast<std::uint16_t>(rawAttributeData);
+
+				// The value is NULL or the ID of a graphic or an Object Pointer (ISO 11783-6 Table B.76)
+				if (NULL_OBJECT_ID != newGraphicID)
+				{
+					const auto graphic = get_object_by_id(newGraphicID, objectPool);
+
+					if ((nullptr == graphic) ||
+					    ((VirtualTerminalObjectType::PictureGraphic != graphic->get_object_type()) &&
+					     (VirtualTerminalObjectType::GraphicData != graphic->get_object_type()) &&
+					     (VirtualTerminalObjectType::ObjectPointer != graphic->get_object_type())))
+					{
+						returnedError = AttributeError::InvalidValue;
+						return false;
+					}
+				}
+				graphicID = newGraphicID;
+				return true;
+			}
+
 			default:
 				returnedError = AttributeError::InvalidAttributeID;
 				return false;

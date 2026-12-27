@@ -2860,6 +2860,50 @@ TEST_F(VirtualTerminalServerBusTest, ChangeNumericValueOfAnObjectPointerRejectsA
 	EXPECT_EQ(NULL_OBJECT_ID, objectPointer->get_value());
 }
 
+TEST_F(VirtualTerminalServerBusTest, ChangeNumericValueOfAScaledGraphicSelectsTheGraphic)
+{
+	CANMessageFrame graphic = {};
+	CANMessageFrame wrongType = {};
+	CANMessageFrame missingObject = {};
+	CANMessageFrame changeAttribute = {};
+	CANMessageFrame nullObject = {};
+
+	auto pool = INPUT_AND_CONTAINER_OBJECT_POOL;
+	// Scaled Graphic 50: 10 x 10 pixels, no graphic
+	pool.insert(pool.end(), { 0x32, 0x00, 0x30, 0x0A, 0x00, 0x0A, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0x00 });
+	// Picture Graphic 51: 1 x 1 pixel with 256 colours
+	pool.insert(pool.end(), { 0x33, 0x00, 0x14, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x0C });
+
+	ASSERT_TRUE(upload_pool(pool));
+	auto scaledGraphic = std::static_pointer_cast<ScaledGraphicObject>(server->managedWorkingSetList.front()->get_object_by_id(50));
+	ASSERT_NE(nullptr, scaledGraphic);
+
+	const bool graphicAnswered = send_and_poll({ 0xA8, 0x32, 0x00, 0xFF, 0x33, 0x00, 0x00, 0x00 }, graphic);
+	const std::uint16_t valueAfterGraphic = scaledGraphic->get_graphic_id();
+	// Object 2 is a Container, object 9999 does not exist
+	const bool wrongTypeAnswered = send_and_poll({ 0xA8, 0x32, 0x00, 0xFF, 0x02, 0x00, 0x00, 0x00 }, wrongType);
+	const bool missingObjectAnswered = send_and_poll({ 0xA8, 0x32, 0x00, 0xFF, 0x0F, 0x27, 0x00, 0x00 }, missingObject);
+	const std::uint16_t valueAfterRefusals = scaledGraphic->get_graphic_id();
+	const bool nullObjectAnswered = send_and_poll({ 0xA8, 0x32, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00 }, nullObject);
+	const std::uint16_t valueAfterNull = scaledGraphic->get_graphic_id();
+	const bool changeAttributeAnswered = send_and_poll({ 0xAF, 0x32, 0x00, 0x05, 0x33, 0x00, 0x00, 0x00 }, changeAttribute);
+
+	ASSERT_TRUE(graphicAnswered);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xA8, 0x32, 0x00, 0x00, 0x33, 0x00, 0x00, 0x00 }), payload_of(graphic));
+	EXPECT_EQ(51, valueAfterGraphic);
+	ASSERT_TRUE(wrongTypeAnswered);
+	EXPECT_EQ(0x02, wrongType.data[3]);
+	ASSERT_TRUE(missingObjectAnswered);
+	EXPECT_EQ(0x02, missingObject.data[3]);
+	EXPECT_EQ(51, valueAfterRefusals);
+	ASSERT_TRUE(nullObjectAnswered);
+	EXPECT_EQ(0x00, nullObject.data[3]);
+	EXPECT_EQ(NULL_OBJECT_ID, valueAfterNull);
+	ASSERT_TRUE(changeAttributeAnswered);
+	EXPECT_EQ(0x00, changeAttribute.data[4]);
+	EXPECT_EQ(51, scaledGraphic->get_graphic_id());
+}
+
 TEST_F(VirtualTerminalServerBusTest, HideShowObjectWithAnInvalidCommandValueIsRefusedAndKeepsTheContainerState)
 {
 	CANMessageFrame response = {};

@@ -3438,6 +3438,29 @@ namespace isobus
 						}
 						break;
 
+						case VirtualTerminalObjectType::ScaledGraphic:
+						{
+							auto targetObject = std::static_pointer_cast<ScaledGraphicObject>(lTargetObject);
+							const std::uint16_t previousGraphicId = targetObject->get_graphic_id();
+							auto attributeError = VTObject::AttributeError::AnyOtherError;
+
+							if (targetObject->set_attribute(static_cast<std::uint8_t>(ScaledGraphicObject::AttributeName::Value), get_low_16_bits(value), managedWorkingSet->get_object_tree(), attributeError))
+							{
+								if (previousGraphicId != targetObject->get_graphic_id())
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
+								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+							}
+							else
+							{
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, message.get_source_control_function());
+								LOG_WARNING("[VT Server]: Client %u change numeric value for scaled graphic %u refused, object %u is not a graphic", managedWorkingSet->get_control_function()->get_address(), objectId, get_low_16_bits(value));
+								logSuccess = false;
+							}
+						}
+						break;
+
 						case VirtualTerminalObjectType::Animation:
 						{
 							// Todo std::static_pointer_cast<Animation>(lTargetObject)->set_value(value);
