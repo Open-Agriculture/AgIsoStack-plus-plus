@@ -1857,6 +1857,183 @@ namespace isobus
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 12; ///< The fewest bytes of IOP data that can represent this object
 	};
 
+	/// @brief The Animation object shows one object of a list and steps through a range of it (ISO 11783-6:2018 B.25)
+	/// @details Available in VT version 5 and later. The VT server advances it while it is enabled and visible.
+	/// The children are the list items, an empty item has the NULL object ID.
+	class Animation : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			Width = 1,
+			Height = 2,
+			RefreshInterval = 3,
+			Value = 4,
+			Enabled = 5,
+			FirstChildIndex = 6,
+			LastChildIndex = 7,
+			DefaultChildIndex = 8,
+			Options = 9,
+
+			NumberOfAttributes = 10
+		};
+
+		/// @brief Enumerates what a disabled animation shows, bits 1 and 2 of the options
+		enum class DisabledBehaviour : std::uint8_t
+		{
+			Pause = 0, ///< The child at the value, which does not change
+			ResetToFirst = 1, ///< The value is set to the first child index, and that child is shown
+			DefaultObject = 2, ///< The child at the default child index, the value does not change
+			Blank = 3 ///< Nothing, the value does not change
+		};
+
+		static constexpr std::uint8_t NO_ITEM = 255; ///< The value of an animation without a chosen item
+
+		/// @brief Constructor for an animation object
+		Animation() = default;
+
+		/// @brief Virtual destructor for an animation object
+		~Animation() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns the desired time between two steps of the animation
+		/// @returns The refresh interval in milliseconds, 0 if the animation has no timer
+		std::uint16_t get_refresh_interval() const;
+
+		/// @brief Sets the desired time between two steps of the animation
+		/// @param[in] interval_ms The refresh interval in milliseconds, 0 stops the timer
+		void set_refresh_interval(std::uint16_t interval_ms);
+
+		/// @brief Returns the value, which is the index of the current list item
+		/// @returns The list index, or NO_ITEM
+		std::uint8_t get_value() const;
+
+		/// @brief Sets the value, which is the index of the current list item
+		/// @param[in] index The list index, or NO_ITEM
+		void set_value(std::uint8_t index);
+
+		/// @brief Returns if the animation is enabled
+		/// @returns True if the animation is running, false if it is stopped
+		bool get_enabled() const;
+
+		/// @brief Stores the enabled attribute without any effect on the value, as when the object is parsed
+		/// @param[in] isEnabled True if the animation is running
+		void set_enabled(bool isEnabled);
+
+		/// @brief Enables or disables the animation at run time, which can reset the value
+		/// @details Disabling resets the value to the first child index with DisabledBehaviour::ResetToFirst,
+		/// and enabling a disabled animation resets it in single shot mode, unless it was paused before its last child.
+		/// @param[in] isEnabled True to start the animation, false to stop it
+		void change_enabled(bool isEnabled);
+
+		/// @brief Returns the index of the first child in the animation sequence
+		/// @returns The index of the first child in the animation sequence
+		std::uint8_t get_first_child_index() const;
+
+		/// @brief Sets the index of the first child in the animation sequence
+		/// @param[in] index The index of the first child in the animation sequence
+		void set_first_child_index(std::uint8_t index);
+
+		/// @brief Returns the index of the last child in the animation sequence
+		/// @returns The index of the last child in the animation sequence
+		std::uint8_t get_last_child_index() const;
+
+		/// @brief Sets the index of the last child in the animation sequence
+		/// @param[in] index The index of the last child in the animation sequence
+		void set_last_child_index(std::uint8_t index);
+
+		/// @brief Returns the index of the child that DisabledBehaviour::DefaultObject shows
+		/// @returns The index of the default child
+		std::uint8_t get_default_child_index() const;
+
+		/// @brief Sets the index of the child that DisabledBehaviour::DefaultObject shows
+		/// @param[in] index The index of the default child
+		void set_default_child_index(std::uint8_t index);
+
+		/// @brief Returns the options bitfield
+		/// @returns Bit 0 is the loop mode, bits 1 and 2 are the DisabledBehaviour
+		std::uint8_t get_options() const;
+
+		/// @brief Sets the options bitfield
+		/// @param[in] newOptions Bit 0 is the loop mode, bits 1 and 2 are the DisabledBehaviour
+		void set_options(std::uint8_t newOptions);
+
+		/// @brief Returns if the animation repeats
+		/// @returns True in loop mode, false in single shot mode
+		bool get_is_loop() const;
+
+		/// @brief Returns what the animation shows while it is disabled
+		/// @returns The disabled behaviour from the options
+		DisabledBehaviour get_disabled_behaviour() const;
+
+		/// @brief Returns the list item to draw now
+		/// @returns The object ID of the item, or NULL_OBJECT_ID if the animation shows nothing
+		std::uint16_t get_shown_object_id() const;
+
+		/// @brief Returns the index of the list item to draw now, to look up its position with get_child_x() and get_child_y()
+		/// @returns The index of the item in the list of children, or NO_ITEM if the animation shows nothing
+		std::uint8_t get_shown_child_index() const;
+
+		/// @brief Moves an enabled animation one step on, when its refresh interval has expired
+		/// @returns True if the value changed, false if it did not, for example at the end of a single shot
+		bool advance();
+
+		/// @brief Changes a list item to a new ID by index
+		/// @param[in] index The index to change (starting from 0)
+		/// @param[in] newListItem The object ID to use as the new list item at the specified index
+		/// @param[in] objectPool The object pool to use to look up the object ID
+		/// @returns True if the operation was successful, otherwise false (perhaps the index is out of bounds?)
+		bool change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
+
+	private:
+		/// @brief Checks the relationships between the indexes that an enabled animation needs to be shown
+		/// @returns True if first <= last, and last and default are in the list
+		bool get_are_indexes_valid() const;
+
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 17; ///< The fewest bytes of IOP data that can represent this object
+
+		std::uint16_t refreshInterval_ms = 0; ///< The desired time between two steps, 0 for no timer
+		std::uint8_t value = NO_ITEM; ///< The index of the current list item
+		std::uint8_t firstChildIndex = 0; ///< The first child in the sequence
+		std::uint8_t lastChildIndex = 0; ///< The last child in the sequence
+		std::uint8_t defaultChildIndex = 0; ///< The child that DisabledBehaviour::DefaultObject shows
+		std::uint8_t options = 0; ///< The options bitfield
+		bool enabled = false; ///< If the animation is running
+	};
+
 	/// @brief This object outputs a line shape. The starting point for the line is found in the parent object
 	class OutputLine : public VTObject
 	{

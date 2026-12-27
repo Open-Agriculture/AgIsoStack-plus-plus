@@ -522,6 +522,29 @@ namespace isobus
 		/// @param[in] workingSet The working set that can become active
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Checks if an object is drawn when another object is drawn
+		/// @details Follows Object Pointers, visible Containers, and the shown item of lists and animations.
+		/// @param[in] workingSet The working set that owns the objects
+		/// @param[in] rootID The object to start at, like a mask
+		/// @param[in] objectID The object to look for
+		/// @returns True if the object is drawn, otherwise false
+		static bool get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t objectID);
+
+		/// @brief Tells if an Animation object is visible, called from update() for each enabled Animation object with a refresh interval
+		/// @details The server only advances visible animations (ISO 11783-6:2018 B.25). By default an animation is visible when
+		/// the active mask of the active working set shows it. Override this if the application shows objects in other places too,
+		/// like a User-Layout Data Mask.
+		/// @param[in] workingSet The working set that owns the animation
+		/// @param[in] objectID The object ID of the animation
+		/// @returns True if the animation is visible, otherwise false
+		virtual bool get_is_animation_visible(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const;
+
+		/// @brief This function is called from update() when an Animation object has moved on to its next item
+		/// @details By default it raises a repaint event for the working set. Override it to redraw only the animation.
+		/// @param[in] workingSet The working set that owns the animation
+		/// @param[in] objectID The object ID of the animation
+		virtual void animation_advanced(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
+
 		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
 		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), because its End of Object Pool failed,
 		/// or because reserve_object_pool_memory() returned false.
@@ -1609,6 +1632,31 @@ namespace isobus
 			std::uint16_t timeout_ms; ///< The lock timeout from the command, 0 for none
 			std::uint32_t lockTimestamp_ms; ///< When the lock started
 		};
+
+		/// @brief The timer of an Animation object
+		struct AnimationTimer
+		{
+			std::weak_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the animation
+			std::weak_ptr<Animation> animation; ///< The animation, expired when the pool was deleted or the object replaced
+			std::uint32_t stepTimestamp_ms; ///< When the current refresh interval started
+			bool running; ///< False while the timer is suspended, the interval starts again when the animation can run
+		};
+
+		/// @brief Sets up the timers of the Animation objects of a working set after its pool was parsed
+		/// @param[in] workingSet The working set
+		void collect_animations(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Starts the refresh interval of an animation again
+		/// @param[in] animation The animation
+		void restart_animation_timer(const std::shared_ptr<Animation> &animation);
+
+		/// @brief Advances the visible animations whose refresh interval has expired
+		void advance_animations();
+
+		static constexpr std::uint32_t ANIMATION_VISIBILITY_INTERVAL_MS = 100; ///< How often a suspended animation is checked for being visible
+		static constexpr std::uint32_t ANIMATION_CHECK_INTERVAL_MS = 20; ///< The shortest time between two checks of the animations
+		std::vector<AnimationTimer> animationTimers; ///< The timers of the Animation objects of all working sets
+		std::uint32_t animationCheckTimestamp_ms = 0; ///< When the animations were last checked
 
 		/// @brief Answers a Lock/Unlock Mask command (ISO 11783-6:2018 F.46 and F.47)
 		/// @param[in] message The command
