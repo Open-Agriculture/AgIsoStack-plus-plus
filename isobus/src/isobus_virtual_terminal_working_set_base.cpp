@@ -721,6 +721,28 @@ namespace isobus
 		return vtObjectTree;
 	}
 
+	bool VirtualTerminalWorkingSetBase::check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType)
+	{
+		// A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3), and the server reads the object with the
+		// Working Set's ID as the Working Set. The Object Pointer is a deliberate exception for interoperability: some ECUs,
+		// such as an Amazone UX sprayer, blank an object by sending its ID again as an Object Pointer to NULL.
+		const bool isSameType = (existingType == newType);
+		const bool retVal = isSameType ||
+		  (((VirtualTerminalObjectType::ObjectPointer == existingType) || (VirtualTerminalObjectType::ObjectPointer == newType)) &&
+		   (VirtualTerminalObjectType::WorkingSet != existingType) &&
+		   (VirtualTerminalObjectType::WorkingSet != newType));
+
+		if (!retVal)
+		{
+			LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", objectID);
+		}
+		else if (!isSameType)
+		{
+			LOG_WARNING("[WS]: Object %u of type %u is replaced by an object of type %u, which ISO 11783-6 does not allow", objectID, static_cast<std::uint8_t>(existingType), static_cast<std::uint8_t>(newType));
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalWorkingSetBase::add_or_replace_object(std::shared_ptr<VTObject> objectToAdd)
 	{
 		bool retVal = false;
@@ -729,18 +751,12 @@ namespace isobus
 		{
 			const auto existingObject = vtObjectTree.find(objectToAdd->get_id());
 
-			// A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3). Objects refer to each other by ID,
-			// and the server reads the object with the Working Set's ID as the Working Set
 			if ((vtObjectTree.end() == existingObject) ||
 			    (nullptr == existingObject->second) ||
-			    (existingObject->second->get_object_type() == objectToAdd->get_object_type()))
+			    check_object_replacement(objectToAdd->get_id(), existingObject->second->get_object_type(), objectToAdd->get_object_type()))
 			{
 				vtObjectTree[objectToAdd->get_id()] = objectToAdd;
 				retVal = true;
-			}
-			else
-			{
-				LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", objectToAdd->get_id());
 			}
 		}
 		return retVal;

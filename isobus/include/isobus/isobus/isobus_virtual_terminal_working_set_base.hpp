@@ -97,10 +97,19 @@ namespace isobus
 		std::uint16_t get_object_pool_faulting_parent_object_id();
 
 	protected:
+		/// @brief Checks if an object can replace the object with the same ID, and logs a replacement by another type
+		/// @details The types have to be the same, except that an Object Pointer can replace, or be replaced by,
+		/// any object but the Working Set.
+		/// @param[in] objectID The object ID of both objects
+		/// @param[in] existingType The type of the object to replace
+		/// @param[in] newType The type of the object that replaces it
+		/// @returns true if the object can be replaced
+		static bool check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType);
+
 		/// @brief Adds an object to the object tree, and replaces an object
-		/// if there's already one in the tree with the same ID and of the same type.
+		/// if there's already one in the tree with the same ID and check_object_replacement() allows it.
 		/// @param[in] objectToAdd The object to add to the object tree
-		/// @returns true if the object was added or replaced, false if it is nullptr or the object with its ID is of another type
+		/// @returns true if the object was added or replaced, false if it is nullptr or can't replace the object with its ID
 		bool add_or_replace_object(std::shared_ptr<VTObject> objectToAdd);
 
 		/// @brief Parses one object in the remaining object pool data

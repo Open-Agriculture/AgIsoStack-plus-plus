@@ -8115,6 +8115,160 @@ TEST(VirtualTerminalServerManagedWorkingSetTest, TheParentOfAFaultingObjectCanBe
 	EXPECT_EQ(0, workingSet.get_object_pool_faulting_parent_object_id());
 }
 
+/// @brief Uploads pools laid out like the one of an Amazone UX sprayer, which blanks objects by sending their IDs again as Object Pointers to NULL
+class VirtualTerminalServerReplacedByObjectPointerTest : public VirtualTerminalServerBusTest
+{
+protected:
+	const std::uint16_t WORKING_SET_ID = 256;
+	const std::uint16_t KEY_ID = 37058;
+	const std::uint16_t BLANKED_CONTAINER_ID = 38635;
+	const std::uint16_t BLANKED_KEY_ID = 39200;
+	const std::uint16_t SOFT_KEY_MASK_ID = 45098;
+
+	/// @brief Sends each transfer and one End of Object Pool, returns true if the VT answers it
+	bool upload_transfers(const std::vector<std::vector<std::uint8_t>> &transfers, CANMessageFrame &response)
+	{
+		if (server->managedWorkingSetList.empty())
+		{
+			receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		}
+		for (auto transfer : transfers)
+		{
+			transfer.insert(transfer.begin(), 0x11);
+			receive_tp_from_client(internalECU, client, transfer);
+		}
+		receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		testPlugin.clear_queue();
+		return poll_for_response(*server, testPlugin, 0x12, response);
+	}
+
+	void expect_upload_succeeds(const std::vector<std::vector<std::uint8_t>> &transfers)
+	{
+		CANMessageFrame response = {};
+		ASSERT_TRUE(upload_transfers(transfers, response));
+		ASSERT_EQ(0x00, response.data[1]);
+		ASSERT_EQ(1U, server->managedWorkingSetList.size());
+	}
+
+	void expect_upload_fails_at(std::uint16_t faultingObjectID, const std::vector<std::vector<std::uint8_t>> &transfers)
+	{
+		CANMessageFrame response = {};
+		ASSERT_TRUE(upload_transfers(transfers, response));
+		EXPECT_EQ(0x01, response.data[1]); // There are errors in the object pool
+		EXPECT_EQ(faultingObjectID, response.data[4] | (response.data[5] << 8));
+	}
+
+	VirtualTerminalObjectType type_of(std::uint16_t objectID) const
+	{
+		const auto object = server->managedWorkingSetList.front()->get_object_by_id(objectID);
+		return (nullptr != object) ? object->get_object_type() : VirtualTerminalObjectType::Reserved;
+	}
+
+	void expect_null_object_pointer(std::uint16_t objectID) const
+	{
+		ASSERT_EQ(VirtualTerminalObjectType::ObjectPointer, type_of(objectID));
+		EXPECT_EQ(NULL_OBJECT_ID, std::static_pointer_cast<ObjectPointer>(server->managedWorkingSetList.front()->get_object_by_id(objectID))->get_value());
+	}
+
+	void expect_blanked_objects() const
+	{
+		const auto workingSet = server->managedWorkingSetList.front();
+		const auto &objectTree = workingSet->get_object_tree();
+
+		expect_null_object_pointer(BLANKED_CONTAINER_ID);
+		expect_null_object_pointer(BLANKED_KEY_ID);
+
+		// Their parents still list them, and stay valid
+		ASSERT_EQ(VirtualTerminalObjectType::Key, type_of(KEY_ID));
+		const auto key = workingSet->get_object_by_id(KEY_ID);
+		ASSERT_EQ(1U, key->get_number_children());
+		EXPECT_EQ(BLANKED_CONTAINER_ID, key->get_child_id(0));
+		EXPECT_TRUE(key->get_is_valid(objectTree));
+
+		ASSERT_EQ(VirtualTerminalObjectType::SoftKeyMask, type_of(SOFT_KEY_MASK_ID));
+		const auto softKeyMask = workingSet->get_object_by_id(SOFT_KEY_MASK_ID);
+		ASSERT_EQ(3U, softKeyMask->get_number_children());
+		EXPECT_EQ(BLANKED_KEY_ID, softKeyMask->get_child_id(1));
+		EXPECT_TRUE(softKeyMask->get_is_valid(objectTree));
+	}
+
+	const std::vector<std::uint8_t> container = { 0xEB, 0x96, 0x03, 0x3D, 0x00, 0x11, 0x00, 0x01, 0x01, 0x00, 0xB3, 0xAB, 0x00, 0x00, 0x00, 0x00 }; ///< Hidden Container 38635 (61x17) with Output String 43955
+
+	/// Data Mask 19999 (Soft Key Mask 45098), Key 37058 with Container 38635, the Container, Key 39200 and Output String 43955
+	const std::vector<std::uint8_t> baseTransfer = { 0x1F, 0x4E, 0x01, 0x00, 0x2A, 0xB0, 0x00, 0x00, 0xC2, 0x90, 0x05, 0xE6, 0x3A, 0x01, 0x00, 0xEB, 0x96, 0x00, 0x00, 0x00, 0x00, 0xEB, 0x96, 0x03, 0x3D, 0x00, 0x11, 0x00, 0x01, 0x01, 0x00, 0xB3, 0xAB, 0x00, 0x00, 0x00, 0x00, 0x20, 0x99, 0x05, 0xE6, 0x96, 0x00, 0x00, 0xB3, 0xAB, 0x0B, 0x3D, 0x00, 0x11, 0x00, 0x01, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, 0x02, 0x00, 'h', 'a', 0x00 };
+
+	/// Object Pointers 38635, 39199, 39200 and 39201 to NULL, and Soft Key Mask 45098 with the last three
+	const std::vector<std::uint8_t> blankingTransfer = { 0xEB, 0x96, 0x1B, 0xFF, 0xFF, 0x1F, 0x99, 0x1B, 0xFF, 0xFF, 0x20, 0x99, 0x1B, 0xFF, 0xFF, 0x21, 0x99, 0x1B, 0xFF, 0xFF, 0x2A, 0xB0, 0x04, 0x01, 0x03, 0x00, 0x1F, 0x99, 0x20, 0x99, 0x21, 0x99 };
+
+	const std::vector<std::uint8_t> workingSetTransfer = { 0x00, 0x01, 0x00, 0x01, 0x01, 0x1F, 0x4E, 0x00, 0x00, 0x00 }; ///< Working Set 256 with active mask 19999
+
+	const std::vector<std::uint8_t> workingSetIDAsObjectPointer = { 0x1F, 0x99, 0x1B, 0xFF, 0xFF, 0x00, 0x01, 0x1B, 0xFF, 0xFF }; ///< Object Pointer 39199, then one with the Working Set's ID
+};
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, ObjectPointersReplaceObjectsOfTheSameUpload)
+{
+	expect_upload_succeeds({ baseTransfer, blankingTransfer, workingSetTransfer });
+	expect_blanked_objects();
+}
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, ObjectPointersReplaceObjectsOfALoadedPool)
+{
+	expect_upload_succeeds({ baseTransfer, workingSetTransfer });
+	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
+	ASSERT_EQ(VirtualTerminalObjectType::Key, type_of(BLANKED_KEY_ID));
+
+	expect_upload_succeeds({ blankingTransfer });
+	expect_blanked_objects();
+}
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnUpdateRestoresTheObjectThatAnObjectPointerReplaced)
+{
+	expect_upload_succeeds({ baseTransfer, blankingTransfer, workingSetTransfer });
+	ASSERT_EQ(VirtualTerminalObjectType::ObjectPointer, type_of(BLANKED_CONTAINER_ID));
+
+	expect_upload_succeeds({ container });
+	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
+	EXPECT_EQ(61U, server->managedWorkingSetList.front()->get_object_by_id(BLANKED_CONTAINER_ID)->get_width());
+}
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnObjectPointerCannotReplaceTheWorkingSetOfTheSameUpload)
+{
+	expect_upload_fails_at(WORKING_SET_ID, { baseTransfer, workingSetTransfer, workingSetIDAsObjectPointer });
+}
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnObjectPointerCannotReplaceTheWorkingSetOfALoadedPool)
+{
+	expect_upload_succeeds({ baseTransfer, workingSetTransfer });
+	expect_upload_fails_at(WORKING_SET_ID, { workingSetIDAsObjectPointer });
+}
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AStoredVersionKeepsTheReplacedTypes)
+{
+	expect_upload_succeeds({ baseTransfer, blankingTransfer, workingSetTransfer });
+
+	CANMessageFrame response = {};
+	ASSERT_TRUE(send_and_poll({ 0xD0, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	ASSERT_EQ(0x00, response.data[5]);
+
+	// save_version() was called once per transfer, and Load Version gets them joined
+	server->versionToLoad.clear();
+	for (const auto &transfer : server->storedVersion)
+	{
+		server->versionToLoad.insert(server->versionToLoad.end(), transfer.begin(), transfer.end());
+	}
+	const auto objectsBefore = server->managedWorkingSetList.front()->get_object_tree();
+	ASSERT_TRUE(send_and_poll({ 0xD1, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	ASSERT_EQ(0x00, response.data[5]);
+
+	ASSERT_EQ(1U, server->managedWorkingSetList.front()->get_number_iop_files());
+	EXPECT_EQ(objectsBefore.size(), server->managedWorkingSetList.front()->get_object_tree().size());
+	for (const auto &object : objectsBefore)
+	{
+		EXPECT_EQ(object.second->get_object_type(), type_of(object.first)) << "Object " << object.first;
+	}
+	expect_blanked_objects();
+}
+
 TEST(VirtualTerminalServerManagedWorkingSetTest, ALaterTransferCannotReplaceAnObjectWithAnotherType)
 {
 	TestWorkingSet workingSet(nullptr);

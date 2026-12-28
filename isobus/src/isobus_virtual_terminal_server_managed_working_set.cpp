@@ -53,11 +53,11 @@ namespace isobus
 			return (existingObjects.end() == existing) || (existing->second != object);
 		}
 
-		/// @brief Checks that no parsed object replaces an object of another type in the current object tree
-		/// @details A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3). The parser's own object tree
-		/// only holds the objects of this run, so add_or_replace_object() can't check this against the current pool.
-		/// The lowest such object ID is set as the faulting object.
-		/// @returns true if no parsed object replaces an object of another type
+		/// @brief Checks that each parsed object can replace the object with the same ID in the current object tree
+		/// @details The rule is the one of check_object_replacement(). The parser's own object tree only holds
+		/// the objects of this run, so add_or_replace_object() can't check this against the current pool.
+		/// The lowest object ID that fails is set as the faulting object.
+		/// @returns true if every parsed object can replace the object with its ID
 		bool check_replaced_object_types()
 		{
 			for (const auto &object : get_object_tree())
@@ -65,9 +65,8 @@ namespace isobus
 				const auto existing = existingObjectTypes.find(object.first);
 				if ((nullptr != object.second) &&
 				    (existingObjectTypes.end() != existing) &&
-				    (existing->second != object.second->get_object_type()))
+				    (!check_object_replacement(object.first, existing->second, object.second->get_object_type())))
 				{
-					LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", object.first);
 					set_object_pool_faulting_object_id(object.first);
 					return false;
 				}
@@ -143,7 +142,7 @@ namespace isobus
 		if (nullptr == objectPoolProcessingThread)
 		{
 			// Parsing checks a later Working Set object against the current one, and allows only one Working Set Special Controls object
-			// A parsed object must not replace an object of another type, so the parser gets the type of every current object
+			// A parsed object is checked against the type of the one it replaces, so the parser gets the type of every current object
 			std::map<std::uint16_t, std::shared_ptr<VTObject>> existingObjects;
 			std::map<std::uint16_t, VirtualTerminalObjectType> existingObjectTypes;
 			for (const auto &object : vtObjectTree)
