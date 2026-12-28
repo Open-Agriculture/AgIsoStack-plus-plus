@@ -232,6 +232,14 @@ public:
 		return id;
 	}
 
+	void transferred_object_pool_parse_start(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet) const override
+	{
+		if (onObjectPoolParseStart)
+		{
+			onObjectPoolParseStart(workingSet);
+		}
+	}
+
 	void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success) override
 	{
 		parsedWorkingSets.push_back(workingSet);
@@ -373,6 +381,7 @@ public:
 	bool abortInputFindsNothing = false;
 	std::uint_fast8_t identifyCount = 0;
 	std::uint16_t inputOpenOnlyInApp = NULL_OBJECT_ID; ///< An input the app has open without calling set_object_open_for_input(), like a VT built against an older stack
+	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolParseStart;
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolParseFinished;
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onObjectPoolDeleted;
 	std::function<void(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>)> onSuspendWorkingSet;
@@ -1288,6 +1297,25 @@ TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolResponseReportsAnErrorWhenTh
 	EXPECT_EQ(0x0C, server->suspensions.front().objectPoolErrorCodes);
 	EXPECT_EQ((std::vector<std::string>{ "parsed:81", "deleted:81", "suspended:81" }), order);
 	EXPECT_FALSE(server->managedWorkingSetList.front()->get_any_object_pools());
+}
+
+TEST_F(VirtualTerminalServerBusTest, ParseStartHookGetsTheTransferredDataBeforeParsing)
+{
+	std::vector<std::vector<std::uint8_t>> transfers;
+	server->onObjectPoolParseStart = [&](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) {
+		EXPECT_EQ(VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::None, workingSet->get_object_pool_processing_state());
+		ASSERT_EQ(1U, workingSet->get_number_iop_files());
+		transfers.push_back(workingSet->get_iop_raw_data(0));
+	};
+
+	// A pool that fails to parse, which the hook is there to save
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0x11, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA });
+	EXPECT_TRUE(transfers.empty());
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	ASSERT_EQ(1U, transfers.size());
+	EXPECT_EQ(std::vector<std::uint8_t>(7, 0xAA), transfers.front());
 }
 
 TEST_F(VirtualTerminalServerBusTest, EndOfObjectPoolWithNoObjectPoolIsAnsweredWithAnError)

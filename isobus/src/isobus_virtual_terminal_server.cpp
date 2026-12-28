@@ -3237,6 +3237,7 @@ namespace isobus
 				}
 				else if (managedWorkingSet->get_any_object_pools())
 				{
+					transferred_object_pool_parse_start(managedWorkingSet);
 					managedWorkingSet->start_parsing_thread([this]() { on_update_needed(); });
 				}
 				else
