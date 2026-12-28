@@ -70,8 +70,13 @@ Select :code:`-DCAN_DRIVER=WindowsCandleLight` and construct
 The plugin implements the same :code:`CANHardwarePlugin` interface as the other
 drivers and is exported through :code:`available_can_drivers.hpp` when enabled.
 
-The adapter must run candleLight/gs_usb firmware and expose a WinUSB interface
-with GUID :code:`{c15b4308-04d3-11e6-b3ea-6057189e6443}`. SLCAN firmware uses a
+The adapter must run candleLight/gs_usb firmware and use the WinUSB driver. The plugin
+first looks for the device interface GUID
+:code:`{c15b4308-04d3-11e6-b3ea-6057189e6443}`. If the driver was installed by hand,
+Windows can have registered another GUID, so the plugin then also adds the WinUSB
+devices with USB vendor ID 1D50 and product ID 606F. They follow the others in the
+device index. If such an adapter is attached but can't be used, for example because it
+doesn't have the WinUSB driver, :code:`get_last_error()` says why. SLCAN firmware uses a
 serial port and is incompatible. The hardware used during development was a
 WeActStudio USB2CANFD v1 running the candleLight variant of
 `Elmue's CANable firmware <https://github.com/Elmue/CANable-2.5-firmware-Slcan-and-Candlelight>`_.
