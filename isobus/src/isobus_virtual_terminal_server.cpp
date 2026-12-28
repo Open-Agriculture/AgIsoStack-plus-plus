@@ -793,6 +793,10 @@ namespace isobus
 			return;
 		}
 		animationCheckTimestamp_ms = SystemTiming::get_timestamp_ms();
+		animationTimers.erase(std::remove_if(animationTimers.begin(), animationTimers.end(), [](const AnimationTimer &timer) {
+			                      return timer.workingSet.expired() || timer.animation.expired();
+		                      }),
+		                      animationTimers.end());
 
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> advanced;
 		for (auto &timer : animationTimers)
