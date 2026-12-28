@@ -161,6 +161,9 @@ namespace isobus
 	/// @brief The VT status message busy code bit index for "VT is busy parsing an object pool" (VT version 3 and later)
 	constexpr std::uint8_t BUSY_PARSING_OBJECT_POOL_BIT = 4;
 
+	/// @brief The VT status message busy code bit index for "auxiliary controls learn mode active" (VT version 3 and later)
+	constexpr std::uint8_t AUXILIARY_LEARN_MODE_BIT = 6;
+
 	/// @brief Checks if a working set's object pool parse has started but its response has not been sent yet.
 	/// @param workingSet The working set to check.
 	/// @returns true if update() has not yet joined the parsing thread, otherwise false.
@@ -648,7 +651,19 @@ namespace isobus
 	{
 		activeWorkingSet = workingSet;
 		activeWorkingSetMasterAddress = workingSet->get_control_function()->get_address();
-		activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSet->get_working_set_object())->get_active_mask();
+		update_active_working_set_masks();
+	}
+
+	void VirtualTerminalServer::update_active_working_set_masks()
+	{
+		const auto workingSetObject = (nullptr == activeWorkingSet) ? nullptr : activeWorkingSet->get_working_set_object();
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto softKeyMask = get_soft_key_mask_of(activeWorkingSet->get_object_by_id(activeWorkingSetDataMaskObjectID), activeWorkingSet);
+			activeWorkingSetSoftkeyMaskObjectID = (nullptr == softKeyMask) ? NULL_OBJECT_ID : softKeyMask->get_id();
+		}
 	}
 
 	bool VirtualTerminalServer::get_is_user_layout_shown() const
@@ -2131,6 +2146,7 @@ namespace isobus
 			if (send_status_message())
 			{
 				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+				remember_sent_status();
 			}
 		}
 	}
@@ -7232,6 +7248,36 @@ namespace isobus
 		                                                      get_priority());
 	}
 
+	VirtualTerminalServer::StatusContent VirtualTerminalServer::get_status_content() const
+	{
+		return { activeWorkingSetMasterAddress, activeWorkingSetDataMaskObjectID, activeWorkingSetSoftkeyMaskObjectID, 0 != (busyCodesBitfield & get_bit(AUXILIARY_LEARN_MODE_BIT)) };
+	}
+
+	void VirtualTerminalServer::remember_sent_status()
+	{
+		lastSentStatus = get_status_content();
+		lastSentStatusTimestamp_ms = SystemTiming::get_timestamp_ms();
+	}
+
+	void VirtualTerminalServer::send_status_message_if_changed()
+	{
+		update_active_working_set_masks();
+		const StatusContent current = get_status_content();
+		const bool isChanged = (current.masterAddress != lastSentStatus.masterAddress) ||
+		  (current.dataMaskObjectID != lastSentStatus.dataMaskObjectID) ||
+		  (current.softKeyMaskObjectID != lastSentStatus.softKeyMaskObjectID) ||
+		  (current.isLearnModeActive != lastSentStatus.isLearnModeActive);
+
+		if (isChanged &&
+		    (SystemTiming::time_expired_ms(lastSentStatusTimestamp_ms, MIN_STATUS_MESSAGE_SPACING_MS)) &&
+		    (send_status_message()))
+		{
+			// The next cyclic message follows one period after this one
+			statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			remember_sent_status();
+		}
+	}
+
 	bool VirtualTerminalServer::send_supported_objects(std::shared_ptr<ControlFunction> destination) const
 	{
 		auto supportedObjects = get_supported_objects();
@@ -7403,12 +7449,14 @@ namespace isobus
 			activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
 		}
 
+		update_active_working_set_masks();
 		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
 			// On a fixed grid, so the period does not grow by the latency of each update() call. A status message more than
 			// a tenth of a period late restarts the grid, or the next one would follow it after less than 0.9 s
 			statusMessageTimestamp_ms = isobus::SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS, STATUS_MESSAGE_INTERVAL_MS / 10);
+			remember_sent_status();
 		}
 
 		struct ParsedWorkingSet
@@ -7488,7 +7536,6 @@ namespace isobus
 					    (ws->get_control_function()->get_address() == activeWorkingSetMasterAddress))
 					{
 						activeWorkingSet = ws;
-						activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
 					}
 					else if (std::static_pointer_cast<WorkingSet>(workingSetObject)->get_selectable())
 					{
@@ -7543,6 +7590,8 @@ namespace isobus
 		}
 		update_auxiliary_assignments();
 		end_expired_or_hidden_mask_locks();
+		// Last, so it follows the responses to the commands and object pools that changed it
+		send_status_message_if_changed();
 	}
 }
 #endif // !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO

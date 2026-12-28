@@ -1459,7 +1459,8 @@ namespace isobus
 
 		/// @brief Sends the VT status message broadcast. The status message
 		/// contains information such as which working set is the active one, and information about
-		/// what the VT server is doing, such as busy flags. This message should be sent at 1 Hz.
+		/// what the VT server is doing, such as busy flags. update() sends it at 1 Hz,
+		/// and also when the active working set, a visible mask or the learn mode changes.
 		/// The busy codes are busyCodesBitfield, plus the "busy parsing an object pool" bit on VT version 3 and later
 		/// while any working set's object pool is being parsed and its response has not been sent yet.
 		/// @returns true if the message was sent, otherwise false
@@ -1527,6 +1528,7 @@ namespace isobus
 		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
 		static constexpr std::uint32_t STATUS_MESSAGE_INTERVAL_MS = 1000; ///< The VT Status message is sent once per this period (ISO 11783-6 Annex G.2)
+		static constexpr std::uint32_t MIN_STATUS_MESSAGE_SPACING_MS = 200; ///< A changed VT Status message is sent at most 5 times per second (ISO 11783-6 Annex G.2)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events
@@ -1552,6 +1554,28 @@ namespace isobus
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
 	private:
+		/// @brief The parts of the VT Status message whose change is sent right away (ISO 11783-6:2018 G.2: bytes 2 to 6 and bit 6 of byte 7)
+		struct StatusContent
+		{
+			std::uint8_t masterAddress; ///< The address of the active working set's master
+			std::uint16_t dataMaskObjectID; ///< The visible Data or Alarm Mask
+			std::uint16_t softKeyMaskObjectID; ///< The visible Soft Key Mask
+			bool isLearnModeActive; ///< True while the auxiliary controls learn mode is active
+		};
+
+		/// @brief Returns the parts of the VT Status message whose change is sent right away, as they are now
+		/// @returns The current content
+		StatusContent get_status_content() const;
+
+		/// @brief Stores the content and the time of the VT Status message that was just sent
+		void remember_sent_status();
+
+		/// @brief Sends the VT Status message if its content changed since the last one, but not more than 5 times per second
+		void send_status_message_if_changed();
+
+		/// @brief Reads the Data or Alarm Mask and the Soft Key Mask that the VT Status message reports from the active working set
+		void update_active_working_set_masks();
+
 		/// @brief Enumerates the different error bit indices that can be set in a delete version response
 		enum class DeleteVersionErrorBit : std::uint8_t
 		{
@@ -2024,6 +2048,8 @@ namespace isobus
 		/// @brief Runs validate_shown_masks() for the active working set, if a command asked for it
 		void validate_shown_masks_if_requested();
 
+		StatusContent lastSentStatus = { NULL_CAN_ADDRESS, NULL_OBJECT_ID, NULL_OBJECT_ID, false }; ///< The content of the last VT Status message
+		std::uint32_t lastSentStatusTimestamp_ms = 0; ///< When the last VT Status message was sent
 		bool shownMaskValidationRequested = false; ///< Set by request_shown_mask_validation(), only used on the thread that calls update()
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, UnexpectedShutdownReason>> pendingShutdowns; ///< Shut down working sets that the application has not been told about yet
 		std::vector<PendingObjectPoolDeletion> pendingObjectPoolDeletions; ///< Object pool deletions that update() has not passed to object_pool_deleted() yet
