@@ -2142,12 +2142,6 @@ namespace isobus
 			activeWorkingSetMasterAddress = NULL_CAN_ADDRESS;
 			activeWorkingSetDataMaskObjectID = NULL_OBJECT_ID;
 			activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID;
-
-			if (send_status_message())
-			{
-				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-				remember_sent_status();
-			}
 		}
 	}
 

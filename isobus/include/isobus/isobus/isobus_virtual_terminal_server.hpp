@@ -1959,7 +1959,7 @@ namespace isobus
 		/// @param[in] reason How the unexpected shutdown was detected
 		void shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason);
 
-		/// @brief If this is the active working set, clears it and sends the VT Status message
+		/// @brief If this is the active working set, clears it. update() then sends the VT Status message
 		/// @param[in] workingSet The working set to deactivate
 		void deactivate_working_set(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
 
