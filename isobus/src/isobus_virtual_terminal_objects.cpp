@@ -1216,9 +1216,10 @@ namespace isobus
 					switch (childObject->get_object_type())
 					{
 						case VirtualTerminalObjectType::Key:
+						case VirtualTerminalObjectType::ExternalObjectPointer:
 						case VirtualTerminalObjectType::Macro:
 						{
-							// Key and macro are always valid
+							// Always valid
 						}
 						break;
 
@@ -1464,6 +1465,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
+					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::Macro:
 					{
