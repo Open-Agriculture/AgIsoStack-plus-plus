@@ -8,7 +8,8 @@
 ///
 /// Wire protocol summary (classic CAN only):
 ///  - Device is found via SetupAPI using its WinUSB device interface GUID
-///    {c15b4308-04d3-11e6-b3ea-6057189e6443}.
+///    {c15b4308-04d3-11e6-b3ea-6057189e6443}. If WinUSB was installed by hand, Windows can have
+///    registered another GUID, so devices with the USB IDs of candleLight are looked up as well.
 ///  - Setup is a handful of vendor control transfers: tell the device the host's byte order, read
 ///    back its bit-timing capabilities (clock rate), compute + send a bit-timing table for the
 ///    requested bitrate, then set the device mode to "start" with hardware timestamps enabled.
@@ -120,6 +121,7 @@ namespace isobus
 	{
 		std::vector<detail::DiscoveredAdapter> adapters; ///< The adapters, whose positions are the device indexes
 		std::string error; ///< Why Windows could not list the adapters, or empty
+		std::vector<std::string> unusable; ///< The adapters that can't be opened, with the reason
 	};
 
 	/// @brief Lists the adapters that have the candleLight device interface GUID
@@ -175,13 +177,174 @@ namespace isobus
 		return retVal;
 	}
 
+	/// @brief Reads the strings of a device registry property
+	/// @param[in] infoSet The set that has the device
+	/// @param[in] deviceData The device
+	/// @param[in] property The property, like SPDRP_SERVICE
+	/// @returns The strings, or an empty list if the device doesn't have the property
+	static std::vector<std::string> get_device_property(HDEVINFO infoSet, SP_DEVINFO_DATA &deviceData, DWORD property)
+	{
+		DWORD size = 0;
+		SetupDiGetDeviceRegistryPropertyA(infoSet, &deviceData, property, nullptr, nullptr, 0, &size);
+		std::vector<char> buffer(size);
+
+		if (buffer.empty() || (!SetupDiGetDeviceRegistryPropertyA(infoSet, &deviceData, property, nullptr, reinterpret_cast<PBYTE>(buffer.data()), size, nullptr)))
+		{
+			return {};
+		}
+		return detail::parse_multi_string(buffer.data(), buffer.size());
+	}
+
+	/// @brief Reads the device interface GUIDs that a device has in the registry
+	/// @param[in] infoSet The set that has the device
+	/// @param[in] deviceData The device
+	/// @returns The texts of the GUIDs, which can be malformed
+	static std::vector<std::string> read_interface_guids(HDEVINFO infoSet, SP_DEVINFO_DATA &deviceData)
+	{
+		std::vector<std::string> retVal;
+		const HKEY key = SetupDiOpenDevRegKey(infoSet, &deviceData, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+
+		if (INVALID_HANDLE_VALUE == key)
+		{
+			return retVal;
+		}
+		for (const char *valueName : { "DeviceInterfaceGUIDs", "DeviceInterfaceGUID" })
+		{
+			DWORD type = REG_NONE;
+			DWORD size = 0;
+
+			if ((ERROR_SUCCESS != RegQueryValueExA(key, valueName, nullptr, &type, nullptr, &size)) ||
+			    ((REG_MULTI_SZ != type) && (REG_SZ != type)) ||
+			    (0 == size))
+			{
+				continue;
+			}
+
+			std::vector<char> buffer(size);
+			if (ERROR_SUCCESS == RegQueryValueExA(key, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(buffer.data()), &size))
+			{
+				const std::vector<std::string> guids = detail::parse_multi_string(buffer.data(), size);
+				retVal.insert(retVal.end(), guids.begin(), guids.end());
+			}
+		}
+		RegCloseKey(key);
+		return retVal;
+	}
+
+	/// @brief Returns the path of an active device interface
+	/// @param[in] instanceId The device instance ID
+	/// @param[in] guidText The text of the device interface GUID
+	/// @returns The path, or an empty string if the GUID is malformed or the device has no such active interface
+	static std::string find_interface_path(const std::string &instanceId, const std::string &guidText)
+	{
+		detail::GuidParts parts = {};
+
+		if (!detail::parse_guid(guidText, parts))
+		{
+			return std::string();
+		}
+
+		GUID guid = { parts.data1, parts.data2, parts.data3, {} };
+		std::memcpy(guid.Data4, parts.data4, sizeof(guid.Data4));
+		std::vector<char> deviceId(instanceId.c_str(), instanceId.c_str() + instanceId.size() + 1);
+
+		// The list can grow between the two calls
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			ULONG length = 0;
+			if ((CR_SUCCESS != CM_Get_Device_Interface_List_SizeA(&length, &guid, deviceId.data(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT)) || (0 == length))
+			{
+				break;
+			}
+
+			std::vector<char> buffer(length);
+			const CONFIGRET result = CM_Get_Device_Interface_ListA(&guid, deviceId.data(), buffer.data(), length, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+			if (CR_SUCCESS == result)
+			{
+				const std::vector<std::string> paths = detail::parse_multi_string(buffer.data(), buffer.size());
+				return paths.empty() ? std::string() : paths.front();
+			}
+			if (CR_BUFFER_SMALL != result)
+			{
+				break;
+			}
+		}
+		return std::string();
+	}
+
+	/// @brief Finds the adapters whose WinUSB interface has another device interface GUID
+	/// @param[in] standard The adapters that were found already
+	/// @param[out] unusable Gets the adapters that can't be opened, with the reason
+	/// @returns The adapters that are not in `standard`, in the order in which Windows lists them
+	static std::vector<detail::DiscoveredAdapter> list_fallback_adapters(const std::vector<detail::DiscoveredAdapter> &standard, std::vector<std::string> &unusable)
+	{
+		std::vector<detail::DiscoveredAdapter> retVal;
+		const DeviceInfoSet infoSet(SetupDiGetClassDevsA(nullptr, "USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES));
+
+		if (INVALID_HANDLE_VALUE == infoSet.handle)
+		{
+			LOG_WARNING("[candleLight] Unable to look for adapters with another interface GUID, SetupDiGetClassDevs failed (error " + std::to_string(GetLastError()) + ")");
+			return retVal;
+		}
+
+		SP_DEVINFO_DATA deviceData = {};
+		deviceData.cbSize = sizeof(deviceData);
+		for (DWORD index = 0; SetupDiEnumDeviceInfo(infoSet.handle, index, &deviceData); index++)
+		{
+			detail::UsbDeviceProperties device;
+			device.instanceId = get_instance_id(deviceData.DevInst);
+
+			if ((!detail::is_candlelight_id(device.instanceId)) || detail::contains_adapter(standard, device.instanceId))
+			{
+				continue;
+			}
+
+			const std::vector<std::string> service = get_device_property(infoSet.handle, deviceData, SPDRP_SERVICE);
+			device.service = service.empty() ? std::string() : service.front();
+			device.compatibleIds = get_device_property(infoSet.handle, deviceData, SPDRP_COMPATIBLEIDS);
+
+			const detail::DeviceMatch match = detail::match_device(device);
+			if (detail::DeviceMatch::NotWinUSB == match)
+			{
+				unusable.push_back(device.instanceId + " is not bound to the WinUSB driver (" +
+				                   (device.service.empty() ? std::string("it has no driver") : ("its driver is " + device.service)) + ")");
+			}
+			if (detail::DeviceMatch::Candidate != match)
+			{
+				continue;
+			}
+
+			// The registry can also have GUIDs that were never activated, so take the first one that works
+			std::string path;
+			for (const std::string &guid : read_interface_guids(infoSet.handle, deviceData))
+			{
+				path = find_interface_path(device.instanceId, guid);
+				if (!path.empty())
+				{
+					break;
+				}
+			}
+
+			if (path.empty())
+			{
+				unusable.push_back(device.instanceId + " is bound to WinUSB, but has no usable device interface GUID");
+			}
+			else
+			{
+				retVal.push_back({ device.instanceId, path, std::string(), true });
+			}
+		}
+		return retVal;
+	}
+
 	/// @brief Lists the attached candleLight adapters
 	/// @details Opening and listing adapters both use this, so an index always means the same adapter.
 	/// @returns The adapters, and what went wrong
 	static AdapterList list_adapters()
 	{
 		AdapterList retVal;
-		retVal.adapters = detail::merge_adapters(list_standard_adapters(retVal.error), {});
+		const std::vector<detail::DiscoveredAdapter> standard = list_standard_adapters(retVal.error);
+		retVal.adapters = detail::merge_adapters(standard, list_fallback_adapters(standard, retVal.unusable));
 		return retVal;
 	}
 
@@ -251,12 +414,25 @@ namespace isobus
 			if (deviceIndex < list.adapters.size())
 			{
 				const detail::DiscoveredAdapter &adapter = list.adapters[deviceIndex];
+				if (adapter.isFallback)
+				{
+					LOG_INFO("[candleLight] Device index " + std::to_string(deviceIndex) + " was found by its USB IDs, without the candleLight interface GUID: " + adapter.instanceId);
+				}
 				errorOut = adapter.error;
 				return adapter.path;
 			}
 			if (!list.error.empty())
 			{
 				errorOut = list.error;
+			}
+			else if (!list.unusable.empty())
+			{
+				errorOut = "No usable candleLight/gs_usb device at index " + std::to_string(deviceIndex);
+				for (const std::string &reason : list.unusable)
+				{
+					errorOut += ". " + reason;
+				}
+				errorOut += ". Install the WinUSB driver for it.";
 			}
 			else
 			{
@@ -724,6 +900,11 @@ namespace isobus
 			LOG_ERROR("[candleLight] Unable to list all adapters: " + list.error);
 		}
 
+		for (const std::string &reason : list.unusable)
+		{
+			LOG_DEBUG("[candleLight] Not listed: " + reason);
+		}
+
 		// The constructor takes the position in the list as the device index, which has 8 bits
 		for (std::size_t index = 0; (index < list.adapters.size()) && (index <= 0xFF); index++)
 		{
@@ -733,6 +914,11 @@ namespace isobus
 			{
 				LOG_WARNING("[candleLight] Skipping adapter " + std::to_string(index) + ": " + adapter.error);
 				continue;
+			}
+
+			if (adapter.isFallback)
+			{
+				LOG_DEBUG("[candleLight] Device index " + std::to_string(index) + " was found by its USB IDs, without the candleLight interface GUID: " + adapter.instanceId);
 			}
 
 			// The WinUSB interface of a composite device is a child of the USB device, which has the serial number
