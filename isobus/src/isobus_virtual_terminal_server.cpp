@@ -3451,6 +3451,11 @@ namespace isobus
 									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
 								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+								if (is_shown_on_active_mask(managedWorkingSet, objectId))
+								{
+									// An Object Pointer can lead to an object that is no graphic
+									request_shown_mask_validation(managedWorkingSet);
+								}
 							}
 							else
 							{

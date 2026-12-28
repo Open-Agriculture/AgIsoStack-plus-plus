@@ -301,6 +301,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					{
 						// Valid Objects
@@ -443,6 +444,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -625,6 +627,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -855,6 +858,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -1080,6 +1084,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::Macro:
@@ -1463,6 +1468,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::Macro:
@@ -9548,19 +9554,11 @@ namespace isobus
 			// another Object Pointer object, or the NULL object.
 			auto object = get_object_by_id(graphicID, objectPool);
 
-			if (object && (VirtualTerminalObjectType::ObjectPointer == object->get_object_type()))
+			// Pointers that form a circle lead to no graphic, so the number of steps is limited to the size of the pool
+			for (std::size_t i = 0; (i < objectPool.size()) && object && (VirtualTerminalObjectType::ObjectPointer == object->get_object_type()); i++)
 			{
-				auto objectPointer = std::static_pointer_cast<ObjectPointer>(object);
-				if (NULL_OBJECT_ID != objectPointer->get_value())
-				{
-					object = get_object_by_id(objectPointer->get_value(), objectPool);
-					if (object &&
-					    (VirtualTerminalObjectType::PictureGraphic != object->get_object_type()) &&
-					    (VirtualTerminalObjectType::GraphicData != object->get_object_type()))
-					{
-						return false;
-					}
-				}
+				const std::uint16_t target = std::static_pointer_cast<ObjectPointer>(object)->get_value();
+				object = (NULL_OBJECT_ID == target) ? nullptr : get_object_by_id(target, objectPool);
 			}
 
 			if (object &&
