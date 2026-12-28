@@ -124,6 +124,45 @@ namespace isobus
 		std::vector<std::string> unusable; ///< The adapters that can't be opened, with the reason
 	};
 
+	/// @brief Reads the strings of a device registry property
+	/// @param[in] infoSet The set that has the device
+	/// @param[in] deviceData The device
+	/// @param[in] property The property, like SPDRP_SERVICE
+	/// @param[out] errorOut The Windows error if the property could not be read; unchanged on success, also if the device doesn't have the property
+	/// @returns The strings, or an empty list
+	static std::vector<std::string> get_device_property(HDEVINFO infoSet, SP_DEVINFO_DATA &deviceData, DWORD property, DWORD &errorOut)
+	{
+		DWORD size = 0;
+		std::vector<char> buffer;
+		BOOL succeeded = SetupDiGetDeviceRegistryPropertyA(infoSet, &deviceData, property, nullptr, nullptr, 0, &size);
+
+		if ((!succeeded) && (ERROR_INSUFFICIENT_BUFFER == GetLastError()))
+		{
+			buffer.resize(size);
+			succeeded = SetupDiGetDeviceRegistryPropertyA(infoSet, &deviceData, property, nullptr, reinterpret_cast<PBYTE>(buffer.data()), size, nullptr);
+		}
+		if (!succeeded)
+		{
+			// ERROR_INVALID_DATA means that the device doesn't have the property
+			const DWORD error = GetLastError();
+			if (ERROR_INVALID_DATA != error)
+			{
+				errorOut = error;
+			}
+			return {};
+		}
+		return detail::parse_multi_string(buffer.data(), buffer.size());
+	}
+
+	/// @brief Returns why an adapter without the WinUSB driver can't be used
+	/// @param[in] instanceId The device instance ID of the adapter
+	/// @param[in] service The driver service, or an empty string without a driver
+	/// @returns The reason
+	static std::string describe_wrong_driver(const std::string &instanceId, const std::string &service)
+	{
+		return instanceId + " is not bound to the WinUSB driver (" + (service.empty() ? std::string("it has no driver") : ("its driver is " + service)) + ")";
+	}
+
 	/// @brief Lists the adapters that have the candleLight device interface GUID
 	/// @param[out] errorOut Why Windows could not list all of them; unchanged on success
 	/// @returns The adapters in the order in which Windows lists them
@@ -156,17 +195,23 @@ namespace isobus
 			SP_DEVINFO_DATA deviceData = {};
 			deviceData.cbSize = sizeof(deviceData);
 			DWORD requiredSize = 0;
-			SetupDiGetDeviceInterfaceDetailA(infoSet.handle, &interfaceData, nullptr, 0, &requiredSize, nullptr);
+			SetupDiGetDeviceInterfaceDetailA(infoSet.handle, &interfaceData, nullptr, 0, &requiredSize, &deviceData);
 			std::vector<std::uint8_t> buffer(requiredSize > sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A) ? requiredSize : sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A));
 			auto *interfaceDetail = reinterpret_cast<PSP_DEVICE_INTERFACE_DETAIL_DATA_A>(buffer.data());
 			interfaceDetail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
 
 			// An adapter whose path can't be read stays in the list, so the others keep their index
-			detail::DiscoveredAdapter adapter = { std::string(), std::string(), std::string(), false };
-			if (SetupDiGetDeviceInterfaceDetailA(infoSet.handle, &interfaceData, interfaceDetail, static_cast<DWORD>(buffer.size()), nullptr, &deviceData))
+			// The size query above already told the device, so an unreadable adapter isn't found a second time by its USB IDs
+			detail::DiscoveredAdapter adapter = { get_instance_id(deviceData.DevInst), std::string(), std::string(), false };
+			DWORD serviceError = ERROR_SUCCESS;
+			const std::vector<std::string> service = get_device_property(infoSet.handle, deviceData, SPDRP_SERVICE, serviceError);
+			if ((ERROR_SUCCESS == serviceError) && (service.empty() || ("WINUSB" != detail::to_upper_ascii(service.front()))))
+			{
+				adapter.error = describe_wrong_driver(adapter.instanceId, service.empty() ? std::string() : service.front());
+			}
+			else if (SetupDiGetDeviceInterfaceDetailA(infoSet.handle, &interfaceData, interfaceDetail, static_cast<DWORD>(buffer.size()), nullptr, &deviceData))
 			{
 				adapter.path = interfaceDetail->DevicePath;
-				adapter.instanceId = get_instance_id(deviceData.DevInst);
 			}
 			else
 			{
@@ -177,54 +222,45 @@ namespace isobus
 		return retVal;
 	}
 
-	/// @brief Reads the strings of a device registry property
-	/// @param[in] infoSet The set that has the device
-	/// @param[in] deviceData The device
-	/// @param[in] property The property, like SPDRP_SERVICE
-	/// @returns The strings, or an empty list if the device doesn't have the property
-	static std::vector<std::string> get_device_property(HDEVINFO infoSet, SP_DEVINFO_DATA &deviceData, DWORD property)
-	{
-		DWORD size = 0;
-		SetupDiGetDeviceRegistryPropertyA(infoSet, &deviceData, property, nullptr, nullptr, 0, &size);
-		std::vector<char> buffer(size);
-
-		if (buffer.empty() || (!SetupDiGetDeviceRegistryPropertyA(infoSet, &deviceData, property, nullptr, reinterpret_cast<PBYTE>(buffer.data()), size, nullptr)))
-		{
-			return {};
-		}
-		return detail::parse_multi_string(buffer.data(), buffer.size());
-	}
-
 	/// @brief Reads the device interface GUIDs that a device has in the registry
 	/// @param[in] infoSet The set that has the device
 	/// @param[in] deviceData The device
+	/// @param[out] errorOut The Windows error if the registry could not be read; unchanged on success, also if there are no GUIDs
 	/// @returns The texts of the GUIDs, which can be malformed
-	static std::vector<std::string> read_interface_guids(HDEVINFO infoSet, SP_DEVINFO_DATA &deviceData)
+	static std::vector<std::string> read_interface_guids(HDEVINFO infoSet, SP_DEVINFO_DATA &deviceData, DWORD &errorOut)
 	{
 		std::vector<std::string> retVal;
 		const HKEY key = SetupDiOpenDevRegKey(infoSet, &deviceData, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
 
 		if (INVALID_HANDLE_VALUE == key)
 		{
+			const DWORD error = GetLastError();
+			if ((ERROR_KEY_DOES_NOT_EXIST != error) && (ERROR_FILE_NOT_FOUND != error))
+			{
+				errorOut = error;
+			}
 			return retVal;
 		}
 		for (const char *valueName : { "DeviceInterfaceGUIDs", "DeviceInterfaceGUID" })
 		{
 			DWORD type = REG_NONE;
 			DWORD size = 0;
+			std::vector<char> buffer;
+			LONG result = RegQueryValueExA(key, valueName, nullptr, &type, nullptr, &size);
 
-			if ((ERROR_SUCCESS != RegQueryValueExA(key, valueName, nullptr, &type, nullptr, &size)) ||
-			    ((REG_MULTI_SZ != type) && (REG_SZ != type)) ||
-			    (0 == size))
+			if ((ERROR_SUCCESS == result) && (0 != size) && ((REG_MULTI_SZ == type) || (REG_SZ == type)))
 			{
-				continue;
+				buffer.resize(size);
+				result = RegQueryValueExA(key, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(buffer.data()), &size);
 			}
-
-			std::vector<char> buffer(size);
-			if (ERROR_SUCCESS == RegQueryValueExA(key, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(buffer.data()), &size))
+			if (ERROR_SUCCESS == result)
 			{
-				const std::vector<std::string> guids = detail::parse_multi_string(buffer.data(), size);
+				const std::vector<std::string> guids = detail::parse_multi_string(buffer.data(), buffer.empty() ? 0 : size);
 				retVal.insert(retVal.end(), guids.begin(), guids.end());
+			}
+			else if (ERROR_FILE_NOT_FOUND != result)
+			{
+				errorOut = static_cast<DWORD>(result);
 			}
 		}
 		RegCloseKey(key);
@@ -275,22 +311,34 @@ namespace isobus
 	/// @brief Finds the adapters whose WinUSB interface has another device interface GUID
 	/// @param[in] standard The adapters that were found already
 	/// @param[out] unusable Gets the adapters that can't be opened, with the reason
+	/// @param[in,out] error Gets why Windows could not list all USB devices, after the text it already has
 	/// @returns The adapters that are not in `standard`, in the order in which Windows lists them
-	static std::vector<detail::DiscoveredAdapter> list_fallback_adapters(const std::vector<detail::DiscoveredAdapter> &standard, std::vector<std::string> &unusable)
+	static std::vector<detail::DiscoveredAdapter> list_fallback_adapters(const std::vector<detail::DiscoveredAdapter> &standard, std::vector<std::string> &unusable, std::string &error)
 	{
 		std::vector<detail::DiscoveredAdapter> retVal;
 		const DeviceInfoSet infoSet(SetupDiGetClassDevsA(nullptr, "USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES));
 
 		if (INVALID_HANDLE_VALUE == infoSet.handle)
 		{
-			LOG_WARNING("[candleLight] Unable to look for adapters with another interface GUID, SetupDiGetClassDevs failed (error " + std::to_string(GetLastError()) + ")");
+			const DWORD lastError = GetLastError();
+			error += (error.empty() ? "" : ", ") + std::string("SetupDiGetClassDevs failed for the USB devices (error ") + std::to_string(lastError) + ")";
 			return retVal;
 		}
 
 		SP_DEVINFO_DATA deviceData = {};
 		deviceData.cbSize = sizeof(deviceData);
-		for (DWORD index = 0; SetupDiEnumDeviceInfo(infoSet.handle, index, &deviceData); index++)
+		for (DWORD index = 0;; index++)
 		{
+			if (!SetupDiEnumDeviceInfo(infoSet.handle, index, &deviceData))
+			{
+				const DWORD lastError = GetLastError();
+				if (ERROR_NO_MORE_ITEMS != lastError)
+				{
+					error += (error.empty() ? "" : ", ") + std::string("SetupDiEnumDeviceInfo failed (error ") + std::to_string(lastError) + ")";
+				}
+				break;
+			}
+
 			detail::UsbDeviceProperties device;
 			device.instanceId = get_instance_id(deviceData.DevInst);
 
@@ -299,15 +347,20 @@ namespace isobus
 				continue;
 			}
 
-			const std::vector<std::string> service = get_device_property(infoSet.handle, deviceData, SPDRP_SERVICE);
+			DWORD queryError = ERROR_SUCCESS;
+			const std::vector<std::string> service = get_device_property(infoSet.handle, deviceData, SPDRP_SERVICE, queryError);
 			device.service = service.empty() ? std::string() : service.front();
-			device.compatibleIds = get_device_property(infoSet.handle, deviceData, SPDRP_COMPATIBLEIDS);
+			device.compatibleIds = get_device_property(infoSet.handle, deviceData, SPDRP_COMPATIBLEIDS, queryError);
+			if (ERROR_SUCCESS != queryError)
+			{
+				unusable.push_back(device.instanceId + " could not be checked, reading its properties failed (error " + std::to_string(queryError) + ")");
+				continue;
+			}
 
 			const detail::DeviceMatch match = detail::match_device(device);
 			if (detail::DeviceMatch::NotWinUSB == match)
 			{
-				unusable.push_back(device.instanceId + " is not bound to the WinUSB driver (" +
-				                   (device.service.empty() ? std::string("it has no driver") : ("its driver is " + device.service)) + ")");
+				unusable.push_back(describe_wrong_driver(device.instanceId, device.service));
 			}
 			if (detail::DeviceMatch::Candidate != match)
 			{
@@ -316,7 +369,7 @@ namespace isobus
 
 			// The registry can also have GUIDs that were never activated, so take the first one that works
 			std::string path;
-			for (const std::string &guid : read_interface_guids(infoSet.handle, deviceData))
+			for (const std::string &guid : read_interface_guids(infoSet.handle, deviceData, queryError))
 			{
 				path = find_interface_path(device.instanceId, guid);
 				if (!path.empty())
@@ -325,7 +378,11 @@ namespace isobus
 				}
 			}
 
-			if (path.empty())
+			if (path.empty() && (ERROR_SUCCESS != queryError))
+			{
+				unusable.push_back(device.instanceId + " is bound to WinUSB, but reading its device interface GUIDs failed (error " + std::to_string(queryError) + ")");
+			}
+			else if (path.empty())
 			{
 				unusable.push_back(device.instanceId + " is bound to WinUSB, but has no usable device interface GUID");
 			}
@@ -344,7 +401,7 @@ namespace isobus
 	{
 		AdapterList retVal;
 		const std::vector<detail::DiscoveredAdapter> standard = list_standard_adapters(retVal.error);
-		retVal.adapters = detail::merge_adapters(standard, list_fallback_adapters(standard, retVal.unusable));
+		retVal.adapters = detail::merge_adapters(standard, list_fallback_adapters(standard, retVal.unusable, retVal.error));
 		return retVal;
 	}
 
@@ -432,7 +489,7 @@ namespace isobus
 				{
 					errorOut += ". " + reason;
 				}
-				errorOut += ". Install the WinUSB driver for it.";
+				errorOut += ". Check that the WinUSB driver is installed for it.";
 			}
 			else
 			{

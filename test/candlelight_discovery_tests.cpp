@@ -172,6 +172,11 @@ TEST(CANDLELIGHT_DISCOVERY, MergeListsEachDeviceOnce)
 	EXPECT_FALSE(merged[0].isFallback);
 	EXPECT_TRUE(merged[1].isFallback);
 
+	// An adapter whose path could not be read keeps its index, and isn't listed again under another one
+	const std::vector<DiscoveredAdapter> unreadable = isobus::detail::merge_adapters({ { "USB\\A", "", "unreadable", false } }, { { "usb\\a", "path", "", true } });
+	ASSERT_EQ(1u, unreadable.size());
+	EXPECT_EQ("unreadable", unreadable[0].error);
+
 	// Without an ID there is no telling if two adapters are the same, so both keep their index
 	EXPECT_EQ(2u, isobus::detail::merge_adapters({ { "", "one", "", false }, { "", "two", "", false } }, {}).size());
 }
