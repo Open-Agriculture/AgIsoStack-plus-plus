@@ -8211,16 +8211,40 @@ TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, ObjectPointersReplaceOb
 	expect_blanked_objects();
 }
 
-TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnObjectPointerCannotReplaceAnotherTypeInALoadedPool)
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, ObjectPointersReplaceObjectsOfALoadedPool)
 {
 	expect_upload_succeeds({ baseTransfer, workingSetTransfer });
-	expect_upload_fails_at(BLANKED_CONTAINER_ID, { blankingTransfer });
+	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
+	ASSERT_EQ(VirtualTerminalObjectType::Key, type_of(BLANKED_KEY_ID));
+
+	expect_upload_succeeds({ blankingTransfer });
+	expect_blanked_objects();
 }
 
-TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnotherTypeCannotReplaceAnObjectPointerInALoadedPool)
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AWholeUploadWithObjectPointersReplacesALoadedVersion)
+{
+	expect_upload_succeeds({ baseTransfer, workingSetTransfer });
+
+	// The stored version is from before the ECU blanked the objects
+	CANMessageFrame response = {};
+	server->versionToLoad = baseTransfer;
+	server->versionToLoad.insert(server->versionToLoad.end(), workingSetTransfer.begin(), workingSetTransfer.end());
+	ASSERT_TRUE(send_and_poll({ 0xD1, 'T', 'e', 's', 't', '1', '2', '3' }, response));
+	ASSERT_EQ(0x00, response.data[5]);
+	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
+
+	expect_upload_succeeds({ baseTransfer, blankingTransfer, workingSetTransfer });
+	expect_blanked_objects();
+}
+
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnUpdateRestoresTheObjectThatAnObjectPointerReplaced)
 {
 	expect_upload_succeeds({ baseTransfer, blankingTransfer, workingSetTransfer });
-	expect_upload_fails_at(BLANKED_CONTAINER_ID, { container });
+	ASSERT_EQ(VirtualTerminalObjectType::ObjectPointer, type_of(BLANKED_CONTAINER_ID));
+
+	expect_upload_succeeds({ container });
+	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
+	EXPECT_EQ(61U, server->managedWorkingSetList.front()->get_object_by_id(BLANKED_CONTAINER_ID)->get_width());
 }
 
 TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnObjectPointerCannotReplaceTheWorkingSetOfTheSameUpload)
