@@ -98,13 +98,14 @@ namespace isobus
 
 	protected:
 		/// @brief Checks if an object can replace the object with the same ID, and logs a replacement by another type
-		/// @details The types have to be the same, except that an Object Pointer can replace, or be replaced by,
-		/// any object but the Working Set.
+		/// @details During an upload any type can replace any other. In an active pool only an Object Pointer can replace,
+		/// or be replaced by, an object of another type. The Working Set only ever replaces a Working Set.
 		/// @param[in] objectID The object ID of both objects
 		/// @param[in] existingType The type of the object to replace
 		/// @param[in] newType The type of the object that replaces it
+		/// @param[in] isPoolActive True if the object to replace is in an active pool, false if it is from the same upload
 		/// @returns true if the object can be replaced
-		static bool check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType);
+		static bool check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType, bool isPoolActive);
 
 		/// @brief Adds an object to the object tree, and replaces an object
 		/// if there's already one in the tree with the same ID and check_object_replacement() allows it.

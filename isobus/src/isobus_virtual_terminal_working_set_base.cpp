@@ -721,16 +721,16 @@ namespace isobus
 		return vtObjectTree;
 	}
 
-	bool VirtualTerminalWorkingSetBase::check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType)
+	bool VirtualTerminalWorkingSetBase::check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType, bool isPoolActive)
 	{
-		// A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3), and the server reads the object with the
-		// Working Set's ID as the Working Set. The Object Pointer is a deliberate exception for interoperability: some ECUs,
-		// such as an Amazone UX sprayer, blank an object by sending its ID again as an Object Pointer to NULL.
 		const bool isSameType = (existingType == newType);
-		const bool retVal = isSameType ||
-		  (((VirtualTerminalObjectType::ObjectPointer == existingType) || (VirtualTerminalObjectType::ObjectPointer == newType)) &&
-		   (VirtualTerminalObjectType::WorkingSet != existingType) &&
-		   (VirtualTerminalObjectType::WorkingSet != newType));
+		const bool isWorkingSet = (VirtualTerminalObjectType::WorkingSet == existingType) || (VirtualTerminalObjectType::WorkingSet == newType);
+		const bool isObjectPointer = (VirtualTerminalObjectType::ObjectPointer == existingType) || (VirtualTerminalObjectType::ObjectPointer == newType);
+
+		// During an upload the later object replaces the earlier one (ISO 11783-6:2018 C.2.1). At run-time the types shall be
+		// the same (4.6.10.3), and the Object Pointer is a deliberate exception, as some ECUs blank objects with it.
+		// The server reads the object with the Working Set's ID as the Working Set, so that one never changes its type.
+		const bool retVal = isSameType || ((!isWorkingSet) && ((!isPoolActive) || isObjectPointer));
 
 		if (!retVal)
 		{
@@ -738,7 +738,7 @@ namespace isobus
 		}
 		else if (!isSameType)
 		{
-			LOG_WARNING("[WS]: Object %u of type %u is replaced by an object of type %u, which ISO 11783-6 does not allow", objectID, static_cast<std::uint8_t>(existingType), static_cast<std::uint8_t>(newType));
+			LOG_WARNING("[WS]: Object %u of type %u is replaced by an object of type %u", objectID, static_cast<std::uint8_t>(existingType), static_cast<std::uint8_t>(newType));
 		}
 		return retVal;
 	}
@@ -753,7 +753,7 @@ namespace isobus
 
 			if ((vtObjectTree.end() == existingObject) ||
 			    (nullptr == existingObject->second) ||
-			    check_object_replacement(objectToAdd->get_id(), existingObject->second->get_object_type(), objectToAdd->get_object_type()))
+			    check_object_replacement(objectToAdd->get_id(), existingObject->second->get_object_type(), objectToAdd->get_object_type(), false))
 			{
 				vtObjectTree[objectToAdd->get_id()] = objectToAdd;
 				retVal = true;

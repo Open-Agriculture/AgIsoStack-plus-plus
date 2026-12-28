@@ -54,8 +54,8 @@ namespace isobus
 		}
 
 		/// @brief Checks that each parsed object can replace the object with the same ID in the current object tree
-		/// @details The rule is the one of check_object_replacement(). The parser's own object tree only holds
-		/// the objects of this run, so add_or_replace_object() can't check this against the current pool.
+		/// @details The parser's own object tree only holds the objects of this run,
+		/// so add_or_replace_object() can't check this against the current pool.
 		/// The lowest object ID that fails is set as the faulting object.
 		/// @returns true if every parsed object can replace the object with its ID
 		bool check_replaced_object_types()
@@ -65,7 +65,7 @@ namespace isobus
 				const auto existing = existingObjectTypes.find(object.first);
 				if ((nullptr != object.second) &&
 				    (existingObjectTypes.end() != existing) &&
-				    (!check_object_replacement(object.first, existing->second, object.second->get_object_type())))
+				    (!check_object_replacement(object.first, existing->second, object.second->get_object_type(), true)))
 				{
 					set_object_pool_faulting_object_id(object.first);
 					return false;
