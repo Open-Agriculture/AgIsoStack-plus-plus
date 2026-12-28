@@ -5773,9 +5773,15 @@ namespace isobus
 					break;
 
 				case Function::VTOnUserLayoutHideShowMessage:
-					retVal = std::equal(prior.begin() + 1, prior.begin() + 3, current.begin() + 1) &&
-					  std::equal(prior.begin() + 4, prior.begin() + 6, current.begin() + 4); // Both objects
-					break;
+				{
+					const std::uint16_t first = get_little_endian_uint16(current, 1);
+					const std::uint16_t second = get_little_endian_uint16(current, 4);
+					const std::uint16_t priorSecond = get_little_endian_uint16(prior, 4);
+					const std::uint16_t priorFirst = get_little_endian_uint16(prior, 1);
+					retVal = ((priorFirst == first) || (priorFirst == second)) &&
+					  ((NULL_OBJECT_ID == priorSecond) || (priorSecond == first) || (priorSecond == second));
+				}
+				break;
 
 				default:
 					break;
@@ -5790,6 +5796,67 @@ namespace isobus
 		return (VTVersion::Version6 == get_version()) && (activationMessageStates.end() != activationMessageStates.find(destination));
 	}
 
+	std::uint8_t VirtualTerminalServer::get_next_transaction_number(ActivationMessageState &state)
+	{
+		constexpr std::uint8_t NUMBER_OF_TRANSACTION_NUMBERS = 16;
+		std::uint8_t retVal = state.nextTransactionNumber;
+
+		// The number has to be unique (ISO 11783-6:2018 H.1), so one that still waits for its response is skipped, unless all do
+		for (std::uint8_t i = 0; i < NUMBER_OF_TRANSACTION_NUMBERS; i++)
+		{
+			const auto candidate = static_cast<std::uint8_t>((state.nextTransactionNumber + i) & 0x0F);
+			const bool isInUse = std::any_of(state.pending.begin(), state.pending.end(), [candidate](const PendingActivationMessage &pending) {
+				const std::size_t index = get_transaction_number_index(pending.data.front());
+				return (0 != index) && (candidate == (pending.data[index] >> 4));
+			});
+
+			if (!isInUse)
+			{
+				retVal = candidate;
+				break;
+			}
+		}
+		state.nextTransactionNumber = (retVal + 1) & 0x0F;
+		return retVal;
+	}
+
+	void VirtualTerminalServer::update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current)
+	{
+		constexpr std::array<std::size_t, 2> OBJECT_INDEXES = { 1, 4 }; // Each object ID is followed by its state
+
+		for (auto &pending : state.pending)
+		{
+			if (pending.data.front() != current.front())
+			{
+				continue;
+			}
+
+			bool isChanged = false;
+			for (const auto pendingIndex : OBJECT_INDEXES)
+			{
+				for (const auto currentIndex : OBJECT_INDEXES)
+				{
+					const std::uint16_t objectID = get_little_endian_uint16(pending.data, pendingIndex);
+
+					if ((NULL_OBJECT_ID != objectID) &&
+					    (get_little_endian_uint16(current, currentIndex) == objectID) &&
+					    (pending.data[pendingIndex + 2] != current[currentIndex + 2]))
+					{
+						pending.data[pendingIndex + 2] = current[currentIndex + 2];
+						isChanged = true;
+					}
+				}
+			}
+
+			if (isChanged)
+			{
+				// Only a retry with unchanged data keeps its number (ISO 11783-6:2018 H.1)
+				const std::size_t index = get_transaction_number_index(pending.data.front());
+				pending.data[index] = static_cast<std::uint8_t>((get_next_transaction_number(state) << 4) | (pending.data[index] & 0x0F));
+			}
+		}
+	}
+
 	bool VirtualTerminalServer::send_activation_message(std::vector<std::uint8_t> data, const std::shared_ptr<ControlFunction> &destination) const
 	{
 		if (nullptr == destination)
@@ -5797,35 +5864,46 @@ namespace isobus
 			return false;
 		}
 
-		const bool needsResponse = get_uses_activation_responses(destination);
+		// Held until the message is sent, so messages and retries leave in the order in which they were recorded
+		LOCK_GUARD(RecursiveMutex, activationMessageSendMutex);
+		bool isPending = false;
 		std::uint32_t identifier = 0;
 
-		if (needsResponse)
+		if (VTVersion::Version6 == get_version())
 		{
 			LOCK_GUARD(Mutex, activationMessageMutex);
-			auto &state = activationMessageStates[destination];
-			const std::size_t transactionNumberIndex = get_transaction_number_index(data.front());
+			const auto entry = activationMessageStates.find(destination);
 
-			if (0 != transactionNumberIndex)
+			if (activationMessageStates.end() != entry)
 			{
-				data.at(transactionNumberIndex) = static_cast<std::uint8_t>((state.nextTransactionNumber << 4) | (data.at(transactionNumberIndex) & 0x0F));
-				state.nextTransactionNumber = (state.nextTransactionNumber + 1) & 0x0F;
+				auto &state = entry->second;
+
+				// The current state replaces a prior one that was not answered, which must not be repeated (ISO 11783-6:2018 H.1).
+				// A press that is sent again after its release would look like a key that is stuck
+				state.pending.erase(std::remove_if(state.pending.begin(), state.pending.end(), [&data](const PendingActivationMessage &pending) {
+					                    return is_replaced_by(pending.data, data);
+				                    }),
+				                    state.pending.end());
+
+				const std::size_t transactionNumberIndex = get_transaction_number_index(data.front());
+				if (0 != transactionNumberIndex)
+				{
+					data.at(transactionNumberIndex) = static_cast<std::uint8_t>((get_next_transaction_number(state) << 4) | (data.at(transactionNumberIndex) & 0x0F));
+				}
+				if (static_cast<std::uint8_t>(Function::VTOnUserLayoutHideShowMessage) == data.front())
+				{
+					update_pending_visibility(state, data);
+				}
+
+				// Recorded before sending, as the response is processed on another thread
+				PendingActivationMessage pending;
+				identifier = state.nextIdentifier++;
+				pending.identifier = identifier;
+				pending.data = data;
+				pending.timestamp_ms = SystemTiming::get_timestamp_ms();
+				state.pending.push_back(std::move(pending));
+				isPending = true;
 			}
-
-			// The current state replaces a prior one that was not answered, which must not be repeated (ISO 11783-6:2018 H.1).
-			// A press that is sent again after its release would look like a key that is stuck
-			state.pending.erase(std::remove_if(state.pending.begin(), state.pending.end(), [&data](const PendingActivationMessage &pending) {
-				                    return is_replaced_by(pending.data, data);
-			                    }),
-			                    state.pending.end());
-
-			// Recorded before sending, as the response is processed on another thread
-			PendingActivationMessage pending;
-			identifier = state.nextIdentifier++;
-			pending.identifier = identifier;
-			pending.data = data;
-			pending.timestamp_ms = SystemTiming::get_timestamp_ms();
-			state.pending.push_back(std::move(pending));
 		}
 
 		const bool retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
@@ -5835,7 +5913,7 @@ namespace isobus
 		                                                                   destination,
 		                                                                   get_priority());
 
-		if (needsResponse && (!retVal))
+		if (isPending && (!retVal))
 		{
 			// The caller knows that it was not sent
 			LOCK_GUARD(Mutex, activationMessageMutex);
@@ -5888,56 +5966,62 @@ namespace isobus
 		}
 	}
 
-	void VirtualTerminalServer::process_unanswered_activation_messages()
+	void VirtualTerminalServer::process_unanswered_activation_messages(std::uint32_t drainTimestamp_ms)
 	{
-		struct Retry
-		{
-			std::shared_ptr<ControlFunction> master;
-			std::uint32_t identifier;
-			std::vector<std::uint8_t> data;
-		};
-		std::vector<Retry> retries;
 		std::vector<std::shared_ptr<ControlFunction>> unresponsiveMasters;
-
 		{
-			LOCK_GUARD(Mutex, activationMessageMutex);
-			for (auto &state : activationMessageStates)
+			// No other activation message can be sent between the check of a message and its retry
+			LOCK_GUARD(RecursiveMutex, activationMessageSendMutex);
+			struct Retry
 			{
-				for (auto &pending : state.second.pending)
+				std::shared_ptr<ControlFunction> master;
+				std::uint32_t identifier;
+				std::vector<std::uint8_t> data;
+			};
+			std::vector<Retry> retries;
+			// Measured up to the drain, as a response that arrived after it is still waiting in the queue
+			const std::uint32_t timeSinceDrain_ms = SystemTiming::get_time_elapsed_ms(drainTimestamp_ms);
+
+			{
+				LOCK_GUARD(Mutex, activationMessageMutex);
+				for (auto &state : activationMessageStates)
 				{
-					if (SystemTiming::time_expired_ms(pending.timestamp_ms, get_activation_response_timeout_ms(pending.data.size())))
+					for (auto &pending : state.second.pending)
 					{
-						if (pending.numberOfRetries >= MAX_ACTIVATION_MESSAGE_RETRIES)
+						if (SystemTiming::time_expired_ms(pending.timestamp_ms, get_activation_response_timeout_ms(pending.data.size()) + timeSinceDrain_ms))
 						{
-							unresponsiveMasters.push_back(state.first);
-							break;
+							if (pending.numberOfRetries >= MAX_ACTIVATION_MESSAGE_RETRIES)
+							{
+								unresponsiveMasters.push_back(state.first);
+								break;
+							}
+							pending.timestamp_ms = SystemTiming::get_timestamp_ms();
+							retries.push_back({ state.first, pending.identifier, pending.data });
 						}
-						pending.timestamp_ms = SystemTiming::get_timestamp_ms();
-						retries.push_back({ state.first, pending.identifier, pending.data });
 					}
 				}
 			}
-		}
 
-		for (const auto &retry : retries)
-		{
-			if (CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-			                                                   retry.data.data(),
-			                                                   static_cast<std::uint32_t>(retry.data.size()),
-			                                                   serverInternalControlFunction,
-			                                                   retry.master,
-			                                                   get_priority()))
+			for (const auto &retry : retries)
 			{
-				// Only a retry that was sent counts, the working set can't answer the others
-				LOCK_GUARD(Mutex, activationMessageMutex);
-				const auto state = activationMessageStates.find(retry.master);
-				if (activationMessageStates.end() != state)
+				if (CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				                                                   retry.data.data(),
+				                                                   static_cast<std::uint32_t>(retry.data.size()),
+				                                                   serverInternalControlFunction,
+				                                                   retry.master,
+				                                                   get_priority()))
 				{
-					for (auto &pending : state->second.pending)
+					// Only a retry that was sent counts, the working set can't answer the others
+					LOCK_GUARD(Mutex, activationMessageMutex);
+					const auto state = activationMessageStates.find(retry.master);
+					if (activationMessageStates.end() != state)
 					{
-						if (retry.identifier == pending.identifier)
+						for (auto &pending : state->second.pending)
 						{
-							pending.numberOfRetries++;
+							if (retry.identifier == pending.identifier)
+							{
+								pending.numberOfRetries++;
+							}
 						}
 					}
 				}
@@ -7591,7 +7675,7 @@ namespace isobus
 			LOG_WARNING("[VT Server]: Client %u has not sent a working set maintenance message for %u ms, treating it as an unexpected shutdown", ws->get_control_function()->get_address(), WORKING_SET_MAINTENANCE_TIMEOUT_MS);
 			shut_down_working_set(ws, UnexpectedShutdownReason::MaintenanceTimeout);
 		}
-		process_unanswered_activation_messages();
+		process_unanswered_activation_messages(drainTimestamp_ms);
 		report_shut_down_working_sets();
 		end_expired_or_hidden_mask_locks();
 

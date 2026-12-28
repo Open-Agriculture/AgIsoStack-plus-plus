@@ -4357,6 +4357,48 @@ TEST_F(VirtualTerminalServerActivationResponseTest, OnlyTheCurrentStateIsSentAga
 	EXPECT_EQ(messages[0], messages[1]);
 }
 
+TEST_F(VirtualTerminalServerActivationResponseTest, ARetryOfAHideShowMessageReportsTheCurrentStates)
+{
+	connect(6);
+	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1000, true, 1001, true));
+	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1002, true, 1000, false));
+
+	const auto messages = sent_within(400, 0x09);
+	ASSERT_EQ(4U, messages.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0x0F }), messages[0]);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xEA, 0x03, 0x01, 0xE8, 0x03, 0x00, 0x1F }), messages[1]);
+	// The data of the first message changed, so its retry has a new number
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x01, 0x2F }), messages[2]);
+	EXPECT_EQ(messages[1], messages[3]);
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AHideShowMessageThatReportsAllObjectsReplacesThePriorOne)
+{
+	connect(6);
+	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1000, true));
+	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1001, true, 1000, false));
+
+	const auto messages = sent_within(400, 0x09);
+	ASSERT_EQ(3U, messages.size());
+	EXPECT_EQ(messages[1], messages[2]);
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, ANumberThatStillWaitsForItsResponseIsNotUsedAgain)
+{
+	connect(6);
+	ASSERT_TRUE(press(KeyActivationCode::ButtonPressedOrLatched)); // Number 0, not answered
+	for (std::uint8_t i = 1; i < 16; i++)
+	{
+		ASSERT_TRUE(server->send_esc_message(1, 0, client));
+		receive_from_client(internalECU, client, { 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, static_cast<std::uint8_t>((i << 4) | 0x0F) });
+	}
+	ASSERT_TRUE(server->send_esc_message(1, 0, client));
+	const auto messages = sent_within(20, 0x04);
+	ASSERT_EQ(16U, messages.size());
+	EXPECT_EQ(0xFF, messages[14][7]);
+	EXPECT_EQ(0x1F, messages[15][7]);
+}
+
 TEST_F(VirtualTerminalServerActivationResponseTest, AVersion5WorkingSetDoesNotHaveToAnswer)
 {
 	connect(5);

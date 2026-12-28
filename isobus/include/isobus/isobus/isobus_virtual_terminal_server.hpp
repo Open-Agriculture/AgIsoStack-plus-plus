@@ -1580,6 +1580,17 @@ namespace isobus
 		/// @returns true if the prior message is outdated
 		static bool is_replaced_by(const std::vector<std::uint8_t> &prior, const std::vector<std::uint8_t> &current);
 
+		/// @brief Returns the TAN for a new activation message. The caller holds activationMessageMutex.
+		/// @param[in,out] state The activation messages of the working set
+		/// @returns The next number that no unanswered message uses, if there is one
+		static std::uint8_t get_next_transaction_number(ActivationMessageState &state);
+
+		/// @brief Updates the unanswered VT On User-Layout Hide/Show messages with the states in a new one, so a retry does
+		/// not report a prior state. The caller holds activationMessageMutex.
+		/// @param[in,out] state The activation messages of the working set
+		/// @param[in] current The new VT On User-Layout Hide/Show message
+		static void update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current);
+
 		/// @brief Sends an activation message. If the VT and the working set are both version 6 or later, it gets a TAN
 		/// and is sent again until the working set answers (ISO 11783-6:2018 H.1).
 		/// @param[in] data The message in the format for VT version 6. Its TAN is filled in here
@@ -1603,7 +1614,8 @@ namespace isobus
 		void process_activation_response(const std::shared_ptr<ControlFunction> &master, const std::vector<std::uint8_t> &response);
 
 		/// @brief Sends unanswered activation messages again, and shuts down the working sets that did not answer the last retry
-		void process_unanswered_activation_messages();
+		/// @param[in] drainTimestamp_ms When the received messages were last taken from the queue
+		void process_unanswered_activation_messages(std::uint32_t drainTimestamp_ms);
 
 		/// @brief Enumerates the different error bit indices that can be set in a delete version response
 		enum class DeleteVersionErrorBit : std::uint8_t
@@ -2085,6 +2097,7 @@ namespace isobus
 		std::vector<AuxiliaryFunctionState> auxiliaryFunctionStates; ///< The assignment of each known Auxiliary Function
 		std::vector<AuxiliaryInputState> auxiliaryInputStates; ///< The enable state of each Auxiliary Input in use
 		std::vector<std::pair<AuxiliaryAssignment, AuxiliaryAssignmentEvent>> pendingAuxiliaryAssignmentEvents; ///< Events for update() to dispatch
+		mutable RecursiveMutex activationMessageSendMutex; ///< Keeps the activation messages in order. Locked before activationMessageMutex
 		mutable Mutex activationMessageMutex; ///< Protects activationMessageStates, as the application can send from any thread
 		mutable std::map<std::shared_ptr<ControlFunction>, ActivationMessageState> activationMessageStates; ///< The masters of the version 6 or later working sets
 		mutable Mutex auxiliaryAssignmentMutex; ///< Protects the auxiliary assignment state
