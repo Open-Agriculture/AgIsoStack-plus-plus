@@ -725,16 +725,14 @@ namespace isobus
 	{
 		const bool isSameType = (existingType == newType);
 		const bool isWorkingSet = (VirtualTerminalObjectType::WorkingSet == existingType) || (VirtualTerminalObjectType::WorkingSet == newType);
-		const bool isObjectPointer = (VirtualTerminalObjectType::ObjectPointer == existingType) || (VirtualTerminalObjectType::ObjectPointer == newType);
 
-		// During an upload the later object replaces the earlier one (ISO 11783-6:2018 C.2.1). At run-time the types shall be
-		// the same (4.6.10.3), and the Object Pointer is a deliberate exception, as some ECUs blank objects with it.
+		// During an upload the later object replaces the earlier one (ISO 11783-6:2018 C.2.1). At run-time the types shall be the same (4.6.10.3).
 		// The server reads the object with the Working Set's ID as the Working Set, so that one never changes its type.
-		const bool retVal = isSameType || ((!isWorkingSet) && ((!isPoolActive) || isObjectPointer));
+		const bool retVal = isSameType || ((!isWorkingSet) && (!isPoolActive));
 
 		if (!retVal)
 		{
-			LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", objectID);
+			LOG_ERROR("[WS]: Object %u of type %u can't be replaced by an object of type %u", objectID, static_cast<std::uint8_t>(existingType), static_cast<std::uint8_t>(newType));
 		}
 		else if (!isSameType)
 		{

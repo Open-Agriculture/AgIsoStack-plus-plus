@@ -8211,24 +8211,16 @@ TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, ObjectPointersReplaceOb
 	expect_blanked_objects();
 }
 
-TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, ObjectPointersReplaceObjectsOfALoadedPool)
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnObjectPointerCannotReplaceAnotherTypeInALoadedPool)
 {
 	expect_upload_succeeds({ baseTransfer, workingSetTransfer });
-	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
-	ASSERT_EQ(VirtualTerminalObjectType::Key, type_of(BLANKED_KEY_ID));
-
-	expect_upload_succeeds({ blankingTransfer });
-	expect_blanked_objects();
+	expect_upload_fails_at(BLANKED_CONTAINER_ID, { blankingTransfer });
 }
 
-TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnUpdateRestoresTheObjectThatAnObjectPointerReplaced)
+TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnotherTypeCannotReplaceAnObjectPointerInALoadedPool)
 {
 	expect_upload_succeeds({ baseTransfer, blankingTransfer, workingSetTransfer });
-	ASSERT_EQ(VirtualTerminalObjectType::ObjectPointer, type_of(BLANKED_CONTAINER_ID));
-
-	expect_upload_succeeds({ container });
-	ASSERT_EQ(VirtualTerminalObjectType::Container, type_of(BLANKED_CONTAINER_ID));
-	EXPECT_EQ(61U, server->managedWorkingSetList.front()->get_object_by_id(BLANKED_CONTAINER_ID)->get_width());
+	expect_upload_fails_at(BLANKED_CONTAINER_ID, { container });
 }
 
 TEST_F(VirtualTerminalServerReplacedByObjectPointerTest, AnObjectPointerCannotReplaceTheWorkingSetOfTheSameUpload)

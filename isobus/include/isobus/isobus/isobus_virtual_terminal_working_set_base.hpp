@@ -98,8 +98,7 @@ namespace isobus
 
 	protected:
 		/// @brief Checks if an object can replace the object with the same ID, and logs a replacement by another type
-		/// @details During an upload any type can replace any other. In an active pool only an Object Pointer can replace,
-		/// or be replaced by, an object of another type. The Working Set only ever replaces a Working Set.
+		/// @details During an upload any type but the Working Set can replace any other. In an active pool the types have to be the same.
 		/// @param[in] objectID The object ID of both objects
 		/// @param[in] existingType The type of the object to replace
 		/// @param[in] newType The type of the object that replaces it
