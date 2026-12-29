@@ -189,12 +189,14 @@ public:
 	                std::uint8_t numberBoomsSupported,
 	                std::uint8_t numberSectionsSupported,
 	                std::uint8_t numberChannelsSupportedForPositionBasedControl,
-	                const TaskControllerOptions &options) :
+	                const TaskControllerOptions &options,
+	                TaskControllerVersion versionToReport = TaskControllerVersion::SecondPublishedEdition) :
 	  TaskControllerServer(internalControlFunction,
 	                       numberBoomsSupported,
 	                       numberSectionsSupported,
 	                       numberChannelsSupportedForPositionBasedControl,
-	                       options)
+	                       options,
+	                       versionToReport)
 	{
 	}
 
@@ -224,9 +226,13 @@ public:
 		return true;
 	}
 
-	bool delete_device_descriptor_object_pool(std::shared_ptr<ControlFunction>, ObjectPoolDeletionErrors &) override
+	bool delete_device_descriptor_object_pool(std::shared_ptr<ControlFunction>, ObjectPoolDeletionErrors &errorCode) override
 	{
-		return true;
+		if (failDeletions)
+		{
+			errorCode = ObjectPoolDeletionErrors::ObjectPoolIsReferencedByTaskData;
+		}
+		return !failDeletions;
 	}
 
 	bool get_is_stored_device_descriptor_object_pool_by_structure_label(std::shared_ptr<ControlFunction>, const std::vector<std::uint8_t> &, const std::vector<std::uint8_t> &) override
@@ -308,6 +314,7 @@ public:
 	bool reportFaultyObject = true;
 	std::vector<std::vector<std::uint8_t>> designators;
 	ProcessDataCommands acknowledgedCommand = ProcessDataCommands::Reserved;
+	bool failDeletions = false;
 	bool enoughMemory = true;
 	std::uint8_t lastClientVersion = 0xFF;
 	bool lastClientVersionReceived = false;
@@ -911,7 +918,7 @@ TEST_F(TaskControllerServerTest, MessageEncoding)
 		EXPECT_EQ(0, testFrame.data[6]);
 		EXPECT_EQ(0, testFrame.data[7]);
 		EXPECT_EQ(8, testFrame.dataLength);
-		EXPECT_EQ(0x14CB8887, testFrame.identifier);
+		EXPECT_EQ(0x0CCB8887, testFrame.identifier);
 	}
 
 	// Test task status
@@ -2397,6 +2404,7 @@ TEST_F(TaskControllerServerTest, IgnoresMessagesWithoutSourceControlFunction)
 class TaskControllerServerConnectedTest : public AgIsoStackTestFixture
 {
 protected:
+	using Version = TaskControllerServer::TaskControllerVersion;
 	using Messages = std::vector<std::vector<std::uint8_t>>;
 
 	static constexpr std::uint8_t SERVER_ADDRESS = 0xB8;
@@ -2406,9 +2414,11 @@ protected:
 	{
 		AgIsoStackTestFixture::SetUp();
 		testPlugin.open();
+
 		CANHardwareInterface::set_number_of_can_channels(1);
 		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
 		CANHardwareInterface::start(false);
+
 		serverECU = test_helpers::claim_internal_control_function(SERVER_ADDRESS, 0, time_source);
 		client = test_helpers::force_claim_partnered_control_function(CLIENT_ADDRESS, 0);
 	}
@@ -2419,11 +2429,17 @@ protected:
 		AgIsoStackTestFixture::TearDown();
 	}
 
-	void connect()
+	void connect(Version versionToReport)
 	{
-		server = std::make_unique<DerivedTcServer>(serverECU, 4, 255, 16, TaskControllerOptions().with_documentation());
+		server = std::make_unique<DerivedTcServer>(serverECU, 4, 255, 16, TaskControllerOptions().with_documentation(), versionToReport);
 		server->initialize();
 		announce_working_set(client);
+		read_sent_frames();
+	}
+
+	void connect()
+	{
+		connect(Version::SecondPublishedEdition);
 		// Gets the server's own version request out of the way, so that it doesn't show up in the answers
 		answers_to({ 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	}
@@ -2444,14 +2460,20 @@ protected:
 	std::vector<CANMessageFrame> read_sent_frames()
 	{
 		std::vector<CANMessageFrame> frames;
+		CANMessageFrame frame = {};
+
 		time_source.update_for_ms(5);
 		while (!testPlugin.get_queue_empty())
 		{
-			CANMessageFrame frame = {};
 			testPlugin.read_frame(frame);
 			frames.push_back(frame);
 		}
 		return frames;
+	}
+
+	void receive(std::initializer_list<std::uint8_t> data)
+	{
+		receive(test_helpers::create_message_frame(5, 0xCB00, serverECU, client, data), client);
 	}
 
 	Messages sent_messages()
@@ -2502,6 +2524,24 @@ protected:
 	void activate_pool()
 	{
 		EXPECT_EQ(Messages({ { 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF } }), answers_to({ 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	}
+
+	std::vector<CANMessageFrame> send_every_kind_of_message()
+	{
+		EXPECT_TRUE(server->send_request_value(client, 7, 4));
+		EXPECT_TRUE(server->send_time_interval_measurement_command(client, 7, 4, 1000));
+		EXPECT_TRUE(server->send_distance_interval_measurement_command(client, 7, 4, 1000));
+		EXPECT_TRUE(server->send_minimum_threshold_measurement_command(client, 7, 4, 1000));
+		EXPECT_TRUE(server->send_maximum_threshold_measurement_command(client, 7, 4, 1000));
+		EXPECT_TRUE(server->send_change_threshold_measurement_command(client, 7, 4, 1000));
+		EXPECT_TRUE(server->send_set_value(client, 7, 4, 1));
+		EXPECT_TRUE(server->send_set_value_and_acknowledge(client, 7, 4, 1));
+		EXPECT_TRUE(server->send_status());
+
+		receive({ 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Version request
+		receive({ 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Structure label request
+		receive({ 0x44, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Measurement command, answered with a PDACK
+		return read_sent_frames();
 	}
 
 	VirtualCANPlugin testPlugin;
@@ -2640,4 +2680,91 @@ TEST_F(TaskControllerServerConnectedTest, NothingIsSentToANullClient)
 	EXPECT_FALSE(server->send_set_value_and_acknowledge(nullptr, 1, 0, 1));
 	EXPECT_FALSE(server->send_set_value(nullptr, 1, 0, 1));
 	EXPECT_EQ(Messages(), sent_messages());
+}
+
+TEST_F(TaskControllerServerConnectedTest, PriorityFollowsTheCommandFromVersion4)
+{
+	// Indexed by the process data command
+	constexpr std::uint8_t EXPECTED_PRIORITIES[16] = { 5, 5, 5, 3, 5, 5, 5, 5, 5, 5, 3, 5, 5, 4, 3, 3 };
+
+	connect(Version::SecondPublishedEdition);
+	const auto frames = send_every_kind_of_message();
+
+	EXPECT_EQ(13u, frames.size());
+	for (const auto &frame : frames)
+	{
+		const std::uint8_t command = frame.data[0] & 0x0F;
+		const auto priority = static_cast<std::uint8_t>(CANIdentifier(frame.identifier).get_priority());
+		EXPECT_EQ(EXPECTED_PRIORITIES[command], priority) << "command " << static_cast<int>(command);
+	}
+}
+
+TEST_F(TaskControllerServerConnectedTest, EveryMessageHasPriority3BeforeVersion4)
+{
+	for (const auto version : { Version::DraftInternationalStandard, Version::FirstPublishedEdition, Version::SecondEditionDraft })
+	{
+		connect(version);
+		const auto frames = send_every_kind_of_message();
+
+		EXPECT_EQ(13u, frames.size()) << "version " << static_cast<int>(version);
+		for (const auto &frame : frames)
+		{
+			EXPECT_EQ(CANIdentifier::CANPriority::Priority3, CANIdentifier(frame.identifier).get_priority())
+			  << "version " << static_cast<int>(version) << " command " << (frame.data[0] & 0x0F);
+		}
+	}
+}
+
+TEST_F(TaskControllerServerConnectedTest, VersionMessageHasNoCapabilitiesBeforeVersion3)
+{
+	connect(Version::FirstPublishedEdition);
+	auto answers = answers_to({ 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_FALSE(answers.empty());
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x10, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), answers.front());
+
+	connect(Version::SecondEditionDraft);
+	answers = answers_to({ 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_FALSE(answers.empty());
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x10, 0x03, 0xFF, 0x01, 0x00, 0x04, 0xFF, 0x10 }), answers.front());
+}
+
+TEST_F(TaskControllerServerConnectedTest, AcknowledgeNamesTheCommandFromVersion4)
+{
+	connect(Version::SecondEditionDraft);
+	EXPECT_EQ(Messages({ { 0x4D, 0x00, 0x07, 0x00, 0x01, 0xFF, 0xFF, 0xFF } }), answers_to({ 0x44, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }));
+
+	connect(Version::SecondPublishedEdition);
+	EXPECT_EQ(Messages({ { 0x4D, 0x00, 0x07, 0x00, 0x01, 0xF4, 0xFF, 0xFF } }), answers_to({ 0x44, 0x00, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00 }));
+}
+
+TEST_F(TaskControllerServerConnectedTest, DeleteResponseHasErrorDetailsFromVersion4)
+{
+	connect(Version::SecondEditionDraft);
+	server->failDeletions = true;
+	// The first device descriptor message is also answered with a version request, ahead of the response
+	auto answers = answers_to({ 0xA1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_FALSE(answers.empty());
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0xB1, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), answers.back());
+
+	connect(Version::SecondPublishedEdition);
+	server->failDeletions = true;
+	answers = answers_to({ 0xA1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_FALSE(answers.empty());
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0xB1, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), answers.back());
+}
+
+TEST_F(TaskControllerServerConnectedTest, AcknowledgeWithoutAnActivePoolIsNotAnswered)
+{
+	connect(Version::SecondPublishedEdition);
+	EXPECT_EQ(Messages(), answers_to({ 0x4D, 0x00, 0x07, 0x00, 0x00, 0xFA, 0xFF, 0xFF }));
+}
+
+TEST_F(TaskControllerServerConnectedTest, StatusNamesNoClientBeforeTheFirstCommand)
+{
+	connect(Version::SecondPublishedEdition);
+	EXPECT_TRUE(server->send_status());
+
+	const auto frames = read_sent_frames();
+	ASSERT_EQ(1u, frames.size());
+	EXPECT_EQ(0x00, frames.front().data[5]);
 }
