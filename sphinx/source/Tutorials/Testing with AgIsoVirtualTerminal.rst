@@ -55,21 +55,21 @@ In the terminal, pick :code:`vcan0` in "Configure > Configure CAN Hardware", the
 Windows
 ^^^^^^^^
 
-Windows has no virtual CAN interface of its own, but there are two ways to add one:
+Windows has no virtual CAN interface of its own, but the free `Kvaser driver <https://www.kvaser.com/download/>`_ adds two virtual channels, also without a Kvaser adapter.
+Both are on the same bus, so the terminal uses one and your program the other.
 
-* **Kvaser virtual channels** come with the free `Kvaser driver <https://www.kvaser.com/download/>`_. The two virtual channels are on the same bus, so the terminal uses one and your program the other. Build with :code:`-DCAN_DRIVER=WindowsKvaserCANlib`, and use :code:`--driver kvaser --interface <channel number>`.
-* **A CAN bus over TCP**, such as `can-tcp-hub <https://github.com/gunicsba/can-tcp-hub>`_. Any number of programs can connect to it with the Proemion CANlink driver.
-
-With the hub running, build and start the seeder like this:
+Build and start the seeder like this:
 
 .. code-block:: bash
 
-	cmake -S . -B build -DBUILD_EXAMPLES=ON -DCAN_DRIVER=ProemionCANlink
+	cmake -S . -B build -DBUILD_EXAMPLES=ON -DCAN_DRIVER=WindowsKvaserCANlib
 	cmake --build build --config Release --target SeederExample
 	cd build/examples/seeder_example/Release
-	./SeederExample --driver proemion --interface 127.0.0.1:30001
+	./SeederExample --driver kvaser --interface 0
 
-In the terminal, pick "Proemion CANlink" in "Configure > Configure CAN Hardware" and enter :code:`127.0.0.1:30000`, then start it with "Control > Start/Stop".
+:code:`--interface` takes the channel number. The virtual channels are 0 and 1 if no Kvaser adapter is connected.
+
+In the terminal, pick "Kvaser" and the other virtual channel in "Configure > Configure CAN Hardware", then start it with "Control > Start/Stop".
 
 Test With CAN Hardware
 -----------------------
