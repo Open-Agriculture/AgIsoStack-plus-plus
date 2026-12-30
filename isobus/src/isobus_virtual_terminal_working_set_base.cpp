@@ -2877,6 +2877,7 @@ namespace isobus
 									switch (static_cast<Macro::Command>(iopData[0]))
 									{
 										case Macro::Command::ChangeChildPosition:
+										case Macro::Command::SelectActiveWorkingSet:
 											commandLength = 9;
 											break;
 										case Macro::Command::GraphicsContextCommand:
