@@ -5997,6 +5997,150 @@ TEST_F(VirtualTerminalServerSelectActiveWorkingSetTest, IsUnsupportedBeforeVersi
 	EXPECT_EQ(0x81, active_address());
 }
 
+class VirtualTerminalServerActiveWorkingSetChangeTest : public VirtualTerminalServerSelectActiveWorkingSetTest
+{
+protected:
+	// Selects the other working set right after a cyclic VT Status, and returns every VT to ECU frame of the next 100 ms
+	std::vector<std::vector<std::uint8_t>> select_other_and_record()
+	{
+		CANMessageFrame frame = {};
+		std::vector<std::vector<std::uint8_t>> frames;
+
+		poll_for_response(*server, testPlugin, 0xFE, frame, 255);
+		testPlugin.clear_queue();
+		receive_tp_from_client(internalECU, client, create_command(otherClient->get_NAME().get_full_name()));
+		for (std::uint_fast8_t i = 0; i < 20; i++)
+		{
+			server->run_update();
+			time_source.update_for_ms(5);
+			while (testPlugin.read_frame(frame, 5))
+			{
+				if (0xE6 == get_pdu_format(frame))
+				{
+					frames.push_back(payload_of(frame));
+				}
+			}
+		}
+		return frames;
+	}
+
+	static std::vector<std::uint8_t> functions_of(const std::vector<std::vector<std::uint8_t>> &frames)
+	{
+		std::vector<std::uint8_t> functions;
+		for (const auto &frame : frames)
+		{
+			functions.push_back(frame[0]);
+		}
+		return functions;
+	}
+
+	// Data Mask 1000 sets Number Variable 0x21 to 1 On Show and to 2 On Hide
+	static std::vector<std::uint8_t> create_macro_pool()
+	{
+		std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x02, 0x03, 0x3C, 0x04, 0x3D });
+		pool.insert(pool.end(), { 0x21, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 });
+		pool.insert(pool.end(), { 0x3C, 0x00, 0x1C, 0x08, 0x00, 0xA8, 0x21, 0x00, 0xFF, 0x01, 0x00, 0x00, 0x00 });
+		pool.insert(pool.end(), { 0x3D, 0x00, 0x1C, 0x08, 0x00, 0xA8, 0x21, 0x00, 0xFF, 0x02, 0x00, 0x00, 0x00 });
+		return pool;
+	}
+
+	static std::uint32_t variable_of(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		return std::static_pointer_cast<NumberVariable>(workingSet->get_object_by_id(0x21))->get_value();
+	}
+
+	// Uploads a pool for the other client and waits for the parser, but does not run update(), so no response is sent yet
+	void upload_without_answer(const std::vector<std::uint8_t> &pool)
+	{
+		receive_from_client(internalECU, otherClient, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		receive_tp_from_client(internalECU, otherClient, pool);
+		receive_from_client(internalECU, otherClient, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		for (int i = 0; (i < 1000) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Running == server->managedWorkingSetList.back()->get_object_pool_processing_state()); i++)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+};
+
+TEST_F(VirtualTerminalServerActiveWorkingSetChangeTest, FocusIsLostBeforeTheResponse)
+{
+	ASSERT_TRUE(upload_pool(create_pool(true)));
+	ASSERT_TRUE(upload_pool(create_pool(true), otherClient));
+	const auto previous = server->get_active_working_set();
+	previous->set_object_focus(3);
+
+	const auto functions = functions_of(select_other_and_record());
+	const auto deselect = std::find(functions.begin(), functions.end(), 0x03);
+	const auto response = std::find(functions.begin(), functions.end(), 0x90);
+	EXPECT_NE(functions.end(), deselect);
+	EXPECT_LT(deselect, response);
+	EXPECT_EQ(NULL_OBJECT_ID, previous->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerActiveWorkingSetChangeTest, OpenInputIsAbortedBeforeTheResponse)
+{
+	ASSERT_TRUE(upload_pool(create_pool(true)));
+	ASSERT_TRUE(upload_pool(create_pool(true), otherClient));
+	const auto previous = server->get_active_working_set();
+	previous->set_object_focus(3);
+	previous->set_object_open_for_input(3);
+
+	const auto functions = functions_of(select_other_and_record());
+	const auto esc = std::find(functions.begin(), functions.end(), 0x04);
+	const auto response = std::find(functions.begin(), functions.end(), 0x90);
+	EXPECT_NE(functions.end(), esc);
+	EXPECT_LT(esc, response);
+	EXPECT_EQ(1U, server->abortInputCount);
+	EXPECT_EQ(NULL_OBJECT_ID, previous->get_object_open_for_input());
+}
+
+TEST_F(VirtualTerminalServerActiveWorkingSetChangeTest, StatusFollowsTheResponse)
+{
+	ASSERT_TRUE(upload_pool(create_pool(true)));
+	ASSERT_TRUE(upload_pool(create_pool(true), otherClient));
+
+	const auto frames = select_other_and_record();
+	EXPECT_TRUE(std::any_of(frames.begin(), frames.end(), [](const std::vector<std::uint8_t> &frame) { return (0xFE == frame[0]) && (0x82 == frame[1]); }));
+}
+
+TEST_F(VirtualTerminalServerActiveWorkingSetChangeTest, ShowAndHideMacrosRun)
+{
+	ASSERT_TRUE(upload_pool(create_macro_pool()));
+	ASSERT_TRUE(upload_pool(create_macro_pool(), otherClient));
+	const auto previous = server->get_active_working_set();
+
+	select_other_and_record();
+	ASSERT_EQ(0x82, active_address());
+	EXPECT_EQ(2U, variable_of(previous)); // On Hide
+	EXPECT_EQ(1U, variable_of(server->get_active_working_set())); // On Show
+}
+
+TEST_F(VirtualTerminalServerActiveWorkingSetChangeTest, FaultyMaskOfTheNewWorkingSetIsReported)
+{
+	// Data Mask 1000 shows the missing object 9999
+	std::vector<std::uint8_t> faultyPool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+	faultyPool.insert(faultyPool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x0F, 0x27, 0x00, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(upload_pool(create_pool(true)));
+	ASSERT_TRUE(upload_pool(faultyPool, otherClient));
+
+	const auto functions = functions_of(select_other_and_record());
+	EXPECT_NE(functions.end(), std::find(functions.begin(), functions.end(), 0x06));
+}
+
+TEST_F(VirtualTerminalServerActiveWorkingSetChangeTest, UnansweredPoolIsNotActivated)
+{
+	ASSERT_TRUE(upload_pool(create_pool(true)));
+	// The pool ends with an object that can't be parsed, so its End of Object Pool is about to fail
+	auto brokenPool = create_pool(true);
+	brokenPool.insert(brokenPool.end(), { 0x64, 0x00, 0xEE, 0x00 });
+	upload_without_answer(brokenPool);
+	ASSERT_EQ(VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail, server->managedWorkingSetList.back()->get_object_pool_processing_state());
+
+	EXPECT_EQ(response_with(0x08), select(otherClient->get_NAME().get_full_name()));
+	EXPECT_EQ(0x81, active_address());
+}
+
 TEST_F(VirtualTerminalServerBusTest, UnsupportedFunctionSentDestinationSpecificIsAnsweredWithUnsupportedVTFunction)
 {
 	server->version = VirtualTerminalBase::VTVersion::Version5;

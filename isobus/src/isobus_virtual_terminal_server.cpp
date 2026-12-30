@@ -773,6 +773,7 @@ namespace isobus
 	{
 		constexpr std::uint32_t COMMAND_LENGTH = 9;
 		std::uint8_t errorBitfield = 0;
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> activatedWorkingSet;
 		const auto setError = [&errorBitfield](SelectActiveWorkingSetErrorBit bit) { errorBitfield |= static_cast<std::uint8_t>(1U << static_cast<std::uint8_t>(bit)); };
 
 		if (message.get_data_length() < COMMAND_LENGTH)
@@ -816,9 +817,18 @@ namespace isobus
 					{
 						setError(SelectActiveWorkingSetErrorBit::WorkingSetHasNoActiveDataMask);
 					}
-					else if ((0 == errorBitfield) && (requestedWorkingSet != activeWorkingSet) && (!activate_requested_working_set(requestedWorkingSet)))
+					else if ((0 == errorBitfield) && (requestedWorkingSet != activeWorkingSet))
 					{
-						setError(SelectActiveWorkingSetErrorBit::AnyOtherError);
+						if (activate_requested_working_set(requestedWorkingSet))
+						{
+							activatedWorkingSet = requestedWorkingSet;
+							// The working set that is no longer shown is told about it before the response (ISO 11783-6:2018 4.6.17 Table 5)
+							notify_focus_lost(workingSet);
+						}
+						else
+						{
+							setError(SelectActiveWorkingSetErrorBit::AnyOtherError);
+						}
 					}
 				}
 			}
@@ -846,6 +856,37 @@ namespace isobus
 			                                               serverInternalControlFunction,
 			                                               message.get_source_control_function(),
 			                                               get_priority());
+		}
+
+		if (nullptr != activatedWorkingSet)
+		{
+			// The change is announced at once, not with the next cyclic message (ISO 11783-6:2018 4.6.8 Table 2, G.2)
+			if (send_status_message())
+			{
+				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			}
+			request_shown_mask_validation(activatedWorkingSet);
+			process_active_mask_macros(workingSet, EventID::OnHide);
+			process_active_mask_macros(activatedWorkingSet, EventID::OnShow);
+		}
+	}
+
+	void VirtualTerminalServer::process_active_mask_macros(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, EventID event)
+	{
+		const auto workingSetObject = workingSet->get_working_set_object();
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			const std::uint16_t activeMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto activeMask = (NULL_OBJECT_ID == activeMaskObjectID) ? nullptr : workingSet->get_object_by_id(activeMaskObjectID);
+
+			if (nullptr != activeMask)
+			{
+				// Read before the first macro runs, as it can change the mask
+				const auto softKeyMask = get_soft_key_mask_of(activeMask, workingSet);
+				process_macro(activeMask, event, activeMask->get_object_type(), workingSet);
+				process_macro(softKeyMask, event, VirtualTerminalObjectType::SoftKeyMask, workingSet);
+			}
 		}
 	}
 
