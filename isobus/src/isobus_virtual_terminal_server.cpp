@@ -671,6 +671,21 @@ namespace isobus
 		activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSet->get_working_set_object())->get_active_mask();
 	}
 
+	/// @brief Counts the macros running on this thread, which the response senders check because a command run from a macro gets no response.
+	/// @returns The count for the calling thread.
+	static std::uint8_t &number_of_running_macros()
+	{
+		static thread_local std::uint8_t count = 0;
+		return count;
+	}
+
+	bool VirtualTerminalServer::activate_requested_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		select_working_set(workingSet);
+		onRepaintEventDispatcher.call(workingSet);
+		return workingSet == activeWorkingSet;
+	}
+
 	bool VirtualTerminalServer::get_is_user_layout_shown() const
 	{
 		return false;
@@ -772,6 +787,151 @@ namespace isobus
 			}
 		}
 		return retVal;
+	}
+
+	void VirtualTerminalServer::process_select_active_working_set_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		constexpr std::uint32_t COMMAND_LENGTH = 9;
+		std::uint8_t errorBitfield = 0;
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> activatedWorkingSet;
+		const auto setError = [&errorBitfield](SelectActiveWorkingSetErrorBit bit) { errorBitfield |= static_cast<std::uint8_t>(1U << static_cast<std::uint8_t>(bit)); };
+
+		if (message.get_data_length() < COMMAND_LENGTH)
+		{
+			setError(SelectActiveWorkingSetErrorBit::AnyOtherError);
+		}
+		else
+		{
+			const std::uint64_t targetNAME = message.get_uint64_at(1);
+			const auto target = std::find_if(managedWorkingSetList.begin(), managedWorkingSetList.end(), [targetNAME](const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &candidate) {
+				return (nullptr != candidate->get_control_function()) && (targetNAME == candidate->get_control_function()->get_NAME().get_full_name());
+			});
+
+			if (workingSet != activeWorkingSet)
+			{
+				setError(SelectActiveWorkingSetErrorBit::NotSentByTheActiveWorkingSet);
+			}
+			if (get_is_alarm_mask_shown())
+			{
+				setError(SelectActiveWorkingSetErrorBit::ActiveMaskIsAnAlarmMask);
+			}
+
+			if (managedWorkingSetList.end() == target)
+			{
+				setError(SelectActiveWorkingSetErrorBit::NAMEIsNoWorkingSetMaster);
+			}
+			else
+			{
+				const auto requestedWorkingSet = *target;
+				const auto workingSetObject = requestedWorkingSet->get_working_set_object();
+
+				if ((nullptr == workingSetObject) || (VirtualTerminalObjectType::WorkingSet != workingSetObject->get_object_type()))
+				{
+					setError(SelectActiveWorkingSetErrorBit::WorkingSetHasNoObjectPool);
+				}
+				else
+				{
+					const auto activeMask = requestedWorkingSet->get_object_by_id(std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask());
+
+					if ((nullptr == activeMask) || (VirtualTerminalObjectType::DataMask != activeMask->get_object_type()))
+					{
+						setError(SelectActiveWorkingSetErrorBit::WorkingSetHasNoActiveDataMask);
+					}
+					else if ((0 == errorBitfield) && (requestedWorkingSet != activeWorkingSet))
+					{
+						if (activate_requested_working_set(requestedWorkingSet))
+						{
+							activatedWorkingSet = requestedWorkingSet;
+							// The working set that is no longer shown is told about it before the response (ISO 11783-6:2018 4.6.17 Table 5)
+							notify_focus_lost(workingSet);
+						}
+						else
+						{
+							setError(SelectActiveWorkingSetErrorBit::AnyOtherError);
+						}
+					}
+				}
+			}
+		}
+
+		if (0 != errorBitfield)
+		{
+			LOG_WARNING("[VT Server]: Client %u select active working set refused, error bits %u", message.get_identifier().get_source_address(), errorBitfield);
+		}
+		if (0 == number_of_running_macros())
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::SelectActiveWorkingSet),
+				errorBitfield,
+				0xFF, // Reserved
+				0xFF, // Reserved
+				0xFF, // Reserved
+				0xFF, // Reserved
+				0xFF, // Reserved
+				0xFF // Reserved
+			};
+			CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                               buffer.data(),
+			                                               CAN_DATA_LENGTH,
+			                                               serverInternalControlFunction,
+			                                               message.get_source_control_function(),
+			                                               get_priority());
+		}
+
+		if (nullptr != activatedWorkingSet)
+		{
+			// The change is announced at once, not with the next cyclic message (ISO 11783-6:2018 4.6.8 Table 2, G.2)
+			if (send_status_message())
+			{
+				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			}
+			request_shown_mask_validation(activatedWorkingSet);
+			process_active_mask_macros(workingSet, EventID::OnHide);
+			process_active_mask_macros(activatedWorkingSet, EventID::OnShow);
+		}
+	}
+
+	void VirtualTerminalServer::process_active_mask_macros(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, EventID event)
+	{
+		const auto workingSetObject = workingSet->get_working_set_object();
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			const std::uint16_t activeMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto activeMask = (NULL_OBJECT_ID == activeMaskObjectID) ? nullptr : workingSet->get_object_by_id(activeMaskObjectID);
+
+			if (nullptr != activeMask)
+			{
+				// Read before the first macro runs, as it can change the mask
+				const auto softKeyMask = get_soft_key_mask_of(activeMask, workingSet);
+				process_macro(activeMask, event, activeMask->get_object_type(), workingSet);
+				process_macro(softKeyMask, event, VirtualTerminalObjectType::SoftKeyMask, workingSet);
+			}
+		}
+	}
+
+	void VirtualTerminalServer::answer_unsupported_function(const CANMessage &message) const
+	{
+		// A VT before version 5 had no defined response to an unknown function
+		if ((5 <= get_vt_version_byte(get_version())) && (!message.is_broadcast()) && (0 == number_of_running_macros()))
+		{
+			const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
+				message.get_uint8_at(0),
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
+			};
+			CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                               buffer.data(),
+			                                               CAN_DATA_LENGTH,
+			                                               serverInternalControlFunction,
+			                                               message.get_source_control_function(),
+			                                               get_priority());
+		}
 	}
 
 	void VirtualTerminalServer::process_lock_unlock_mask_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
@@ -2232,14 +2392,6 @@ namespace isobus
 		{
 			suspend_working_set(workingSet, failure.errorCodes, failure.parentIDOfFaultingObject, failure.faultingObjectID, failure.objectPoolErrorCodes);
 		}
-	}
-
-	/// @brief Counts the macros running on this thread, which the response senders check because a command run from a macro gets no response.
-	/// @returns The count for the calling thread.
-	static std::uint8_t &number_of_running_macros()
-	{
-		static thread_local std::uint8_t count = 0;
-		return count;
 	}
 
 	void VirtualTerminalServer::execute_macro_as_rx_message(const CANMessage &message)
@@ -5211,31 +5363,24 @@ namespace isobus
 			case Function::UnsupportedVTFunctionMessage:
 				break;
 
-			// TODO: implement these, until then they are answered as unsupported
-			case Function::AuxiliaryCapabilitiesRequest:
 			case Function::SelectActiveWorkingSet:
+			{
+				if (6 <= get_vt_version_byte(get_version()))
+				{
+					process_select_active_working_set_command(message, managedWorkingSet);
+				}
+				else
+				{
+					answer_unsupported_function(message);
+				}
+			}
+			break;
+
+			// TODO: implement this, until then it is answered as unsupported
+			case Function::AuxiliaryCapabilitiesRequest:
 			default:
 			{
-				// A VT before version 5 had no defined response to an unknown function
-				if ((5 <= get_vt_version_byte(get_version())) && (!message.is_broadcast()) && (0 == number_of_running_macros()))
-				{
-					const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
-						static_cast<std::uint8_t>(Function::UnsupportedVTFunctionMessage),
-						data.at(0),
-						0xFF,
-						0xFF,
-						0xFF,
-						0xFF,
-						0xFF,
-						0xFF
-					};
-					CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
-					                                               buffer.data(),
-					                                               CAN_DATA_LENGTH,
-					                                               serverInternalControlFunction,
-					                                               message.get_source_control_function(),
-					                                               get_priority());
-				}
+				answer_unsupported_function(message);
 			}
 			break;
 		}

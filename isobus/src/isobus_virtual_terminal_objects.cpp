@@ -7414,7 +7414,7 @@ namespace isobus
 		externalObjectID = id;
 	}
 
-	const std::array<std::uint8_t, 28> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
+	const std::array<std::uint8_t, 29> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
 		static_cast<std::uint8_t>(Command::HideShowObject),
 		static_cast<std::uint8_t>(Command::EnableDisableObject),
 		static_cast<std::uint8_t>(Command::SelectInputObject),
@@ -7442,7 +7442,8 @@ namespace isobus
 		static_cast<std::uint8_t>(Command::ChangePolygonScale),
 		static_cast<std::uint8_t>(Command::GraphicsContextCommand),
 		static_cast<std::uint8_t>(Command::SelectColourMap),
-		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro)
+		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro),
+		static_cast<std::uint8_t>(Command::SelectActiveWorkingSet)
 	};
 
 	VirtualTerminalObjectType Macro::get_object_type() const

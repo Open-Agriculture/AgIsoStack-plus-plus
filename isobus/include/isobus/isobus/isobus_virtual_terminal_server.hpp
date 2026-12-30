@@ -524,6 +524,16 @@ namespace isobus
 		/// @param[in] workingSet The working set that can become active
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief This function is called when the active working set asks the VT to activate another one (ISO 11783-6:2018 F.64)
+		/// @details The server has already checked the command: the working set has an object pool whose active mask is a Data Mask,
+		/// and no Alarm Mask is shown. The Working Set object may be one the operator can't select.
+		/// By default the server calls select_working_set() and a repaint event follows. Override this if the application
+		/// has more to do when the active working set changes. Afterwards the server takes the focus from the previous working set,
+		/// which closes an open input through abort_input(), sends a VT Status message, and runs the On Hide and On Show macros of the masks.
+		/// @param[in] workingSet The working set to activate
+		/// @returns True if the working set is active now, false to answer the command with "any other error"
+		virtual bool activate_requested_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
 		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), because its End of Object Pool failed,
 		/// or because reserve_object_pool_memory() returned false.
@@ -914,6 +924,17 @@ namespace isobus
 			UnsolicitedUnlockTimeout = 4,
 			UnsolicitedUnlockMaskHidden = 5,
 			UnsolicitedUnlockOperatorInduced = 6,
+			AnyOtherError = 7
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a select active working set response (ISO 11783-6:2018 F.65)
+		enum class SelectActiveWorkingSetErrorBit : std::uint8_t
+		{
+			NotSentByTheActiveWorkingSet = 0,
+			ActiveMaskIsAnAlarmMask = 1,
+			NAMEIsNoWorkingSetMaster = 2,
+			WorkingSetHasNoObjectPool = 3,
+			WorkingSetHasNoActiveDataMask = 4,
 			AnyOtherError = 7
 		};
 
@@ -1681,6 +1702,20 @@ namespace isobus
 			std::uint16_t timeout_ms; ///< The lock timeout from the command, 0 for none
 			std::uint32_t lockTimestamp_ms; ///< When the lock started
 		};
+
+		/// @brief Answers a Select Active Working Set command and activates the working set (ISO 11783-6:2018 F.64 and F.65)
+		/// @param[in] message The command
+		/// @param[in] workingSet The working set that sent the command
+		void process_select_active_working_set_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Runs the macros of the active mask of a working set and of its Soft Key Mask, when the active working set changes
+		/// @param[in] workingSet The working set
+		/// @param[in] event On Show or On Hide
+		void process_active_mask_macros(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, EventID event);
+
+		/// @brief Answers a function this VT does not support, if its version defines a response for that (ISO 11783-6:2018 G.5)
+		/// @param[in] message The received message
+		void answer_unsupported_function(const CANMessage &message) const;
 
 		/// @brief Answers a Lock/Unlock Mask command (ISO 11783-6:2018 F.46 and F.47)
 		/// @param[in] message The command
