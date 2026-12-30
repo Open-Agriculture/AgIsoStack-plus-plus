@@ -2904,6 +2904,39 @@ TEST_F(VirtualTerminalServerBusTest, ChangeNumericValueOfAScaledGraphicSelectsTh
 	EXPECT_EQ(51, scaledGraphic->get_graphic_id());
 }
 
+/// @brief Data Mask 1000 shows Scaled Graphic 50 with Object Pointer 52 to NULL. 53 is an Output Rectangle, and Object Pointer 55 leads to the missing object 9999.
+static std::vector<std::uint8_t> create_scaled_graphic_pointer_pool()
+{
+	std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+	pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0x32, 0x00, 0x30, 0x0A, 0x00, 0x0A, 0x00, 0x03, 0x00, 0x34, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0x34, 0x00, 0x1B, 0xFF, 0xFF, 0x37, 0x00, 0x1B, 0x0F, 0x27 });
+	pool.insert(pool.end(), { 0x35, 0x00, 0x0E, 0xFF, 0xFF, 0x05, 0x00, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0x00 });
+	return pool;
+}
+
+TEST_F(VirtualTerminalServerBusTest, ThePointerOfAShownScaledGraphicIsCheckedWhenItChanges)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	ASSERT_TRUE(upload_pool(create_scaled_graphic_pointer_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x34, 0x00, 0xFF, 0x35, 0x00, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[3]);
+	EXPECT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+}
+
+TEST_F(VirtualTerminalServerBusTest, AShownScaledGraphicWithAPointerToAMissingObjectIsReported)
+{
+	CANMessageFrame response = {};
+	CANMessageFrame changeActiveMaskMessage = {};
+
+	ASSERT_TRUE(upload_pool(create_scaled_graphic_pointer_pool()));
+	ASSERT_TRUE(send_and_poll({ 0xA8, 0x32, 0x00, 0xFF, 0x37, 0x00, 0x00, 0x00 }, response));
+	EXPECT_EQ(0x00, response.data[3]);
+	EXPECT_TRUE(poll_for_response(*server, testPlugin, 0x06, changeActiveMaskMessage));
+}
+
 TEST_F(VirtualTerminalServerBusTest, AShownScaledGraphicIsCheckedWhenItsValueChanges)
 {
 	CANMessageFrame response = {};

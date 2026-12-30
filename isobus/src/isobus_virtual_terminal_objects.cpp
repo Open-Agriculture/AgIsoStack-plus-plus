@@ -9559,6 +9559,11 @@ namespace isobus
 			{
 				const std::uint16_t target = std::static_pointer_cast<ObjectPointer>(object)->get_value();
 				object = (NULL_OBJECT_ID == target) ? nullptr : get_object_by_id(target, objectPool);
+
+				if ((NULL_OBJECT_ID != target) && (nullptr == object))
+				{
+					return false; // The pointer leads to an object that doesn't exist
+				}
 			}
 
 			if (object &&

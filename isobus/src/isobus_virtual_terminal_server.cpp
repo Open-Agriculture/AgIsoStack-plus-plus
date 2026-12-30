@@ -240,6 +240,10 @@ namespace isobus
 					{
 						stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
 					}
+					else if (VirtualTerminalObjectType::ScaledGraphic == object->get_object_type())
+					{
+						stack.push_back(std::static_pointer_cast<ScaledGraphicObject>(object)->get_graphic_id());
+					}
 					else if (VirtualTerminalObjectType::DataMask == object->get_object_type())
 					{
 						stack.push_back(std::static_pointer_cast<DataMask>(object)->get_soft_key_mask());
