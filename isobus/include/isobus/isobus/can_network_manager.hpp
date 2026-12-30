@@ -35,6 +35,7 @@
 #include <list>
 #include <memory>
 #include <queue>
+#include <tuple>
 
 /// @brief This namespace encompasses all of the ISO11783 stack's functionality to reduce global namespace pollution
 namespace isobus
@@ -165,6 +166,7 @@ namespace isobus
 		/// You can also get a callback on success or failure of the transmit.
 		/// While the source is in the silence after claiming its address (see
 		/// InternalControlFunction::is_in_post_claim_quiet_period()), the message is copied and sent after the silence.
+		/// A single frame is also held back while an older one of the same PGN, source and destination still waits, so they keep their order.
 		/// @param[in] parameterGroupNumber The PGN to use when sending the message
 		/// @param[in] dataBuffer A pointer to the data buffer to send from
 		/// @param[in] dataLength The size of the message to send
@@ -174,7 +176,7 @@ namespace isobus
 		/// @param[in] txCompleteCallback A callback to be called when the message is sent or fails to send
 		/// @param[in] parentPointer A generic context variable that helps identify what object the callback is destined for
 		/// @param[in] frameChunkCallback A callback which can be supplied to have the tack call you back to get chunks of the message as they are sent
-		/// @returns `true` if the message was sent, otherwise `false`
+		/// @returns `true` if the message was sent or held back to be sent later, otherwise `false`
 		bool send_can_message(std::uint32_t parameterGroupNumber,
 		                      const std::uint8_t *dataBuffer,
 		                      std::uint32_t dataLength,
@@ -403,6 +405,27 @@ namespace isobus
 		/// @brief Processes the internal transmitted message queue
 		void process_tx_messages();
 
+		/// @brief Sends a CAN message at once, choosing a transport protocol if needed, without holding it back
+		/// @param[in] parameterGroupNumber The PGN to use when sending the message
+		/// @param[in] dataBuffer A pointer to the data buffer to send from
+		/// @param[in] dataLength The size of the message to send
+		/// @param[in] sourceControlFunction The control function that is sending the message
+		/// @param[in] destinationControlFunction The control function that the message is destined for or nullptr if broadcast
+		/// @param[in] priority The CAN priority of the message being sent
+		/// @param[in] transmitCompleteCallback A callback to be called when the message is sent or fails to send
+		/// @param[in] parentPointer The context of the callbacks
+		/// @param[in] frameChunkCallback A callback that provides the message in chunks, or nullptr
+		/// @returns `true` if the message was sent, otherwise `false`
+		bool transmit_can_message(std::uint32_t parameterGroupNumber,
+		                          const std::uint8_t *dataBuffer,
+		                          std::uint32_t dataLength,
+		                          std::shared_ptr<InternalControlFunction> sourceControlFunction,
+		                          std::shared_ptr<ControlFunction> destinationControlFunction,
+		                          CANIdentifier::CANPriority priority,
+		                          TransmitCompleteCallback transmitCompleteCallback,
+		                          void *parentPointer,
+		                          DataChunkCallback frameChunkCallback);
+
 		/// @brief Sends the messages held back during the silence after an address claim, once their source may send again
 		void send_deferred_messages();
 
@@ -470,13 +493,22 @@ namespace isobus
 		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< The number of messages that can be held back, sending more fails
 		static constexpr std::uint32_t DEFERRED_MESSAGE_RETRY_MS = 1000; ///< How long a held back message that could not be sent after the silence is tried again, counted while no transport session of its source blocks it
 		std::vector<DeferredMessage> deferredMessages; ///< Messages held back during the silence after an address claim
-		Mutex deferredMessagesMutex; ///< Protects deferredMessages
+		std::vector<std::tuple<std::shared_ptr<InternalControlFunction>, std::shared_ptr<ControlFunction>, std::uint32_t>> singleFramesBeingSent; ///< Source, destination and PGN of the held back single frames that send_deferred_messages() took out and is sending
+		Mutex deferredMessagesMutex; ///< Protects deferredMessages and singleFramesBeingSent
 
 		/// @brief Checks whether a transport session of the message's source to its destination is still active,
 		/// which keeps a multi-packet message from starting (one BAM per source, one RTS/CTS session per pair)
 		/// @param[in] message The held back message
 		/// @returns true if the TP or ETP has a session from the message's source to its destination
 		bool has_blocking_transport_session(const DeferredMessage &message);
+
+		/// @brief Checks whether a held back single frame of this source, destination and PGN is still to be sent, or is being sent
+		/// @param[in] parameterGroupNumber The PGN of the new message
+		/// @param[in] dataLength The size of the new message, a multi-packet message never has to wait
+		/// @param[in] source The control function that sends the new message
+		/// @param[in] destination The destination of the new message, or nullptr for a broadcast
+		/// @returns true if the new message has to wait behind an older single frame
+		bool has_waiting_single_frame(std::uint32_t parameterGroupNumber, std::uint32_t dataLength, const std::shared_ptr<InternalControlFunction> &source, const std::shared_ptr<ControlFunction> &destination);
 
 		std::list<ParameterGroupNumberCallbackData> protocolPGNCallbacks; ///< A list of PGN callback registered by CAN protocols
 		Queue<std::shared_ptr<CANMessage>> receivedMessageQueue; ///< A queue of received messages to process
