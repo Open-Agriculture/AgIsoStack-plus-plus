@@ -7,6 +7,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include "helpers/control_function_helpers.hpp"
+#include "helpers/test_fixture.hpp"
 
 #include <cmath>
 
@@ -16,12 +17,12 @@ class TestGuidanceInterface : public AgriculturalGuidanceInterface
 {
 public:
 	TestGuidanceInterface(std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination) :
-	  AgriculturalGuidanceInterface(source, destination){
+	  AgriculturalGuidanceInterface(source, destination) {
 
 	  };
 
 	TestGuidanceInterface(std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction> destination, bool sendSystemCommandPeriodically, bool sendMachineInfoPeriodically) :
-	  AgriculturalGuidanceInterface(source, destination, sendSystemCommandPeriodically, sendMachineInfoPeriodically){
+	  AgriculturalGuidanceInterface(source, destination, sendSystemCommandPeriodically, sendMachineInfoPeriodically) {
 
 	  };
 
@@ -57,16 +58,21 @@ public:
 bool TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit = false;
 bool TestGuidanceInterface::wasGuidanceMachineInfoCallbackHit = false;
 
-TEST(GUIDANCE_TESTS, GuidanceMessages)
+class GuidanceTest : public AgIsoStackTestFixture
+{
+	// Wrapper to give tests a more meaningful name - no content.
+};
+
+TEST_F(GuidanceTest, GuidanceMessages)
 {
 	VirtualCANPlugin testPlugin;
 	testPlugin.open();
 
 	CANHardwareInterface::set_number_of_can_channels(1);
 	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
-	CANHardwareInterface::start();
+	CANHardwareInterface::start(false);
 
-	auto testECU = test_helpers::claim_internal_control_function(0x44, 0);
+	auto testECU = test_helpers::claim_internal_control_function(0x44, 0, time_source);
 
 	// Get the virtual CAN plugin back to a known state
 	CANMessageFrame testFrame = {};
@@ -129,6 +135,7 @@ TEST(GUIDANCE_TESTS, GuidanceMessages)
 
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_machine_info());
+		time_source.update_for_ms(5);
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 
 		// Validate message encoding
@@ -162,6 +169,7 @@ TEST(GUIDANCE_TESTS, GuidanceMessages)
 
 		ASSERT_FALSE(interfaceUnderTest.test_wrapper_send_guidance_machine_info());
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
+		time_source.update_for_ms(5);
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 
 		std::uint16_t decodedCurvature = static_cast<std::uint16_t>(testFrame.data[0]) | (static_cast<std::uint16_t>(testFrame.data[1]) << 8);
@@ -173,8 +181,10 @@ TEST(GUIDANCE_TESTS, GuidanceMessages)
 	{
 		TestGuidanceInterface interfaceUnderTest(testECU, nullptr, true, true); // Configured for broadcasts, and both guidance system command and guidance machine info are sent periodically
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_machine_info());
+		time_source.update_for_ms(5);
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 		ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
+		time_source.update_for_ms(5);
 		ASSERT_TRUE(testPlugin.read_frame(testFrame));
 		EXPECT_NE(nullptr, interfaceUnderTest.guidanceMachineInfoTransmitData.get_sender_control_function());
 		EXPECT_NE(nullptr, interfaceUnderTest.guidanceSystemCommandTransmitData.get_sender_control_function());
@@ -184,8 +194,9 @@ TEST(GUIDANCE_TESTS, GuidanceMessages)
 		interfaceUnderTest.initialize();
 		EXPECT_TRUE(interfaceUnderTest.get_initialized());
 
-		std::this_thread::sleep_for(std::chrono::milliseconds(105));
+		time_source.update_for_ms(105);
 		interfaceUnderTest.update();
+		time_source.update_for_ms(5);
 		ASSERT_TRUE(testPlugin.read_frame(testFrame)); // Message should get sent on a 100ms interval
 
 		CANHardwareInterface::stop();
@@ -196,7 +207,7 @@ TEST(GUIDANCE_TESTS, GuidanceMessages)
 	CANNetworkManager::CANNetwork.deactivate_control_function(testECU);
 }
 
-TEST(GUIDANCE_TESTS, ListenOnlyModeAndDecoding)
+TEST_F(GuidanceTest, ListenOnlyModeAndDecoding)
 {
 	TestGuidanceInterface interfaceUnderTest(nullptr, nullptr);
 
@@ -240,6 +251,9 @@ TEST(GUIDANCE_TESTS, ListenOnlyModeAndDecoding)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(false, TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit);
+	EXPECT_EQ(0, interfaceUnderTest.get_number_received_guidance_system_command_sources());
+	interfaceUnderTest.update();
 
 	EXPECT_EQ(false, TestGuidanceInterface::wasGuidanceMachineInfoCallbackHit);
 	EXPECT_EQ(true, TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit);
@@ -268,6 +282,7 @@ TEST(GUIDANCE_TESTS, ListenOnlyModeAndDecoding)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.update();
 
 	EXPECT_EQ(true, TestGuidanceInterface::wasGuidanceMachineInfoCallbackHit);
 	EXPECT_EQ(false, TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit);
@@ -299,6 +314,7 @@ TEST(GUIDANCE_TESTS, ListenOnlyModeAndDecoding)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.update();
 
 	EXPECT_EQ(1, interfaceUnderTest.get_number_received_guidance_machine_info_message_sources());
 	EXPECT_EQ(1, interfaceUnderTest.get_number_received_guidance_system_command_sources());
@@ -319,6 +335,7 @@ TEST(GUIDANCE_TESTS, ListenOnlyModeAndDecoding)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.update();
 
 	EXPECT_EQ(1, interfaceUnderTest.get_number_received_guidance_machine_info_message_sources());
 	EXPECT_EQ(1, interfaceUnderTest.get_number_received_guidance_system_command_sources());
@@ -326,10 +343,168 @@ TEST(GUIDANCE_TESTS, ListenOnlyModeAndDecoding)
 	EXPECT_NE(nullptr, interfaceUnderTest.get_received_guidance_system_command(0));
 
 	// Test timeouts
-	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	time_source.simulate_delay_ms(200);
 	interfaceUnderTest.update();
 	EXPECT_EQ(0, interfaceUnderTest.get_number_received_guidance_machine_info_message_sources());
 	EXPECT_EQ(0, interfaceUnderTest.get_number_received_guidance_system_command_sources());
 	EXPECT_EQ(nullptr, interfaceUnderTest.get_received_guidance_machine_info(0));
 	EXPECT_EQ(nullptr, interfaceUnderTest.get_received_guidance_system_command(0));
+}
+
+TEST_F(GuidanceTest, DiscardsMessagesThatWaitedOutTheTimeout)
+{
+	TestGuidanceInterface interfaceUnderTest(nullptr, nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x47, 0);
+	interfaceUnderTest.get_guidance_system_command_event_publisher().add_listener(TestGuidanceInterface::test_guidance_system_command_callback);
+	TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit = false;
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0xCADFF47;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[2] = 0xFD; // Intended to steer + reserved bits set to 1
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+
+	// update() stalls for the full 150 ms timeout, so the message is discarded unparsed
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+	time_source.simulate_delay_ms(150);
+	interfaceUnderTest.update();
+	EXPECT_FALSE(TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit);
+	EXPECT_EQ(0, interfaceUnderTest.get_number_received_guidance_system_command_sources());
+
+	// One millisecond inside the timeout it is parsed, and the record keeps its receive time
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+	time_source.simulate_delay_ms(149);
+	interfaceUnderTest.update();
+	EXPECT_TRUE(TestGuidanceInterface::wasGuidanceSystemCommandCallbackHit);
+	EXPECT_EQ(1, interfaceUnderTest.get_number_received_guidance_system_command_sources());
+
+	time_source.simulate_delay_ms(1);
+	interfaceUnderTest.update();
+	EXPECT_EQ(0, interfaceUnderTest.get_number_received_guidance_system_command_sources());
+}
+
+class GuidanceCurvatureEncodingTest : public AgIsoStackTestFixture
+{
+public:
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		testPlugin.open();
+		CANHardwareInterface::set_number_of_can_channels(1);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+		CANHardwareInterface::start(false);
+		testECU = test_helpers::claim_internal_control_function(0x44, 0, time_source);
+
+		CANMessageFrame drainedFrame = {};
+		while (!testPlugin.get_queue_empty())
+		{
+			testPlugin.read_frame(drainedFrame);
+		}
+	}
+
+	void TearDown() override
+	{
+		testPlugin.close();
+		AgIsoStackTestFixture::TearDown();
+	}
+
+	std::uint16_t read_encoded_curvature()
+	{
+		CANMessageFrame testFrame = {};
+		time_source.update_for_ms(5);
+		EXPECT_TRUE(testPlugin.read_frame(testFrame));
+		return static_cast<std::uint16_t>(testFrame.data[0]) | static_cast<std::uint16_t>(testFrame.data[1] << 8);
+	}
+
+	VirtualCANPlugin testPlugin;
+	std::shared_ptr<InternalControlFunction> testECU;
+};
+
+TEST_F(GuidanceCurvatureEncodingTest, CommandRoundsNegativeCurvatureToNearestBit)
+{
+	TestGuidanceInterface interfaceUnderTest(testECU, nullptr, true, false);
+	interfaceUnderTest.guidanceSystemCommandTransmitData.set_curvature(-0.1f);
+
+	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
+	EXPECT_EQ(32128, read_encoded_curvature());
+}
+
+TEST_F(GuidanceCurvatureEncodingTest, CommandRoundsJustBelowHalfBitDown)
+{
+	TestGuidanceInterface interfaceUnderTest(testECU, nullptr, true, false);
+	interfaceUnderTest.guidanceSystemCommandTransmitData.set_curvature(0.1249f);
+
+	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
+	EXPECT_EQ(32128, read_encoded_curvature());
+}
+
+TEST_F(GuidanceCurvatureEncodingTest, MachineInfoRoundsNegativeCurvatureToNearestBit)
+{
+	TestGuidanceInterface interfaceUnderTest(testECU, nullptr, false, true);
+	interfaceUnderTest.guidanceMachineInfoTransmitData.set_estimated_curvature(-0.1f);
+
+	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_machine_info());
+	EXPECT_EQ(32128, read_encoded_curvature());
+}
+
+TEST_F(GuidanceCurvatureEncodingTest, CommandClampsOwnCurvatureToMaximum)
+{
+	TestGuidanceInterface interfaceUnderTest(testECU, nullptr, true, false);
+	interfaceUnderTest.guidanceSystemCommandTransmitData.set_curvature(9000.0f);
+
+	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
+	EXPECT_EQ(64255, read_encoded_curvature());
+}
+
+TEST_F(GuidanceCurvatureEncodingTest, CommandIgnoresEstimatedCurvatureWhenClamping)
+{
+	TestGuidanceInterface interfaceUnderTest(testECU, nullptr, true, false);
+	interfaceUnderTest.guidanceMachineInfoTransmitData.set_estimated_curvature(9000.0f);
+	interfaceUnderTest.guidanceSystemCommandTransmitData.set_curvature(0.0f);
+
+	ASSERT_TRUE(interfaceUnderTest.test_wrapper_send_guidance_system_command());
+	EXPECT_EQ(32128, read_encoded_curvature());
+}
+
+TEST_F(GuidanceTest, GuidanceMessageIsSentOnAFixedGrid)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto testECU = test_helpers::claim_internal_control_function(0x48, 0, time_source);
+	testPlugin.clear_queue();
+	TestGuidanceInterface interfaceUnderTest(testECU, nullptr, false, true); // Only guidance machine info is sent periodically
+	interfaceUnderTest.initialize();
+
+	// Runs update() after the given delay and tells whether it sent a message
+	const auto sent_after_ms = [this, &interfaceUnderTest, &testPlugin](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundMessage = false;
+		time_source.simulate_delay_ms(delay_ms);
+		interfaceUnderTest.update();
+		CANHardwareInterface::update();
+		while (testPlugin.read_frame(frame, 10))
+		{
+			foundMessage = true;
+		}
+		return foundMessage;
+	};
+
+	// After a long pause, the grid starts at this message (time S)
+	EXPECT_TRUE(sent_after_ms(5000));
+	// update() runs 10 ms late, which must not move the grid: S + 100 ms
+	EXPECT_TRUE(sent_after_ms(110));
+	// Not yet due at S + 190 ms
+	EXPECT_FALSE(sent_after_ms(80));
+	// Due at S + 200 ms, not 100 ms after the late message
+	EXPECT_TRUE(sent_after_ms(10));
 }

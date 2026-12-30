@@ -161,7 +161,7 @@ namespace isobus
 		/// You should implement this function to change the designator of the object and return whether or not it was successful.
 		/// @param[in] clientControlFunction The control function which is requesting the designator change.
 		/// @param[in] objectIDToAlter The object ID of the object to change the designator of.
-		/// @param[in] designator The new designator to set for the object.
+		/// @param[in] designator The new designator to set for the object, up to 128 bytes without a terminator. It should be UTF-8, but the server doesn't check that.
 		/// @returns Whether or not the designator change was successful.
 		virtual bool change_designator(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t objectIDToAlter, const std::vector<std::uint8_t> &designator) = 0;
 
@@ -223,8 +223,19 @@ namespace isobus
 		/// @param[in] dataDescriptionIndex The data description index of the data element that was acknowledged.
 		/// @param[in] elementNumber The element number of the data element that was acknowledged.
 		/// @param[in] errorCodesFromClient The error codes that the client sent in the acknowledgement. This will be a bitfield defined by the ProcessDataAcknowledgeErrorCodes enum.
-		/// @param[in] processDataCommand The process data command that was acknowledged.
+		/// @param[in] processDataCommand The process data command that was acknowledged. A client before version 4
+		/// doesn't name the command, which arrives as ProcessDataCommands::ClientTask (0x0F).
 		virtual void on_process_data_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint8_t errorCodesFromClient, ProcessDataCommands processDataCommand) = 0;
+
+		/// @brief This function will be called by the server when a client's version information is received.
+		/// This happens when the client sends its version in response to a RequestVersion command, or
+		/// when the client spontaneously sends its version information.
+		/// @note Per the standard, version exchange is OPTIONAL in V3 (SecondEditionDraft) but the callback
+		/// will fire whenever version info is available. In V4+ (SecondPublishedEdition), version exchange
+		/// is more standardized and this callback will fire more predictably.
+		/// @param[in] clientControlFunction The control function whose version was received.
+		/// @param[in] version The Task Controller version reported by the client (see TaskControllerVersion enum).
+		virtual void on_client_version_received(std::shared_ptr<ControlFunction> clientControlFunction, std::uint8_t version) = 0;
 
 		/// @brief This function will be called by the server when a client sends a value command to the TC.
 		/// You should implement this function to do whatever you want to do when a client sends a value command.
@@ -344,6 +355,27 @@ namespace isobus
 		/// @returns Whether a task is currently active or not.
 		bool get_task_totals_active() const;
 
+		/// @brief Sets the command busy state in the TC Status message.
+		/// This should be called when the server is busy executing a device descriptor command
+		/// (ObjectPoolTransfer or ObjectPoolActivateDeactivate) to inform clients that the server
+		/// cannot accept new commands. The busy state is indicated in Bytes 5-7 of the
+		/// TC Status message (currentCommandSourceAddress, currentCommandByte).
+		/// @param[in] isBusy Whether the server is busy executing a command.
+		/// @param[in] clientAddress The CAN address of the client that sent the command (0x00 if not busy).
+		/// @param[in] commandByte The command byte being executed (0x00 if not busy).
+		void set_command_busy(bool isBusy, std::uint8_t clientAddress = 0, std::uint8_t commandByte = 0);
+
+		/// @brief Returns the version reported by a specific client.
+		/// @param[in] clientControlFunction The control function to get the version for.
+		/// @returns The Task Controller version reported by the client, or 0xFF if no version has been received yet.
+		std::uint8_t get_client_version(std::shared_ptr<ControlFunction> clientControlFunction) const;
+
+		/// @brief Requests version information from a client.
+		/// This sends a RequestVersion command to learn the client's Task Controller version.
+		/// @param[in] clientControlFunction The control function to request version information from.
+		/// @returns true if the message was sent, otherwise false.
+		bool request_client_version(std::shared_ptr<ControlFunction> clientControlFunction) const;
+
 		/// @brief Returns the language command interface used to communicate with the client which language/units are in use.
 		/// The language command is very important for the TC to function correctly, so it is recommended that you call this
 		/// function and configure the language command interface before calling initialize().
@@ -432,6 +464,7 @@ namespace isobus
 			std::uint16_t numberOfObjectPoolSegments = 0; ///< The number of object pool segments that have been sent to the client.
 			std::uint8_t reportedVersion = 0; ///< The value representing a version reported by the client.
 			bool isDDOPActive = false; ///< Whether or not the client's DDOP is active.
+			bool isVersionRequested = false; ///< Whether or not we have requested the client's version.
 		};
 
 		/// @brief Stores messages received from task controller clients for processing later.
@@ -550,18 +583,28 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_process_data_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint8_t errorBitfield, ProcessDataCommands processDataCommand) const;
 
-		/// @brief Sends a process data message to a client with a slightly shorter signature than calling send_can_message.
+		/// @brief Sends a process data message to a client, with the priority the command has in the reported version.
 		/// @param[in] clientControlFunction The control function to send the message to
 		/// @param[in] dataBuffer The data to send
 		/// @param[in] dataLength The data buffer length
-		/// @param[in] priority The priority of the message, normally 5
+		/// @returns true if the message was sent, otherwise false
+		bool send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
+		                                 const std::uint8_t *dataBuffer,
+		                                 std::uint32_t dataLength) const;
+
+		/// @brief Sends a process data message to a client with a given priority.
+		/// @param[in] clientControlFunction The control function to send the message to
+		/// @param[in] dataBuffer The data to send
+		/// @param[in] dataLength The data buffer length
+		/// @param[in] priority The priority of the message
 		/// @returns true if the message was sent, otherwise false
 		bool send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
 		                                 const std::uint8_t *dataBuffer,
 		                                 std::uint32_t dataLength,
-		                                 CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority5) const;
+		                                 CANIdentifier::CANPriority priority) const;
 
 		static constexpr std::uint32_t STATUS_MESSAGE_RATE_MS = 2000; ///< The rate at which status messages are sent to the clients in milliseconds.
+		static constexpr std::uint32_t MIN_STATUS_MESSAGE_INTERVAL_MS = 200; ///< Minimum interval between status messages in milliseconds.
 
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface used to communicate with the client which language/units are in use.
 		std::shared_ptr<InternalControlFunction> serverControlFunction; ///< The control function used to communicate with the clients.
@@ -571,7 +614,10 @@ namespace isobus
 		std::condition_variable updateWakeupCondition; ///< A condition variable you can optionally use to update the interface when messages are received
 		std::mutex messagesMutex; ///< A mutex used to protect the rxMessageQueue.
 #endif
-		std::uint32_t lastStatusMessageTimestamp_ms = 0; ///< The timestamp of the last status message sent on the bus
+		std::uint32_t lastStatusMessageTimestamp_ms = 0; ///< Where the period of the periodic status message started, which is when the last one was due
+		std::uint32_t lastStatusMessageSentTimestamp_ms = 0; ///< When the last status message was sent, for the minimum interval between two of them
+		bool statusUpdatePending = false; ///< Flag to indicate a status update should be sent after minimum interval.
+
 		const TaskControllerVersion reportedVersion; ///< The version of the TC that will be reported to the clients.
 		const std::uint8_t numberBoomsSupportedToReport; ///< The number of booms that will be reported as supported by the TC.
 		const std::uint8_t numberSectionsSupportedToReport; ///< The number of sections that will be reported as supported by the TC.
@@ -579,7 +625,7 @@ namespace isobus
 		const std::uint8_t optionsBitfieldToReport; ///< The options bitfield that will be reported as supported by the TC.
 		std::uint8_t currentStatusByte = 0; ///< The current status byte to send in the status message.
 		std::uint8_t currentCommandByte = 0; ///< The current command byte to send in the status message.
-		std::uint8_t currentCommandSourceAddress = NULL_CAN_ADDRESS; ///< The current command source address to send in the status message.
+		std::uint8_t currentCommandSourceAddress = 0x00; ///< The current command source address to send in the status message.
 		bool initialized = false; ///< Whether or not the task controller server has been initialized.
 	};
 } // namespace isobus

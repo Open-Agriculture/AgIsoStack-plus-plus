@@ -99,6 +99,9 @@ extern "C" void app_main()
 {
 	// Automatically load the desired CAN driver based on the available drivers
 	twai_general_config_t twaiConfig = TWAI_GENERAL_CONFIG_DEFAULT(GPIO_NUM_21, GPIO_NUM_22, TWAI_MODE_NORMAL);
+	// The default receive queue holds 5 frames, less than a full bus delivers in one tick. Make room for
+	// the ticks the stack gives up to lower priority tasks during a burst, like an object pool upload.
+	twaiConfig.rx_queue_len = 32;
 	twai_timing_config_t twaiTiming = TWAI_TIMING_CONFIG_250KBITS();
 	twai_filter_config_t twaiFilter = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 	std::shared_ptr<isobus::CANHardwarePlugin> canDriver = std::make_shared<isobus::TWAIPlugin>(&twaiConfig, &twaiTiming, &twaiFilter);
@@ -107,7 +110,9 @@ extern "C" void app_main()
 	isobus::CANStackLogger::set_log_level(isobus::CANStackLogger::LoggingLevel::Info); // Change this to Debug to see more information
 	isobus::CANHardwareInterface::set_number_of_can_channels(1);
 	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
-	// isobus::CANHardwareInterface::set_periodic_update_interval(10); // 10ms update period matches the default FreeRTOS tick rate of 100Hz
+	// sdkconfig.defaults sets the FreeRTOS tick rate to 250Hz, which matches the default 4ms update period.
+	// If you keep the default 100Hz tick rate instead, slow the stack down to match it:
+	// isobus::CANHardwareInterface::set_periodic_update_interval(10);
 
 	if (!isobus::CANHardwareInterface::start() || !canDriver->get_is_valid())
 	{

@@ -32,7 +32,6 @@
 *.app
 
 # Cmake
-*.cmake
 Makefile
 *.dir
 *.marks
@@ -66,3 +65,5 @@ CMakeFiles
 *.orig
 *.rej
 
+*.cmake
+!cmake/*.cmake

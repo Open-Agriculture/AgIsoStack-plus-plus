@@ -52,6 +52,11 @@ namespace isobus
 		return *data;
 	}
 
+	std::uint8_t TransportProtocolSessionBase::get_first_data_byte() const
+	{
+		return firstDataByte;
+	}
+
 	std::uint32_t TransportProtocolSessionBase::get_message_length() const
 	{
 		return totalMessageSize;
@@ -84,6 +89,11 @@ namespace isobus
 	void isobus::TransportProtocolSessionBase::update_timestamp()
 	{
 		timestamp_ms = SystemTiming::get_timestamp_ms();
+	}
+
+	void TransportProtocolSessionBase::set_first_data_byte(std::uint8_t value)
+	{
+		firstDataByte = value;
 	}
 
 	std::uint32_t TransportProtocolSessionBase::get_time_since_last_update() const

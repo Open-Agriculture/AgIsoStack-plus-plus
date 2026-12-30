@@ -95,7 +95,7 @@ namespace isobus
 			/// @param[in] deviceSoftwareVersion Software version indicating text (UTF-8)
 			/// @param[in] deviceSerialNumber Device and manufacturer-specific serial number of the Device (UTF-8)
 			/// @param[in] deviceStructureLabel This label allows the device to identify the current version of the device descriptor object pool (byte array /ascii)
-			/// @param[in] deviceLocalizationLabel Defined by the language command PGN (ascii / byte array)
+			/// @param[in] deviceLocalizationLabel Defined by the language command PGN (ascii / byte array). Byte 7 is reserved and always stored as 0xFF
 			/// @param[in] deviceExtendedStructureLabel Continuation of the Label given by Device to identify the Device descriptor Structure (byte array)
 			/// @param[in] clientIsoNAME NAME of client device as defined in ISO 11783-5
 			/// @param[in] shouldUseExtendedStructureLabel If the device should include the extended structure label during binary serialization
@@ -152,6 +152,7 @@ namespace isobus
 			std::array<std::uint8_t, 7> get_localization_label() const;
 
 			/// @brief Changes the localization label to a new value
+			/// @details Byte 7 is reserved and always stored as 0xFF.
 			/// @param[in] label The new label to set
 			void set_localization_label(std::array<std::uint8_t, 7> label);
 
@@ -263,6 +264,10 @@ namespace isobus
 			/// @brief Returns the type of the element object
 			/// @returns The type of the element object
 			Type get_type() const;
+
+			/// @brief Updates the element object type
+			/// @param[in] elementObjectType The element object tpye to set for this element
+			void set_type(Type elementObjectType);
 
 			/// @brief This function can be called to add an object as a child of this object.
 			/// @note You should only add Device or Device Element objects as children of this object

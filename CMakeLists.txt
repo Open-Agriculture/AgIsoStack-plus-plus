@@ -10,12 +10,15 @@ project(
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-include(CheckIncludeFileCXX)
+include(cmake/CheckHasStdThreads.cmake)
 
 # Make CTest available and the BUILD_TESTING option (OFF by default)
 option(BUILD_TESTING "Set to ON to enable building of tests from top level" OFF)
 include(CTest)
+option(BUILD_COVERAGE "Set to ON to build the tests with --coverage for gcovr"
+       ON)
 if(BUILD_TESTING
+   AND BUILD_COVERAGE
    AND NOT MSVC
    AND NOT APPLE)
   # Set --coverage flag for gcovr (SonarCloud)
@@ -35,12 +38,13 @@ option(
   "Set to ON to disable multi-threading, which removes the need for std::thread, std::mutex, and related libraries."
   OFF)
 
-# Disable threads if the header is not available
-check_include_file_cxx(thread HAS_STD_THREAD_HEADER)
-if(NOT HAS_STD_THREAD_HEADER)
+# Disable threads if the toolchain doesn't support them
+check_std_thread_support(STD_THREAD_SUPPORTED)
+if(NOT STD_THREAD_SUPPORTED)
   message(
     WARNING
-      "C++ <thread> header not found. Disabling CAN_STACK_DISABLE_THREADS.")
+      "C++ threading model is not supported. Setting CAN_STACK_DISABLE_THREADS to ON."
+  )
   set(CAN_STACK_DISABLE_THREADS ON)
 endif()
 
@@ -98,6 +102,13 @@ add_subdirectory("hardware_integration")
 
 option(BUILD_EXAMPLES "Set to ON to enable building of examples from top level"
        OFF)
+include(examples/common/InstallExample.cmake)
+if(BUILD_EXAMPLES AND CAN_STACK_DISABLE_THREADS)
+  message(
+    WARNING
+      "You are trying to build examples while the isobus library is configured in single-threaded mode, examples cannot be built in this mode. The current build configuration is (BUILD_EXAMPLES == ON AND CAN_STACK_DISABLE_THREADS == ON), please change the configuration."
+  )
+endif()
 if(BUILD_EXAMPLES)
   add_subdirectory("examples/transport_layer")
   add_subdirectory("examples/diagnostic_protocol")
@@ -112,6 +123,7 @@ if(BUILD_EXAMPLES)
     # Cannot build without threading as vt server is multi-threaded
     add_subdirectory("examples/virtual_terminal/iop_parser_tester")
     add_subdirectory("examples/virtual_terminal/multiple_object_pools")
+    add_subdirectory("examples/virtual_terminal/iop_load_tester")
   endif()
   add_subdirectory("examples/task_controller_client")
   add_subdirectory("examples/task_controller_server")
@@ -132,6 +144,9 @@ install(
   FILE isobusTargets.cmake
   NAMESPACE isobus::
   DESTINATION lib/cmake/isobus)
+if("CANsub" IN_LIST CAN_DRIVER)
+  set(ISOBUS_FIND_DEPENDENCIES "find_dependency(cansub)")
+endif()
 configure_file(cmake/isobusConfig.cmake.in isobusConfig.cmake @ONLY)
 
 write_basic_package_version_file(isobusConfigVersion.cmake

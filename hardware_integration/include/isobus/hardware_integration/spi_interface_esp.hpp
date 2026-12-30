@@ -14,6 +14,7 @@
 #include "isobus/hardware_integration/spi_hardware_plugin.hpp"
 
 #include "driver/spi_master.h"
+#include "freertos/FreeRTOS.h" // Must come before semphr.h
 #include "freertos/semphr.h"
 
 namespace isobus

@@ -31,7 +31,7 @@ namespace isobus
 		explicit VirtualTerminalClientStateTracker(std::shared_ptr<ControlFunction> client);
 
 		/// @brief The destructor.
-		~VirtualTerminalClientStateTracker();
+		virtual ~VirtualTerminalClientStateTracker();
 
 		/// @brief Initializes the state tracker.
 		void initialize();
@@ -40,6 +40,20 @@ namespace isobus
 		void terminate();
 
 		//! TODO: void initialize_with_defaults(ObjectPool &objectPool);
+
+		/// @brief Adds a container hidden/shown to track.
+		/// @param[in] objectId The object id of the container to track.
+		/// @param[in] initialValue The initial value of the container shown to track.
+		void add_tracked_container_shown(std::uint16_t objectId, bool initialValue = false);
+
+		/// @brief Removes a container from tracking.
+		/// @param[in] objectId The object id of the container to remove from tracking.
+		void remove_tracked_container_shown(std::uint16_t objectId);
+
+		/// @brief Gets the current container shown state of a tracked object.
+		/// @param[in] objectId The object id of the container to get.
+		/// @return The current container shown state of the tracked object.
+		bool get_container_shown(std::uint16_t objectId) const;
 
 		/// @brief Adds a numeric value to track.
 		/// @param[in] objectId The object id of the numeric value to track.
@@ -126,7 +140,7 @@ namespace isobus
 		std::shared_ptr<ControlFunction> client; ///< The control function of the virtual terminal client to track.
 		std::shared_ptr<ControlFunction> server; ///< The control function of the server the client is connected to.
 
-		//! TODO: std::map<std::uint16_t, bool> shownStates; ///< Holds the 'hide/show' state of tracked objects.
+		std::map<std::uint16_t, bool> shownStates; ///< Holds the 'hide/show' state of tracked objects.
 		//! TODO: std::map<std::uint16_t, bool> enabledStates; ///< Holds the 'enable/disable' state of tracked objects.
 		//! TODO: std::map<std::uint16_t, bool> selectedStates; ///< Holds the 'selected for input' state of tracked objects.
 		//! TODO: add current audio signal state
@@ -143,7 +157,7 @@ namespace isobus
 		std::uint16_t activeDataOrAlarmMask = NULL_OBJECT_ID; ///< Holds the data/alarm mask currently visible on the server for this client.
 		std::deque<std::uint16_t> dataAndAlarmMaskHistory; ///< Holds the history of data/alarm masks that were active on the server for this client.
 		std::size_t maxDataAndAlarmMaskHistorySize = 100; ///< Holds the maximum size of the data/alarm mask history.
-		std::uint8_t activeWorkingSetAddress = NULL_CAN_ADDRESS; ///< Holds the address of the control function that currently has
+		std::uint8_t activeWorkingSetAddress = NULL_CAN_ADDRESS; ///< Holds the address of the working set master that is active on the server.
 		std::map<std::uint16_t, std::uint16_t> softKeyMasks; ///< Holds the data/alarms masks with their associated soft keys masks for tracked objects.
 		std::map<std::uint16_t, std::map<std::uint8_t, std::uint32_t>> attributeStates; ///< Holds the 'attribute' state of tracked objects.
 		//! TODO: std::map<std::uint16_t, std::uint8_t> alarmMaskPrioritiesStates; ///< Holds the 'alarm mask priority' state of tracked objects.
@@ -169,7 +183,7 @@ namespace isobus
 		/// @param[in] message The message to process.
 		void process_status_message(const CANMessage &message);
 
-		/// @brief Processes a VT->ECU message received by any client, sent from the connected server.
+		/// @brief Processes a VT->ECU message sent from the connected server to the tracked client.
 		/// @param[in] message The message to process.
 		void process_message_from_connected_server(const CANMessage &message);
 

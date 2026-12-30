@@ -50,6 +50,60 @@ namespace isobus
 		state = value;
 	}
 
+	void InternalControlFunction::complete_new_address_claim()
+	{
+		addressClaimTimestamp_ms = SystemTiming::get_timestamp_ms();
+		hasClaimedNewAddress = true;
+		set_current_state(State::AddressClaimingComplete);
+	}
+
+	bool InternalControlFunction::is_in_post_claim_quiet_period() const
+	{
+		constexpr std::uint8_t FIRST_SELF_CONFIGURABLE_ADDRESS = 128;
+		constexpr std::uint8_t LAST_SELF_CONFIGURABLE_ADDRESS = 247;
+		const std::uint8_t currentAddress = get_address();
+
+		return hasClaimedNewAddress &&
+		  holds_address() &&
+		  (currentAddress >= FIRST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (currentAddress <= LAST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (!SystemTiming::time_expired_ms(addressClaimTimestamp_ms, POST_CLAIM_QUIET_PERIOD_MS));
+	}
+
+	bool InternalControlFunction::holds_address() const
+	{
+		const State state = get_current_state();
+		return (State::AddressClaimingComplete == state) || (State::SendReclaimAddressOnRequest == state);
+	}
+
+	std::uint8_t InternalControlFunction::get_end_arbitration_address_for_industry_group(NAME::IndustryGroup industryGroup)
+	{
+		// Search the range of available dynamic addresses based on industry group
+		// Ref: https://www.isobus.net/isobus/sourceAddress
+		std::uint8_t endAddress = ARBITRATION_STARTING_ADDRESS;
+		switch (static_cast<NAME::IndustryGroup>(industryGroup))
+		{
+			case NAME::IndustryGroup::Global:
+				endAddress = 247;
+				break;
+			case NAME::IndustryGroup::OnHighwayEquipment:
+				endAddress = 158;
+				break;
+			case NAME::IndustryGroup::AgriculturalAndForestryEquipment:
+				endAddress = 235;
+				break;
+			case NAME::IndustryGroup::ConstructionEquipment:
+			case NAME::IndustryGroup::Marine:
+			case NAME::IndustryGroup::IndustrialOrProcessControl:
+				endAddress = 207;
+				break;
+
+			default:
+				break;
+		}
+		return endAddress;
+	}
+
 	void InternalControlFunction::process_rx_message_for_address_claiming(const CANMessage &message)
 	{
 		if (message.get_can_port_index() != canPortIndex)
@@ -61,9 +115,9 @@ namespace isobus
 		{
 			case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest):
 			{
-				std::uint32_t requestedPGN = message.get_uint24_at(0);
-
-				if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == requestedPGN) &&
+				// The requested PGN is in the first 3 bytes (ISO 11783-3), so a shorter request is ignored
+				if ((message.get_data_length() >= 3) &&
+				    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == message.get_uint24_at(0)) &&
 				    ((CANIdentifier::GLOBAL_ADDRESS == message.get_identifier().get_destination_address()) ||
 				     ((get_address_valid()) &&
 				      (get_address() == message.get_identifier().get_destination_address()))) &&
@@ -140,24 +194,26 @@ namespace isobus
 						// Our address is free. This is the best outcome. Claim it.
 						set_current_state(State::SendPreferredAddressClaim);
 					}
-					else if (get_NAME().get_arbitrary_address_capable())
-					{
-						// Our address is not free, but we can tolerate an arbitrary address
-						set_current_state(State::SendArbitraryAddressClaim);
-					}
-					else if ((!get_NAME().get_arbitrary_address_capable()) &&
-					         (nullptr != deviceAtOurPreferredAddress) &&
+					else if ((nullptr != deviceAtOurPreferredAddress) &&
 					         (deviceAtOurPreferredAddress->get_NAME().get_full_name() > get_NAME().get_full_name()))
 					{
-						// Our address is not free, we cannot be at an arbitrary address, but address is contendable
+						// The device at our preferred address loses contention to us. This is the second best outcome, as we get our preferred address.
+						// It is possible for this to cause issues with some devices that don't properly implement address claiming, especially
+						// low quality J1939 devices. If you experience issues with devices that don't properly implement address claiming,
+						// you may want to set your preferred address to NULL_CAN_ADDRESS and allow for arbitrary address claiming instead.
 						set_current_state(State::ContendForPreferredAddress);
+					}
+					else if (get_NAME().get_arbitrary_address_capable())
+					{
+						// Our address is not free, and we lose contention, but we can tolerate an arbitrary address
+						set_current_state(State::SendArbitraryAddressClaim);
 					}
 					else
 					{
 						// Can't claim because we cannot tolerate an arbitrary address, and the CF at that spot wins contention
 						set_current_state(State::UnableToClaim);
-						LOG_ERROR("[AC]: Internal control function %016llx failed to claim its preferred address %u on channel %u, as it cannot tolerate for an arbitrary address and there is already a CF at the preferred address that wins contention.",
-						          get_NAME().get_full_name(),
+						LOG_ERROR("[AC]: Internal control function %s failed to claim its preferred address %u on channel %u, as it cannot tolerate for an arbitrary address and there is already a CF at the preferred address that wins contention.",
+						          NAMEHexString(get_NAME().get_full_name()).c_str(),
 						          preferredAddress,
 						          get_can_port());
 						send_cannot_claim_source_address();
@@ -170,12 +226,12 @@ namespace isobus
 			{
 				if (send_address_claim(preferredAddress))
 				{
-					LOG_DEBUG("[AC]: Internal control function %016llx has claimed address %u on channel %u",
-					          get_NAME().get_full_name(),
+					LOG_DEBUG("[AC]: Internal control function %s has claimed address %u on channel %u",
+					          NAMEHexString(get_NAME().get_full_name()).c_str(),
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{
@@ -186,61 +242,44 @@ namespace isobus
 
 			case State::SendArbitraryAddressClaim:
 			{
-				// Search the range of available dynamic addresses based on industry group
-				// Ref: https://www.isobus.net/isobus/sourceAddress
-				static constexpr std::uint8_t START_ADDRESS = 128;
-				std::uint8_t endAddress = START_ADDRESS;
-				switch (static_cast<NAME::IndustryGroup>(get_NAME().get_industry_group()))
-				{
-					case NAME::IndustryGroup::Global:
-						endAddress = 247;
-						break;
-					case NAME::IndustryGroup::OnHighwayEquipment:
-						endAddress = 158;
-						break;
-					case NAME::IndustryGroup::AgriculturalAndForestryEquipment:
-						endAddress = 235;
-						break;
-					case NAME::IndustryGroup::ConstructionEquipment:
-					case NAME::IndustryGroup::Marine:
-					case NAME::IndustryGroup::IndustrialOrProcessControl:
-						endAddress = 207;
-						break;
+				const std::uint8_t endAddress = get_end_arbitration_address_for_industry_group(static_cast<NAME::IndustryGroup>(get_NAME().get_industry_group()));
 
-					default:
-						break;
-				}
+				bool freeAddressFound = false;
 
-				for (std::uint8_t i = START_ADDRESS; i <= endAddress; i++)
+				for (std::uint8_t i = ARBITRATION_STARTING_ADDRESS; (i <= endAddress) && (!freeAddressFound); i++)
 				{
-					if ((nullptr == CANNetworkManager::CANNetwork.get_control_function(get_can_port(), i)) && (send_address_claim(i)))
+					freeAddressFound = (nullptr == CANNetworkManager::CANNetwork.get_control_function(get_can_port(), i));
+					if (freeAddressFound && send_address_claim(i))
 					{
 						hasClaimedAddress = true;
 
 						if (NULL_CAN_ADDRESS == get_preferred_address())
 						{
 							preferredAddress = i;
-							LOG_DEBUG("[AC]: Internal control function %016llx has arbitrarily claimed address %u on channel %u",
-							          get_NAME().get_full_name(),
+							LOG_DEBUG("[AC]: Internal control function %s has arbitrarily claimed address %u on channel %u",
+							          NAMEHexString(get_NAME().get_full_name()).c_str(),
 							          i,
 							          get_can_port());
 						}
 						else
 						{
-							LOG_DEBUG("[AC]: Internal control function %016llx could not use the preferred address, but has arbitrarily claimed address %u on channel %u",
-							          get_NAME().get_full_name(),
+							LOG_DEBUG("[AC]: Internal control function %s could not use the preferred address, but has arbitrarily claimed address %u on channel %u",
+							          NAMEHexString(get_NAME().get_full_name()).c_str(),
 							          i,
 							          get_can_port());
 						}
-						set_current_state(State::AddressClaimingComplete);
-						break;
+						complete_new_address_claim();
+					}
+					else if (freeAddressFound)
+					{
+						set_current_state(State::None);
 					}
 				}
 
-				if (!hasClaimedAddress)
+				if (!freeAddressFound)
 				{
-					LOG_CRITICAL("[AC]: Internal control function %016llx failed to claim an address on channel %u",
-					             get_NAME().get_full_name(),
+					LOG_CRITICAL("[AC]: Internal control function %s failed to claim an address on channel %u",
+					             NAMEHexString(get_NAME().get_full_name()).c_str(),
 					             get_can_port());
 
 					set_current_state(State::UnableToClaim);
@@ -263,12 +302,12 @@ namespace isobus
 			{
 				if (send_address_claim(preferredAddress))
 				{
-					LOG_DEBUG("[AC]: Internal control function %016llx has won address contention and claimed address %u on channel %u",
-					          get_NAME().get_full_name(),
+					LOG_DEBUG("[AC]: Internal control function %s has won address contention and claimed address %u on channel %u",
+					          NAMEHexString(get_NAME().get_full_name()).c_str(),
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{
@@ -354,40 +393,36 @@ namespace isobus
 
 	void InternalControlFunction::process_commanded_address(std::uint8_t commandedAddress)
 	{
-		if (State::AddressClaimingComplete == get_current_state())
+		if (State::AddressClaimingComplete != get_current_state())
 		{
-			if (!controlFunctionNAME.get_arbitrary_address_capable())
-			{
-				LOG_ERROR("[AC]: Our address was commanded to a new value, but our ISO NAME doesn't support changing our address.");
-			}
-			else
-			{
-				std::shared_ptr<ControlFunction> deviceAtOurPreferredAddress = CANNetworkManager::CANNetwork.get_control_function(canPortIndex, commandedAddress);
-				preferredAddress = commandedAddress;
-
-				if (nullptr == deviceAtOurPreferredAddress)
-				{
-					// Commanded address is free. We'll claim it.
-					set_current_state(State::SendPreferredAddressClaim);
-					LOG_INFO("[AC]: Our address was commanded to a new value of %u", commandedAddress);
-				}
-				else if (deviceAtOurPreferredAddress->get_NAME().get_full_name() < controlFunctionNAME.get_full_name())
-				{
-					// We can steal the address of the device at our commanded address and force it to move
-					set_current_state(State::SendArbitraryAddressClaim);
-					LOG_INFO("[AC]: Our address was commanded to a new value of %u, and an ECU at the target address is being evicted.", commandedAddress);
-				}
-				else
-				{
-					// We can't steal the address of the device at our commanded address, so we'll just ignore the command
-					// and log an error.
-					LOG_ERROR("[AC]: Our address was commanded to a new value of %u, but we cannot move to the target address.", commandedAddress);
-				}
-			}
+			LOG_WARNING("[AC]: Our address was commanded to a new value, but we are not in a state to change our address.");
+		}
+		else if (commandedAddress >= NULL_CAN_ADDRESS)
+		{
+			LOG_WARNING("[AC]: Ignoring a commanded address of %u, which is not a valid address.", commandedAddress);
+			set_current_state(State::SendReclaimAddressOnRequest);
+		}
+		else if (!controlFunctionNAME.get_arbitrary_address_capable())
+		{
+			LOG_ERROR("[AC]: Our address was commanded to a new value, but our ISO NAME doesn't support changing our address.");
+			set_current_state(State::SendReclaimAddressOnRequest);
 		}
 		else
 		{
-			LOG_WARNING("[AC]: Our address was commanded to a new value, but we are not in a state to change our address.");
+			std::shared_ptr<ControlFunction> deviceAtCommandedAddress = CANNetworkManager::CANNetwork.get_control_function(canPortIndex, commandedAddress);
+
+			if ((nullptr != deviceAtCommandedAddress) &&
+			    (deviceAtCommandedAddress->get_NAME().get_full_name() < controlFunctionNAME.get_full_name()))
+			{
+				LOG_ERROR("[AC]: Our address was commanded to a new value of %u, but we cannot move to the target address.", commandedAddress);
+				set_current_state(State::SendReclaimAddressOnRequest);
+			}
+			else
+			{
+				preferredAddress = commandedAddress;
+				set_current_state(State::SendPreferredAddressClaim);
+				LOG_INFO("[AC]: Our address was commanded to a new value of %u", commandedAddress);
+			}
 		}
 	}
 

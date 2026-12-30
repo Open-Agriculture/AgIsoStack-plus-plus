@@ -14,6 +14,8 @@
 #include "isobus/isobus/can_message.hpp"
 #include "isobus/isobus/can_message_data.hpp"
 
+#include <atomic>
+
 namespace isobus
 {
 	/// @brief An object to keep track of session information internally
@@ -79,6 +81,11 @@ namespace isobus
 		/// @return The data buffer for the session
 		CANMessageData &get_data() const;
 
+		/// @brief Get the first byte of a received message, which many ISOBUS messages use as a function code.
+		/// Unlike get_data(), this can be called from any thread while the session runs.
+		/// @return The first byte once the first data packet has been received, otherwise 0
+		std::uint8_t get_first_data_byte() const;
+
 		/// @brief Get the total number of bytes that will be sent or received in this session
 		/// @return The length of the message in number of bytes
 		std::uint32_t get_message_length() const;
@@ -107,6 +114,10 @@ namespace isobus
 		/// @brief Update the timestamp of the session
 		void update_timestamp();
 
+		/// @brief Records the first byte of a received message, for get_first_data_byte()
+		/// @param[in] value The first byte of the message
+		void set_first_data_byte(std::uint8_t value);
+
 		/// @brief Get the time that has passed since the last update of the timestamp
 		/// @return The duration in milliseconds
 		std::uint32_t get_time_since_last_update() const;
@@ -121,7 +132,8 @@ namespace isobus
 		std::unique_ptr<CANMessageData> data; ///< The data buffer for the message
 		std::shared_ptr<ControlFunction> source; ///< The source control function
 		std::shared_ptr<ControlFunction> destination; ///< The destination control function
-		std::uint32_t timestamp_ms = 0; ///< A timestamp used to track session timeouts
+		std::atomic<std::uint32_t> timestamp_ms{ 0 }; ///< A timestamp used to track session timeouts
+		std::atomic<std::uint8_t> firstDataByte{ 0 }; ///< The first byte of a received message, kept apart from the data buffer so other threads can read it
 
 		std::uint32_t totalMessageSize; ///< The total size of the message in bytes (the maximum size of a message is from ETP and can fit in an uint32_t)
 
