@@ -765,7 +765,7 @@ namespace isobus
 				const auto known = std::find_if(animationTimers.begin(), animationTimers.end(), [&animation](const AnimationTimer &timer) {
 					return timer.animation.lock() == animation;
 				});
-				timers.push_back((animationTimers.end() == known) ? AnimationTimer{ workingSet, animation, 0, false } : *known);
+				timers.push_back((animationTimers.end() == known) ? AnimationTimer{ workingSet, animation, 0, SystemTiming::get_timestamp_ms() - ANIMATION_VISIBILITY_INTERVAL_MS, false, false } : *known);
 			}
 		}
 		animationTimers.erase(std::remove_if(animationTimers.begin(), animationTimers.end(), [&workingSet](const AnimationTimer &timer) {
@@ -782,6 +782,7 @@ namespace isobus
 			if (timer.animation.lock() == animation)
 			{
 				timer.stepTimestamp_ms = SystemTiming::get_timestamp_ms();
+				timer.isRestarted = true;
 			}
 		}
 	}
@@ -807,29 +808,36 @@ namespace isobus
 			if ((nullptr == workingSet) || (nullptr == animation) || (!animation->get_enabled()) || (0 == animation->get_refresh_interval()))
 			{
 				timer.running = false;
-			}
-			else if (!SystemTiming::time_expired_ms(timer.stepTimestamp_ms, timer.running ? animation->get_refresh_interval() : ANIMATION_VISIBILITY_INTERVAL_MS))
-			{
-				// Looking for the animation in the mask takes time, so it is only done when it matters
-			}
-			else if (!get_is_animation_visible(workingSet, animation->get_id()))
-			{
-				// The timer is suspended while the animation is not visible (ISO 11783-6:2018 B.25)
-				timer.running = false;
-				timer.stepTimestamp_ms = SystemTiming::get_timestamp_ms();
-			}
-			else if (!timer.running)
-			{
-				timer.running = true;
-				timer.stepTimestamp_ms = SystemTiming::get_timestamp_ms();
+				timer.isRestarted = false;
 			}
 			else
 			{
-				// On a fixed grid, unless a step comes so late that the next one would follow at once
-				timer.stepTimestamp_ms = SystemTiming::get_next_period_start_ms(timer.stepTimestamp_ms, animation->get_refresh_interval(), animation->get_refresh_interval() / 2);
-				if (animation->advance())
+				const bool isRestarted = timer.isRestarted;
+				const bool isStepDue = timer.running && SystemTiming::time_expired_ms(timer.stepTimestamp_ms, animation->get_refresh_interval());
+
+				// Looking for the animation in the mask takes time, so it is not done at every update
+				if (isRestarted || isStepDue || SystemTiming::time_expired_ms(timer.visibilityTimestamp_ms, ANIMATION_VISIBILITY_INTERVAL_MS))
 				{
-					advanced.emplace_back(workingSet, animation->get_id());
+					const bool wasRunning = timer.running;
+					timer.isRestarted = false;
+					timer.visibilityTimestamp_ms = SystemTiming::get_timestamp_ms();
+					// The timer is suspended while the animation is not visible (ISO 11783-6:2018 B.25)
+					timer.running = get_is_animation_visible(workingSet, animation->get_id());
+
+					if (timer.running && (!wasRunning) && (!isRestarted))
+					{
+						timer.stepTimestamp_ms = SystemTiming::get_timestamp_ms();
+					}
+				}
+
+				if (timer.running && isStepDue)
+				{
+					// On a fixed grid, unless a step comes so late that the next one would follow at once
+					timer.stepTimestamp_ms = SystemTiming::get_next_period_start_ms(timer.stepTimestamp_ms, animation->get_refresh_interval(), animation->get_refresh_interval() / 2);
+					if (animation->advance())
+					{
+						advanced.emplace_back(workingSet, animation->get_id());
+					}
 				}
 			}
 		}

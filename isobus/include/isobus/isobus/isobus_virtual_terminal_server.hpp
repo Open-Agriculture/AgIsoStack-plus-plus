@@ -1639,7 +1639,9 @@ namespace isobus
 			std::weak_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the animation
 			std::weak_ptr<Animation> animation; ///< The animation, expired when the pool was deleted or the object replaced
 			std::uint32_t stepTimestamp_ms; ///< When the current refresh interval started
+			std::uint32_t visibilityTimestamp_ms; ///< When the animation was last looked for on the mask
 			bool running; ///< False while the timer is suspended, the interval starts again when the animation can run
+			bool isRestarted; ///< The interval was started by a command, so the next update checks if the animation is visible
 		};
 
 		/// @brief Sets up the timers of the Animation objects of a working set after its pool was parsed
@@ -1653,7 +1655,7 @@ namespace isobus
 		/// @brief Advances the visible animations whose refresh interval has expired
 		void advance_animations();
 
-		static constexpr std::uint32_t ANIMATION_VISIBILITY_INTERVAL_MS = 100; ///< How often a suspended animation is checked for being visible
+		static constexpr std::uint32_t ANIMATION_VISIBILITY_INTERVAL_MS = 100; ///< How often an animation is checked for being visible
 		static constexpr std::uint32_t ANIMATION_CHECK_INTERVAL_MS = 20; ///< The shortest time between two checks of the animations
 		std::vector<AnimationTimer> animationTimers; ///< The timers of the Animation objects of all working sets
 		std::uint32_t animationCheckTimestamp_ms = 0; ///< When the animations were last checked

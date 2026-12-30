@@ -6008,6 +6008,36 @@ TEST_F(VirtualTerminalServerAnimationTest, IsSuspendedInAHiddenContainer)
 	EXPECT_EQ((std::vector<int>{ 2, 3 }), values_after_steps(2));
 }
 
+TEST_F(VirtualTerminalServerAnimationTest, EnablingStartsTheIntervalAtOnce)
+{
+	upload(LOOP, 1, false);
+
+	run_for(500);
+	EXPECT_EQ(0x00, error_of({ 0xA1, 0x32, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+	const int value = animation->get_value();
+	run_for(160);
+	EXPECT_EQ(value, animation->get_value());
+	run_for(60);
+	EXPECT_EQ(value + 1, animation->get_value());
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, IsSuspendedWhileHiddenForLessThanItsInterval)
+{
+	upload(LOOP);
+	const auto container = std::static_pointer_cast<Container>(object(60));
+	EXPECT_EQ(0x00, error_of({ 0xAF, 0x32, 0x00, 0x03, 0xE8, 0x03, 0x00, 0x00 }, 4)); // Refresh interval 1000 ms
+	ASSERT_EQ(1000, animation->get_refresh_interval());
+
+	run_for(200);
+	container->set_hidden(true);
+	run_for(600);
+	container->set_hidden(false);
+	run_for(800);
+	EXPECT_EQ(1, animation->get_value());
+	run_for(400);
+	EXPECT_EQ(2, animation->get_value());
+}
+
 TEST_F(VirtualTerminalServerAnimationTest, ChangingTheValueRestartsTheInterval)
 {
 	upload(LOOP);
