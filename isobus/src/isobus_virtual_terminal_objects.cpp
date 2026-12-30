@@ -301,6 +301,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					{
 						// Valid Objects
@@ -443,6 +444,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -625,6 +627,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -855,6 +858,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -1080,6 +1084,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::Macro:
@@ -1463,6 +1468,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::Macro:
@@ -7408,7 +7414,7 @@ namespace isobus
 		externalObjectID = id;
 	}
 
-	const std::array<std::uint8_t, 28> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
+	const std::array<std::uint8_t, 29> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
 		static_cast<std::uint8_t>(Command::HideShowObject),
 		static_cast<std::uint8_t>(Command::EnableDisableObject),
 		static_cast<std::uint8_t>(Command::SelectInputObject),
@@ -7436,7 +7442,8 @@ namespace isobus
 		static_cast<std::uint8_t>(Command::ChangePolygonScale),
 		static_cast<std::uint8_t>(Command::GraphicsContextCommand),
 		static_cast<std::uint8_t>(Command::SelectColourMap),
-		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro)
+		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro),
+		static_cast<std::uint8_t>(Command::SelectActiveWorkingSet)
 	};
 
 	VirtualTerminalObjectType Macro::get_object_type() const
@@ -9472,7 +9479,7 @@ namespace isobus
 		return scaleType;
 	}
 
-	bool ScaledGraphicObject::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	bool ScaledGraphicObject::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
@@ -9499,6 +9506,29 @@ namespace isobus
 			case AttributeName::Options:
 				optionsBitfield = static_cast<std::uint8_t>(rawAttributeData & 0xFF);
 				return true;
+
+			case AttributeName::Value:
+			{
+				const auto newGraphicID = static_cast<std::uint16_t>(rawAttributeData);
+
+				// The value is NULL or the ID of a graphic or an Object Pointer (ISO 11783-6 Table B.76)
+				if (NULL_OBJECT_ID != newGraphicID)
+				{
+					const auto graphic = get_object_by_id(newGraphicID, objectPool);
+
+					if ((nullptr == graphic) ||
+					    ((VirtualTerminalObjectType::PictureGraphic != graphic->get_object_type()) &&
+					     (VirtualTerminalObjectType::GraphicData != graphic->get_object_type()) &&
+					     (VirtualTerminalObjectType::ObjectPointer != graphic->get_object_type())))
+					{
+						returnedError = AttributeError::InvalidValue;
+						return false;
+					}
+				}
+				graphicID = newGraphicID;
+				return true;
+			}
+
 			default:
 				returnedError = AttributeError::InvalidAttributeID;
 				return false;
@@ -9525,18 +9555,15 @@ namespace isobus
 			// another Object Pointer object, or the NULL object.
 			auto object = get_object_by_id(graphicID, objectPool);
 
-			if (object && (VirtualTerminalObjectType::ObjectPointer == object->get_object_type()))
+			// Pointers that form a circle lead to no graphic, so the number of steps is limited to the size of the pool
+			for (std::size_t i = 0; (i < objectPool.size()) && object && (VirtualTerminalObjectType::ObjectPointer == object->get_object_type()); i++)
 			{
-				auto objectPointer = std::static_pointer_cast<ObjectPointer>(object);
-				if (NULL_OBJECT_ID != objectPointer->get_value())
+				const std::uint16_t target = std::static_pointer_cast<ObjectPointer>(object)->get_value();
+				object = (NULL_OBJECT_ID == target) ? nullptr : get_object_by_id(target, objectPool);
+
+				if ((NULL_OBJECT_ID != target) && (nullptr == object))
 				{
-					object = get_object_by_id(objectPointer->get_value(), objectPool);
-					if (object &&
-					    (VirtualTerminalObjectType::PictureGraphic != object->get_object_type()) &&
-					    (VirtualTerminalObjectType::GraphicData != object->get_object_type()))
-					{
-						return false;
-					}
+					return false; // The pointer leads to an object that doesn't exist
 				}
 			}
 

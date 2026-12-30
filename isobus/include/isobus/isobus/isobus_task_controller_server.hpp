@@ -161,7 +161,7 @@ namespace isobus
 		/// You should implement this function to change the designator of the object and return whether or not it was successful.
 		/// @param[in] clientControlFunction The control function which is requesting the designator change.
 		/// @param[in] objectIDToAlter The object ID of the object to change the designator of.
-		/// @param[in] designator The new designator to set for the object.
+		/// @param[in] designator The new designator to set for the object, up to 128 bytes without a terminator. It should be UTF-8, but the server doesn't check that.
 		/// @returns Whether or not the designator change was successful.
 		virtual bool change_designator(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t objectIDToAlter, const std::vector<std::uint8_t> &designator) = 0;
 
@@ -223,7 +223,8 @@ namespace isobus
 		/// @param[in] dataDescriptionIndex The data description index of the data element that was acknowledged.
 		/// @param[in] elementNumber The element number of the data element that was acknowledged.
 		/// @param[in] errorCodesFromClient The error codes that the client sent in the acknowledgement. This will be a bitfield defined by the ProcessDataAcknowledgeErrorCodes enum.
-		/// @param[in] processDataCommand The process data command that was acknowledged.
+		/// @param[in] processDataCommand The process data command that was acknowledged. A client before version 4
+		/// doesn't name the command, which arrives as ProcessDataCommands::ClientTask (0x0F).
 		virtual void on_process_data_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint8_t errorCodesFromClient, ProcessDataCommands processDataCommand) = 0;
 
 		/// @brief This function will be called by the server when a client's version information is received.
