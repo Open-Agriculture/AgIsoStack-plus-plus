@@ -4805,6 +4805,7 @@ namespace isobus
 			case VirtualTerminalObjectType::OutputLinearBarGraph:
 			case VirtualTerminalObjectType::OutputArchedBarGraph:
 			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
 			case VirtualTerminalObjectType::Animation:
 			case VirtualTerminalObjectType::AuxiliaryFunctionType1:
 			case VirtualTerminalObjectType::AuxiliaryInputType1:
@@ -5137,6 +5138,7 @@ namespace isobus
 
 			case VirtualTerminalObjectType::OutputList:
 			case VirtualTerminalObjectType::ExternalReferenceNAME:
+			case VirtualTerminalObjectType::ScaledGraphic:
 			{
 				retVal = 12;
 			}
@@ -5254,6 +5256,7 @@ namespace isobus
 			case VirtualTerminalObjectType::Macro:
 			case VirtualTerminalObjectType::ColourMap:
 			case VirtualTerminalObjectType::ObjectLabelRefrenceList:
+			case VirtualTerminalObjectType::WorkingSetSpecialControls:
 			{
 				retVal = 5;
 			}
@@ -5263,6 +5266,7 @@ namespace isobus
 			case VirtualTerminalObjectType::LineAttributes:
 			case VirtualTerminalObjectType::FillAttributes:
 			case VirtualTerminalObjectType::DataMask:
+			case VirtualTerminalObjectType::GraphicData:
 			{
 				retVal = 8;
 			}
@@ -5277,6 +5281,7 @@ namespace isobus
 			case VirtualTerminalObjectType::AuxiliaryFunctionType1:
 			case VirtualTerminalObjectType::AuxiliaryFunctionType2:
 			case VirtualTerminalObjectType::AuxiliaryInputType2:
+			case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
 			{
 				retVal = 6;
 			}
@@ -5562,6 +5567,31 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::WorkingSetSpecialControls:
+			{
+				const std::uint32_t numberOfBytesToFollow = (static_cast<std::uint16_t>(buffer[3]) | (static_cast<std::uint16_t>(buffer[4]) << 8));
+				retVal += numberOfBytesToFollow;
+			}
+			break;
+
+			case VirtualTerminalObjectType::GraphicData:
+			{
+				const std::uint32_t sizeOfRawData = (static_cast<std::uint32_t>(buffer[4]) |
+				                                     (static_cast<std::uint32_t>(buffer[5]) << 8) |
+				                                     (static_cast<std::uint32_t>(buffer[6]) << 16) |
+				                                     (static_cast<std::uint32_t>(buffer[7]) << 24));
+				// Capped, so that a huge length can't wrap the sum back under bufferLength
+				retVal += std::min(sizeOfRawData, bufferLength);
+			}
+			break;
+
+			case VirtualTerminalObjectType::ScaledGraphic:
+			{
+				const std::uint32_t sizeOfMacros = (buffer[11] * 2);
+				retVal += sizeOfMacros;
+			}
+			break;
+
 			case VirtualTerminalObjectType::WindowMask:
 			{
 				const std::uint32_t sizeOfReferences = (buffer[14] * 2);
@@ -5682,6 +5712,7 @@ namespace isobus
 				case VirtualTerminalObjectType::OutputNumber:
 				case VirtualTerminalObjectType::OutputList:
 				case VirtualTerminalObjectType::OutputLinearBarGraph:
+				case VirtualTerminalObjectType::ScaledGraphic:
 				{
 					process_standard_object_height_and_width(buffer, scaleFactor);
 					retVal = true;

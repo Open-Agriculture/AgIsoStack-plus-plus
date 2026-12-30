@@ -1883,6 +1883,25 @@ TEST_F(VirtualTerminalTest, AutoscalingClampsSignedChildPositionsOnMasksAndButto
 	}
 }
 
+TEST_F(VirtualTerminalTest, AutoscalingResizesScaledGraphics)
+{
+	DerivedTestVTClient client(nullptr, nullptr);
+	std::vector<std::uint8_t> pool = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::GraphicData), 0x00, 0x03, 0x00, 0x00, 0x00, 0x89, 0x50, 0x4E };
+	const auto position = pool.size() + 3;
+	const std::vector<std::uint8_t> scaledGraphic = { 0x02, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ScaledGraphic), 100, 0, 50, 0, 0x03, 0x00, 0x01, 0x00, 0x00 };
+	pool.insert(pool.end(), scaledGraphic.begin(), scaledGraphic.end());
+	append_output_string(pool, 200, 80, 0xFFFF);
+	client.set_object_pool(0, &pool);
+	client.set_object_pool_scaling(0, 200, 80);
+	client.test_wrapper_set_screen(400, 80);
+	ASSERT_TRUE(client.test_wrapper_scale_object_pools());
+
+	const auto &scaled = client.test_wrapper_get_scaled_pool(0);
+	EXPECT_EQ(ValuePair(200, 100), command_values(scaled, position));
+	EXPECT_EQ(160, width_of(scaled, 200, client));
+	EXPECT_TRUE(std::equal(pool.begin(), pool.begin() + 11, scaled.begin())); // The raw data is kept
+}
+
 TEST_F(VirtualTerminalTest, AutoscalingIgnoresMissingDesignatorDimensions)
 {
 	DerivedTestVTClient client(nullptr, nullptr);
@@ -2276,6 +2295,10 @@ TEST_F(VirtualTerminalTest, ObjectMetadataTests)
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::Macro));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourMap));
 	EXPECT_EQ(34, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::GraphicsContext));
+	EXPECT_EQ(6, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::AuxiliaryControlDesignatorType2));
+	EXPECT_EQ(8, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::GraphicData));
+	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::WorkingSetSpecialControls));
+	EXPECT_EQ(12, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ScaledGraphic));
 	EXPECT_EQ(17, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::WindowMask));
 	EXPECT_EQ(10, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::KeyGroup));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ObjectLabelRefrenceList));
@@ -3319,6 +3342,24 @@ TEST_F(VirtualTerminalTest, TestNumberBytesInVariableLengthObjects)
 	std::uint8_t colourMap[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap), 0x02, 0x00, 0x00, 0x01 };
 	EXPECT_EQ(7, clientUnderTest.test_wrapper_get_number_bytes_in_object(colourMap, sizeof(colourMap)));
 
+	// Auxiliary Control Designator Type 2 Object Pointer
+	std::uint8_t auxiliaryDesignator[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::AuxiliaryControlDesignatorType2), 0x00, 0x02, 0x00 };
+	EXPECT_EQ(6, clientUnderTest.test_wrapper_get_number_bytes_in_object(auxiliaryDesignator, sizeof(auxiliaryDesignator)));
+
+	// Graphic Data with 3 raw bytes
+	std::uint8_t graphicData[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::GraphicData), 0x00, 0x03, 0x00, 0x00, 0x00, 0x89, 0x50, 0x4E };
+	EXPECT_EQ(11, clientUnderTest.test_wrapper_get_number_bytes_in_object(graphicData, sizeof(graphicData)));
+	graphicData[4] = graphicData[5] = graphicData[6] = graphicData[7] = 0xFF; // Runs past the end of the pool
+	EXPECT_EQ(0, clientUnderTest.test_wrapper_get_number_bytes_in_object(graphicData, sizeof(graphicData)));
+
+	// Working Set Special Controls with 1 language pair
+	std::uint8_t specialControls[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSetSpecialControls), 0x09, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 'e', 'n', 'U', 'S' };
+	EXPECT_EQ(14, clientUnderTest.test_wrapper_get_number_bytes_in_object(specialControls, sizeof(specialControls)));
+
+	// Scaled Graphic with 1 macro
+	std::uint8_t scaledGraphic[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ScaledGraphic), 0x64, 0x00, 0x32, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0x01, 0x01, 0x01 };
+	EXPECT_EQ(14, clientUnderTest.test_wrapper_get_number_bytes_in_object(scaledGraphic, sizeof(scaledGraphic)));
+
 	// Object Label Reference List with 1 labelled object
 	std::uint8_t labels[] = { 0x02, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList), 0x01, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF };
 	EXPECT_EQ(12, clientUnderTest.test_wrapper_get_number_bytes_in_object(labels, sizeof(labels)));
@@ -3854,6 +3895,32 @@ TEST_F(VirtualTerminalTest, GetMemoryIncludesGraphicsContexts)
 
 		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC0, 4, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), &client);
 		EXPECT_EQ(State::UploadObjectPool, client.state);
+	}
+}
+
+TEST_F(VirtualTerminalTest, GetMemoryCountsGraphicsContextsBehindEveryObjectType)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	const std::vector<std::vector<std::uint8_t>> objects = {
+		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::AuxiliaryControlDesignatorType2), 0x00, 0x02, 0x00 },
+		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::GraphicData), 0x00, 0x03, 0x00, 0x00, 0x00, 0x89, 0x50, 0x4E },
+		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::WorkingSetSpecialControls), 0x05, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 },
+		{ 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ScaledGraphic), 0x64, 0x00, 0x32, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0x01, 0x01, 0x01 }
+	};
+
+	for (const auto &object : objects)
+	{
+		SCOPED_TRACE(static_cast<int>(object[2]));
+		std::vector<std::uint8_t> pool = object;
+		append_graphics_context(pool, 500, 300, 200);
+		DerivedTestVTClient client(can.partner, can.ecu);
+		client.set_object_pool(0, pool.data(), static_cast<std::uint32_t>(pool.size()));
+		client.test_wrapper_set_vt_version(4);
+		client.test_wrapper_set_state(State::WaitForGetHardwareResponse);
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC7, 0xFF, 2, 0, 0xE0, 0x01, 0xE0, 0x01 }), &client);
+		client.update();
+		EXPECT_EQ(std::vector<std::uint32_t>{ static_cast<std::uint32_t>(pool.size()) + (300 * 200) }, requested_memory(can, time_source));
 	}
 }
 
