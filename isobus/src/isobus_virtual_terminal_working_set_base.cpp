@@ -427,6 +427,28 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::Animation:
+			{
+				const auto &animation = static_cast<const Animation &>(object);
+				set_record_value(record, recordLength, 3, 2, animation.get_width());
+				set_record_value(record, recordLength, 5, 2, animation.get_height());
+				set_record_value(record, recordLength, 7, 2, animation.get_refresh_interval());
+				set_record_value(record, recordLength, 9, 1, animation.get_value());
+				set_record_value(record, recordLength, 10, 1, animation.get_enabled());
+				set_record_value(record, recordLength, 11, 1, animation.get_first_child_index());
+				set_record_value(record, recordLength, 12, 1, animation.get_last_child_index());
+				set_record_value(record, recordLength, 13, 1, animation.get_default_child_index());
+				set_record_value(record, recordLength, 14, 1, animation.get_options());
+				if (record[15] == animation.get_number_children())
+				{
+					for (std::uint16_t i = 0; i < animation.get_number_children(); i++)
+					{
+						set_record_value(record, recordLength, 17U + (6U * i), 2, animation.get_child_id(i));
+					}
+				}
+			}
+			break;
+
 			case VirtualTerminalObjectType::OutputLine:
 			{
 				const auto &outputLine = static_cast<const OutputLine &>(object);
@@ -2073,7 +2095,50 @@ namespace isobus
 
 				case VirtualTerminalObjectType::Animation:
 				{
-					LOG_ERROR("[WS]: Animation not supported yet (todo)");
+					auto tempObject = std::make_shared<Animation>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_width(get_little_endian_uint16(iopData, 3));
+						tempObject->set_height(get_little_endian_uint16(iopData, 5));
+						tempObject->set_refresh_interval(get_little_endian_uint16(iopData, 7));
+						tempObject->set_value(iopData[9]);
+						tempObject->set_enabled(0 != iopData[10]);
+						tempObject->set_first_child_index(iopData[11]);
+						tempObject->set_last_child_index(iopData[12]);
+						tempObject->set_default_child_index(iopData[13]);
+						tempObject->set_options(iopData[14]);
+
+						const std::uint8_t numberOfItems = iopData[15];
+						const std::uint8_t numberOfMacrosToFollow = iopData[16];
+						iopData += 17;
+						iopLength -= 17;
+
+						if (iopLength >= (6U * numberOfItems))
+						{
+							for (std::uint_fast8_t i = 0; i < numberOfItems; i++)
+							{
+								tempObject->add_child(get_little_endian_uint16(iopData, 0), get_little_endian_int16(iopData, 2), get_little_endian_int16(iopData, 4));
+								iopLength -= 6;
+								iopData += 6;
+							}
+							retVal = parse_object_macro_reference(tempObject, numberOfMacrosToFollow, iopData, iopLength);
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse children for animation object " + isobus::to_string(static_cast<int>(decodedID)));
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse animation object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
