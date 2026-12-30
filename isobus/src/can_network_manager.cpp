@@ -341,31 +341,37 @@ namespace isobus
 		// destination and of the same kind: a single frame never waits for a transport session.
 		std::vector<DeferredMessage> messagesToRetry;
 		std::vector<std::tuple<std::shared_ptr<InternalControlFunction>, std::shared_ptr<ControlFunction>, bool>> waitingKeys;
+		// Once a single frame is given up, the newer ones of its PGN that wait behind it fail too. Each of them would
+		// otherwise get its own retry time, so they would pile up and go out much too late.
+		std::vector<std::tuple<std::shared_ptr<InternalControlFunction>, std::shared_ptr<ControlFunction>, std::uint32_t>> givenUpSingleFrames;
 		for (auto &message : messagesToSend)
 		{
-			const auto waitingKey = std::make_tuple(message.source, message.destination, message.data.size() > CAN_DATA_LENGTH);
-			if (waitingKeys.end() != std::find(waitingKeys.begin(), waitingKeys.end(), waitingKey))
+			const bool isSingleFrame = message.data.size() <= CAN_DATA_LENGTH;
+			const auto singleFrameKey = std::make_tuple(message.source, message.destination, message.parameterGroupNumber);
+			bool failed = isSingleFrame && (givenUpSingleFrames.end() != std::find(givenUpSingleFrames.begin(), givenUpSingleFrames.end(), singleFrameKey));
+			const auto waitingKey = std::make_tuple(message.source, message.destination, !isSingleFrame);
+			if ((!failed) && (waitingKeys.end() != std::find(waitingKeys.begin(), waitingKeys.end(), waitingKey)))
 			{
 				messagesToRetry.push_back(std::move(message));
 				continue;
 			}
 
-			bool failed = false;
-			if (!transmit_can_message(message.parameterGroupNumber,
-			                          message.data.data(),
-			                          static_cast<std::uint32_t>(message.data.size()),
-			                          message.source,
-			                          message.destination,
-			                          message.priority,
-			                          message.transmitCompleteCallback,
-			                          message.parentPointer,
-			                          nullptr))
+			if ((!failed) &&
+			    (!transmit_can_message(message.parameterGroupNumber,
+			                           message.data.data(),
+			                           static_cast<std::uint32_t>(message.data.size()),
+			                           message.source,
+			                           message.destination,
+			                           message.priority,
+			                           message.transmitCompleteCallback,
+			                           message.parentPointer,
+			                           nullptr)))
 			{
 				if (!message.source->holds_address())
 				{
 					failed = true;
 				}
-				else if ((message.data.size() > CAN_DATA_LENGTH) && has_blocking_transport_session(message))
+				else if ((!isSingleFrame) && has_blocking_transport_session(message))
 				{
 					// A BAM of the same source, or an RTS/CTS session to the same destination, is still
 					// running (ISO 11783-3): wait for it, however long it takes, and count from its end.
@@ -378,6 +384,10 @@ namespace isobus
 				else if (SystemTiming::time_expired_ms(message.firstFailedSendTimestamp_ms, DEFERRED_MESSAGE_RETRY_MS))
 				{
 					failed = true;
+					if (isSingleFrame)
+					{
+						givenUpSingleFrames.push_back(singleFrameKey);
+					}
 				}
 
 				if (!failed)
