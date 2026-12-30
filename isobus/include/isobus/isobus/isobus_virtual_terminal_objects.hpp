@@ -3912,6 +3912,174 @@ namespace isobus
 		std::uint16_t value = NULL_OBJECT_ID; ///< Object ID of the object this object points to, or the NULL Object ID if the pointer should not be drawn
 	};
 
+	/// @brief Lists the objects that one other working set may show with its External Object Pointers (ISO 11783-6:2018 B.22),
+	/// available in VT version 5 and later. The NAME identifies the working set master that may show them.
+	class ExternalObjectDefinition : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			Options = 1,
+			NAME0 = 2, ///< Bytes 1 to 4 of the NAME
+			NAME1 = 3, ///< Bytes 5 to 8 of the NAME
+
+			NumberOfAttributes = 4
+		};
+
+		/// @brief Constructor for ExternalObjectDefinition
+		ExternalObjectDefinition() = default;
+
+		/// @brief Virtual destructor for ExternalObjectDefinition
+		~ExternalObjectDefinition() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns if the object is enabled. A disabled object makes no external reference valid
+		/// @returns True if the object is enabled
+		bool get_enabled() const;
+
+		/// @brief Enables or disables the object
+		/// @param[in] isEnabled True to enable the object
+		void set_enabled(bool isEnabled);
+
+		/// @brief Returns the NAME of the working set master that this object is about
+		/// @returns The 64 bit NAME
+		std::uint64_t get_name() const;
+
+		/// @brief Sets the NAME of the working set master that this object is about
+		/// @param[in] newName The 64 bit NAME
+		void set_name(std::uint64_t newName);
+
+		/// @brief Returns the listed object IDs
+		/// @returns The object IDs, where the NULL object ID is an empty item
+		const std::vector<std::uint16_t> &get_object_ids() const;
+
+		/// @brief Adds an object ID to the list
+		/// @param[in] objectID The object ID, or the NULL object ID for an empty item
+		void add_object_id(std::uint16_t objectID);
+
+		/// @brief Changes an item of the list, for the Change List Item command
+		/// @param[in] index The index of the item
+		/// @param[in] objectID The new object ID, or the NULL object ID for an empty item
+		/// @param[in] objectPool The object pool that must contain the object
+		/// @returns True if the item was changed, false if the index is outside the list or the object does not exist
+		bool change_list_item(std::uint8_t index, std::uint16_t objectID, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool);
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 13; ///< The fewest bytes of IOP data that can represent this object
+		std::uint64_t name = 0; ///< The NAME of the working set master
+		std::vector<std::uint16_t> objectIDs; ///< The listed objects
+		bool enabled = false; ///< The Enabled option
+	};
+
+	/// @brief Identifies a working set whose objects an External Object Pointer can show (ISO 11783-6:2018 B.23),
+	/// available in VT version 5 and later. The NAME identifies its working set master.
+	class ExternalReferenceNAME : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			Options = 1,
+			NAME0 = 2, ///< Bytes 1 to 4 of the NAME
+			NAME1 = 3, ///< Bytes 5 to 8 of the NAME
+
+			NumberOfAttributes = 4
+		};
+
+		/// @brief Constructor for ExternalReferenceNAME
+		ExternalReferenceNAME() = default;
+
+		/// @brief Virtual destructor for ExternalReferenceNAME
+		~ExternalReferenceNAME() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Returns if the object is enabled. A disabled object makes no external reference valid
+		/// @returns True if the object is enabled
+		bool get_enabled() const;
+
+		/// @brief Enables or disables the object
+		/// @param[in] isEnabled True to enable the object
+		void set_enabled(bool isEnabled);
+
+		/// @brief Returns the NAME of the working set master that this object is about
+		/// @returns The 64 bit NAME
+		std::uint64_t get_name() const;
+
+		/// @brief Sets the NAME of the working set master that this object is about
+		/// @param[in] newName The 64 bit NAME
+		void set_name(std::uint64_t newName);
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 12; ///< The fewest bytes of IOP data that can represent this object
+		std::uint64_t name = 0; ///< The NAME of the working set master
+		bool enabled = false; ///< The Enabled option
+	};
+
 	/// @brief The External Object Pointer object, available in VT version 5 and later, allows a Working Set to display
 	/// objects that exist in another Working Set’s object pool
 	class ExternalObjectPointer : public VTObject

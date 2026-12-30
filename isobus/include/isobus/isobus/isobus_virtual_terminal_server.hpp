@@ -138,7 +138,8 @@ namespace isobus
 		/// @brief Checks if an object is shown on the active mask of a working set
 		/// @param[in] workingSet The working set that owns the object
 		/// @param[in] objectID The object to look for
-		/// @returns true if the object is drawn on the working set's active mask or its soft key mask, following object pointers and skipping hidden containers, otherwise false
+		/// @returns true if the object is drawn on the working set's active mask or its soft key mask, following object pointers and skipping hidden containers, otherwise false.
+		/// The other working sets are not known here, so an External Object Pointer counts as showing its default object
 		static bool is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
 
 		/// @brief Checks if a working set has locked a mask with the Lock/Unlock Mask command (ISO 11783-6:2018 F.46)
@@ -623,6 +624,44 @@ namespace isobus
 		/// thread that calls update() can hold, because update() waits for the parsing threads to end. See ~VirtualTerminalServer()
 		/// for the order to shut down in.
 		virtual void on_update_needed();
+
+		/// @brief An object of another working set that an External Object Pointer shows
+		struct ExternalObject
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the object. Its pool gives all attributes, and it gets all messages about the object
+			std::shared_ptr<VTObject> object; ///< The object, after the Object Pointers that follow directly
+			std::uint16_t definitionObjectID = NULL_OBJECT_ID; ///< The External Object Definition that allows it, sent as the parent object ID in messages about the object
+		};
+
+		/// @brief Finds the object an External Object Pointer shows (ISO 11783-6:2018 4.6.11.6)
+		/// @details If there is none, the pointer shows its default object, which is in its own object pool. The result can change with
+		/// every command to either working set and when one of them disconnects, so look it up each time the object is drawn.
+		/// The repaint event names the working set that sent the command: also redraw a mask that shows objects of that working set.
+		/// Call this from the thread that calls update(), or hold the object tree locks of the working sets passed to it
+		/// (VirtualTerminalServerManagedWorkingSet::lock_object_tree()).
+		/// @param[in] workingSet The working set that owns the pointer
+		/// @param[in] pointer The External Object Pointer
+		/// @param[in] parentType The type of the object that holds the pointer. A Soft Key Mask and a Key Group show only Keys, other parents no Keys
+		/// @param[in] workingSets The working sets to search
+		/// @param[out] externalObject The object, unchanged if there is none
+		/// @returns True if the reference is valid
+		static bool get_external_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                                const ExternalObjectPointer &pointer,
+		                                VirtualTerminalObjectType parentType,
+		                                const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets,
+		                                ExternalObject &externalObject);
+
+		/// @brief Finds the object an External Object Pointer shows, searching all working sets of this server
+		/// @details Only for the thread that calls update(), as it reads the list of working sets
+		/// @param[in] workingSet The working set that owns the pointer
+		/// @param[in] pointer The External Object Pointer
+		/// @param[in] parentType The type of the object that holds the pointer
+		/// @param[out] externalObject The object, unchanged if there is none
+		/// @returns True if the reference is valid
+		bool get_external_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                         const ExternalObjectPointer &pointer,
+		                         VirtualTerminalObjectType parentType,
+		                         ExternalObject &externalObject) const;
 
 		//-------------- Callbacks/Event driven interface ---------------------
 
@@ -1745,8 +1784,26 @@ namespace isobus
 		/// @param[in] objectId The object returned by abort_input(), nothing runs for NULL_OBJECT_ID
 		void process_esc_macros(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId);
 
-		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown on the active mask,
-		/// or replaced by the pool parse that just finished
+		/// @brief Checks if the active mask of a working set shows an object, which can belong to another working set
+		/// @param[in] maskOwner The working set whose active mask is searched
+		/// @param[in] objectOwner The working set that owns the object
+		/// @param[in] objectID The object to look for
+		/// @param[in] workingSets The working sets that External Object Pointers can reference
+		/// @returns true if the object is drawn on the active mask or its soft key mask, otherwise false
+		static bool is_shown_on_active_mask_of(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &maskOwner,
+		                                       const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &objectOwner,
+		                                       std::uint16_t objectID,
+		                                       const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets);
+
+		/// @brief Checks if an object is shown on the active mask of its working set, or on that of the active working set
+		/// through an External Object Pointer (ISO 11783-6:2018 B.24)
+		/// @param[in] workingSet The working set that owns the object
+		/// @param[in] objectID The object to look for
+		/// @returns true if the object is shown, otherwise false
+		bool is_object_shown(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const;
+
+		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown,
+		/// or replaced by the pool parse that just finished. For the active working set also for the objects of others its mask showed.
 		/// @param[in] workingSet The working set to check
 		/// @param[in] poolWasParsed True right after a pool parse, so that an object the parse replaced counts as removed
 		void notify_focus_lost_if_removed(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool poolWasParsed = false);
@@ -2124,6 +2181,10 @@ namespace isobus
 		/// so that the first rendering of the object pool already uses it. Only from VT version 6 on.
 		/// @param[in] workingSet The working set whose object pool was parsed
 		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
+		/// @brief Puts the external object references of an object pool into the reset state, after it was loaded from non-volatile memory (ISO 11783-6:2018 4.6.11.6)
+		/// @param[in] workingSet The working set
+		static void reset_external_references(VirtualTerminalServerManagedWorkingSet &workingSet);
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
