@@ -1596,10 +1596,10 @@ namespace isobus
 
 				case StateMachineState::WaitForGetMemoryInitialResponse:
 				{
-					if (SystemTiming::time_expired_ms(lastVTStatusTimestamp_ms, VT_STATUS_TIMEOUT_MS))
+					if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, VT_STATUS_TIMEOUT_MS))
 					{
-						LOG_ERROR("[VT]: VT server has timed out while waiting for initial get memory message. Disconnecting.");
-						set_state(StateMachineState::Disconnected);
+						set_state(StateMachineState::Failed);
+						LOG_ERROR("[VT]: Initial Get Memory Response Timeout");
 					}
 				}
 				break;
@@ -1614,10 +1614,12 @@ namespace isobus
 						LOG_ERROR("[VT]: Ready to upload pool, but VT server has timed out. Disconnecting.");
 						set_state(StateMachineState::Disconnected);
 					}
-					else if (onReadyForObjectPoolCallback)
+					else if (onReadyForObjectPoolCallback && (objectPools.empty() || objectPoolsChosenByCallback))
 					{
-						// Attempt to indicate to the user that we need at least one object pool to proceed.
+						// The pools chosen for the previous connection may not suit this VT, so let the user choose again.
+						objectPools.clear();
 						onReadyForObjectPoolCallback(get_connected_vt_version());
+						objectPoolsChosenByCallback = !objectPools.empty();
 					}
 
 					if (!objectPools.empty())

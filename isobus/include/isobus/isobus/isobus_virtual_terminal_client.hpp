@@ -334,7 +334,7 @@ namespace isobus
 			WaitForPartnerVTStatusMessage, ///< VT client is initialized, waiting for a VT server to come online
 			SendWorkingSetMasterMessage, ///< Client is sending the working state master message
 			SendGetMemoryInitial, ///< We send an initial get memory message for 0 bytes to get the version of the VT server
-			WaitForGetMemoryInitialResponse, ///< Client is waiting for a response to the initial
+			WaitForGetMemoryInitialResponse, ///< Client is waiting for a response to the initial "get memory" message
 			ReadyForObjectPool, ///< Client needs an object pool before connection can continue
 			SendGetMemory, ///< Client is sending the "get memory" message to see if VT has enough memory available
 			WaitForGetMemoryResponse, ///< Client is waiting for a response to the "get memory" message
@@ -1383,6 +1383,9 @@ namespace isobus
 		/// simply set your object pools in the callback using set_object_pool or register_object_pool_data_chunk_callback.
 		/// If you fail to do this when the callback is called, no object pools will be uploaded until you call set_object_pool, though that
 		/// would not be particularly thread safe unless you passed false to the initialize function. You can also just set your object pools before connecting if you want to always upload the same pools.
+		/// It is not called if you have set an object pool before the VT version is known.
+		/// The object pools set in the callback are only used for one connection. They are removed and the callback is called again
+		/// when the client reconnects, as the VT may have another version then.
 		/// @param[in] callback The callback to call when ready for object pool upload
 		void set_on_ready_for_object_pool_callback(std::function<void(VTVersion)> callback);
 
@@ -2056,6 +2059,7 @@ namespace isobus
 
 		// Object Pool info
 		std::function<void(VTVersion)> onReadyForObjectPoolCallback; ///< The callback to get object pools for upload when the client is ready
+		bool objectPoolsChosenByCallback = false; ///< If the object pools were set in onReadyForObjectPoolCallback, so it has to choose them again for the next connection
 		DataChunkCallback objectPoolDataCallback = nullptr; ///< The callback to use to get pool data
 		std::uint32_t lastObjectPoolIndex = 0; ///< The last object pool index that was processed
 

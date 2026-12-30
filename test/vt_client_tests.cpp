@@ -4208,3 +4208,82 @@ TEST_F(VirtualTerminalTest, StoreVersionTimeoutKeepsTheUploadedPool)
 	CANNetworkManager::CANNetwork.deactivate_control_function(vtPartner);
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 }
+
+TEST_F(VirtualTerminalTest, LostInitialGetMemoryResponseIsRetried)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	const auto receive_vt_status = [&]() {
+		const CANIdentifier identifier(CANIdentifier::Type::Extended, static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), CANIdentifier::CANPriority::PriorityDefault6, 0, 0);
+		client.test_wrapper_process_rx_message(CANMessage(CANMessage::Type::Receive, identifier, { 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0 }, can.partner, nullptr, 0), &client);
+	};
+
+	client.test_wrapper_set_state(State::WaitForGetMemoryInitialResponse);
+	time_source.simulate_delay_ms(2999);
+	receive_vt_status(); // The VT is still there, only its response is lost
+	client.update();
+	EXPECT_EQ(State::WaitForGetMemoryInitialResponse, client.state);
+
+	time_source.simulate_delay_ms(2);
+	client.update();
+	EXPECT_EQ(State::Failed, client.state);
+
+	time_source.simulate_delay_ms(5001);
+	client.update();
+	EXPECT_EQ(State::Disconnected, client.state);
+}
+
+TEST_F(VirtualTerminalTest, ObjectPoolsAreChosenAgainForEachConnection)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	const std::vector<std::uint8_t> pool(20, 0);
+	std::vector<VirtualTerminalClient::VTVersion> versions;
+	client.set_on_ready_for_object_pool_callback([&](VirtualTerminalClient::VTVersion version) {
+		versions.push_back(version);
+		client.set_object_pool(0, &pool);
+		if (version >= VirtualTerminalClient::VTVersion::Version4)
+		{
+			client.set_object_pool(1, &pool);
+		}
+	});
+
+	const auto connect = [&](std::uint8_t version) {
+		const CANIdentifier identifier(CANIdentifier::Type::Extended, static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), CANIdentifier::CANPriority::PriorityDefault6, 0, 0);
+		client.test_wrapper_set_state(State::Disconnected);
+		client.test_wrapper_process_rx_message(CANMessage(CANMessage::Type::Receive, identifier, { 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0 }, can.partner, nullptr, 0), &client);
+		client.test_wrapper_set_state(State::WaitForGetMemoryInitialResponse);
+		client.test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0xC0, version, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), &client);
+		EXPECT_EQ(State::ReadyForObjectPool, client.state);
+		client.update();
+		EXPECT_EQ(State::SendGetMemory, client.state);
+	};
+
+	connect(4);
+	EXPECT_EQ(2u, client.get_number_of_object_pools());
+	connect(3);
+	EXPECT_EQ(1u, client.get_number_of_object_pools());
+	const std::vector<VirtualTerminalClient::VTVersion> expected = { VirtualTerminalClient::VTVersion::Version4, VirtualTerminalClient::VTVersion::Version3 };
+	EXPECT_EQ(expected, versions);
+}
+
+TEST_F(VirtualTerminalTest, ObjectPoolSetBeforeConnectingIsKept)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	const std::vector<std::uint8_t> pool(20, 0);
+	bool called = false;
+	client.set_object_pool(0, &pool);
+	client.set_on_ready_for_object_pool_callback([&called](VirtualTerminalClient::VTVersion) { called = true; });
+
+	const CANIdentifier identifier(CANIdentifier::Type::Extended, static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU), CANIdentifier::CANPriority::PriorityDefault6, 0, 0);
+	client.test_wrapper_process_rx_message(CANMessage(CANMessage::Type::Receive, identifier, { 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0 }, can.partner, nullptr, 0), &client);
+	client.test_wrapper_set_state(State::ReadyForObjectPool);
+	client.update();
+	EXPECT_FALSE(called);
+	EXPECT_EQ(1u, client.get_number_of_object_pools());
+	EXPECT_EQ(State::SendGetMemory, client.state);
+}
