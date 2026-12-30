@@ -6224,6 +6224,201 @@ TEST_F(VirtualTerminalServerBusTest, ScreenCaptureResponseKeepsProprietaryErrorB
 	}
 }
 
+/// @brief A working set with Animation 50 (items 5 output rectangles 51 to 55, sequence 1 to 3, 200 ms) in Container 60 on Data Mask 1000
+class VirtualTerminalServerAnimationTest : public VirtualTerminalServerBusTest
+{
+protected:
+	static constexpr std::uint8_t LOOP = 0x01;
+	static constexpr std::uint8_t RESET_TO_FIRST = 0x02;
+	static constexpr std::uint8_t DEFAULT_OBJECT = 0x04;
+	static constexpr std::uint8_t BLANK = 0x06;
+
+	static std::vector<std::uint8_t> create_pool(std::uint8_t options, std::uint8_t value = 1, bool enabled = true, bool hidden = false)
+	{
+		// Working Set 0 with Data Mask 1000, which shows Container 60
+		std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00 });
+		pool.insert(pool.end(), { 0x3C, 0x00, 0x03, 0x64, 0x00, 0x64, 0x00, static_cast<std::uint8_t>(hidden), 0x01, 0x00, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00 });
+		// Animation 50, default child 4, On Change Value runs Macro 56
+		pool.insert(pool.end(), { 0x32, 0x00, 0x2C, 0x0A, 0x00, 0x0B, 0x00, 0xC8, 0x00, value, static_cast<std::uint8_t>(enabled), 0x01, 0x03, 0x04, options, 0x05, 0x01 });
+		for (std::uint8_t i = 0; i < 5; i++)
+		{
+			pool.insert(pool.end(), { static_cast<std::uint8_t>(51 + i), 0x00, i, 0x00, 0xFF, 0xFF });
+		}
+		pool.insert(pool.end(), { static_cast<std::uint8_t>(EventID::OnChangeValue), 0x38 });
+		for (std::uint8_t i = 0; i < 5; i++)
+		{
+			pool.insert(pool.end(), { static_cast<std::uint8_t>(51 + i), 0x00, 0x0E, 0xFF, 0xFF, 0x05, 0x00, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0x00 });
+		}
+		// Macro 56 changes the size of Output Rectangle 51 to 7x8
+		pool.insert(pool.end(), { 0x38, 0x00, 0x1C, 0x08, 0x00, 0xA6, 0x33, 0x00, 0x07, 0x00, 0x08, 0x00, 0xFF });
+		return pool;
+	}
+
+	void upload(std::uint8_t options, std::uint8_t value = 1, bool enabled = true, bool hidden = false)
+	{
+		ASSERT_TRUE(upload_pool(create_pool(options, value, enabled, hidden)));
+		animation = std::static_pointer_cast<Animation>(object(50));
+		ASSERT_NE(nullptr, animation);
+		server->get_on_repaint_event_dispatcher().add_listener([this](std::shared_ptr<VirtualTerminalServerManagedWorkingSet>) { repaints++; });
+		run_for(20); // Starts the timer
+		repaints = 0;
+	}
+
+	std::shared_ptr<VTObject> object(std::uint16_t id) const
+	{
+		return server->managedWorkingSetList.front()->get_object_by_id(id);
+	}
+
+	void run_for(std::uint32_t time_ms)
+	{
+		for (std::uint32_t elapsed_ms = 0; elapsed_ms < time_ms; elapsed_ms += 20)
+		{
+			time_source.simulate_delay_ms(20);
+			server->run_update();
+		}
+	}
+
+	/// @brief Returns the value after each of the next intervals
+	std::vector<int> values_after_steps(std::size_t steps)
+	{
+		std::vector<int> values;
+		for (std::size_t i = 0; i < steps; i++)
+		{
+			run_for(200);
+			values.push_back(animation->get_value());
+		}
+		return values;
+	}
+
+	std::uint8_t error_of(std::initializer_list<std::uint8_t> command, std::size_t index)
+	{
+		CANMessageFrame response = {};
+		return send_and_poll(command, response) ? response.data[index] : 0xFF;
+	}
+
+	std::shared_ptr<Animation> animation;
+	std::uint32_t repaints = 0;
+};
+
+TEST_F(VirtualTerminalServerAnimationTest, IsParsedWithAllAttributes)
+{
+	upload(LOOP | DEFAULT_OBJECT, 2, false);
+
+	EXPECT_EQ(10, animation->get_width());
+	EXPECT_EQ(11, animation->get_height());
+	EXPECT_EQ(200, animation->get_refresh_interval());
+	EXPECT_EQ(2, animation->get_value());
+	EXPECT_FALSE(animation->get_enabled());
+	EXPECT_EQ(1, animation->get_first_child_index());
+	EXPECT_EQ(3, animation->get_last_child_index());
+	EXPECT_EQ(4, animation->get_default_child_index());
+	EXPECT_TRUE(animation->get_is_loop());
+	EXPECT_EQ(Animation::DisabledBehaviour::DefaultObject, animation->get_disabled_behaviour());
+	ASSERT_EQ(5, animation->get_number_children());
+	EXPECT_EQ(55, animation->get_child_id(4));
+	EXPECT_EQ(4, animation->get_child_x(4));
+	EXPECT_EQ(-1, animation->get_child_y(4));
+	EXPECT_EQ(1, animation->get_number_macros());
+	EXPECT_EQ(55, animation->get_shown_object_id()); // Disabled, so the default child
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, LoopRepeatsTheSequenceWithoutRunningMacros)
+{
+	upload(LOOP);
+
+	EXPECT_EQ((std::vector<int>{ 2, 3, 1, 2 }), values_after_steps(4));
+	EXPECT_EQ(4U, repaints);
+	EXPECT_EQ(5, object(51)->get_width()); // On Change Value is only caused by the working set
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, SingleShotStopsAtTheLastChild)
+{
+	upload(0);
+
+	EXPECT_EQ((std::vector<int>{ 2, 3, 3, 3 }), values_after_steps(4));
+	EXPECT_EQ(2U, repaints);
+	EXPECT_TRUE(animation->get_enabled());
+	EXPECT_EQ(54, animation->get_shown_object_id());
+
+	// Disabling and enabling it plays it again
+	EXPECT_EQ(0x00, error_of({ 0xA1, 0x32, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+	EXPECT_EQ(3, animation->get_value());
+	EXPECT_EQ(0x00, error_of({ 0xA1, 0x32, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+	EXPECT_EQ(1, animation->get_value());
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, IsSuspendedInAHiddenContainer)
+{
+	upload(LOOP, 1, true, true);
+
+	EXPECT_EQ((std::vector<int>{ 1, 1, 1 }), values_after_steps(3));
+	EXPECT_EQ(0U, repaints);
+	std::static_pointer_cast<Container>(object(60))->set_hidden(false);
+	run_for(120); // The timer starts when the animation is found on the mask
+	EXPECT_EQ((std::vector<int>{ 2, 3 }), values_after_steps(2));
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, EnablingStartsTheIntervalAtOnce)
+{
+	upload(LOOP, 1, false);
+
+	run_for(500);
+	EXPECT_EQ(0x00, error_of({ 0xA1, 0x32, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+	const int value = animation->get_value();
+	run_for(160);
+	EXPECT_EQ(value, animation->get_value());
+	run_for(60);
+	EXPECT_EQ(value + 1, animation->get_value());
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, IsSuspendedWhileHiddenForLessThanItsInterval)
+{
+	upload(LOOP);
+	const auto container = std::static_pointer_cast<Container>(object(60));
+	EXPECT_EQ(0x00, error_of({ 0xAF, 0x32, 0x00, 0x03, 0xE8, 0x03, 0x00, 0x00 }, 4)); // Refresh interval 1000 ms
+	ASSERT_EQ(1000, animation->get_refresh_interval());
+
+	run_for(200);
+	container->set_hidden(true);
+	run_for(600);
+	container->set_hidden(false);
+	run_for(800);
+	EXPECT_EQ(1, animation->get_value());
+	run_for(400);
+	EXPECT_EQ(2, animation->get_value());
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, ChangingTheValueRestartsTheInterval)
+{
+	upload(LOOP);
+
+	run_for(160);
+	EXPECT_EQ(0x00, error_of({ 0xA8, 0x32, 0x00, 0xFF, 0x03, 0x00, 0x00, 0x00 }, 3));
+	EXPECT_EQ(3, animation->get_value());
+	EXPECT_EQ(7, object(51)->get_width()); // The macro ran
+	run_for(100);
+	EXPECT_EQ(3, animation->get_value());
+	run_for(100);
+	EXPECT_EQ(1, animation->get_value());
+}
+
+TEST_F(VirtualTerminalServerAnimationTest, ChangesListItemsSizeAndAttributes)
+{
+	upload(LOOP);
+
+	EXPECT_EQ(0x00, error_of({ 0xB1, 0x32, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF }, 6)); // An empty item
+	EXPECT_EQ(NULL_OBJECT_ID, animation->get_shown_object_id());
+	EXPECT_EQ(0x04, error_of({ 0xB1, 0x32, 0x00, 0x01, 0xE8, 0x03, 0xFF, 0xFF }, 6)); // A Data Mask is no list item
+	EXPECT_EQ(0x02, error_of({ 0xB1, 0x32, 0x00, 0x05, 0x33, 0x00, 0xFF, 0xFF }, 6)); // There is no item 5
+	EXPECT_EQ(0x00, error_of({ 0xA6, 0x32, 0x00, 0x14, 0x00, 0x15, 0x00, 0xFF }, 3));
+	EXPECT_EQ(20, animation->get_width());
+	EXPECT_EQ(0x00, error_of({ 0xAF, 0x32, 0x00, 0x03, 0x90, 0x01, 0x00, 0x00 }, 4));
+	EXPECT_EQ(400, animation->get_refresh_interval());
+	EXPECT_NE(0x00, error_of({ 0xAF, 0x32, 0x00, 0x09, 0x08, 0x00, 0x00, 0x00 }, 4)); // Reserved options
+	EXPECT_EQ(LOOP, animation->get_options());
+}
+
 /// @brief A version 6 VT with the active working set of the client and a second working set
 class VirtualTerminalServerSelectActiveWorkingSetTest : public VirtualTerminalServerBusTest
 {
