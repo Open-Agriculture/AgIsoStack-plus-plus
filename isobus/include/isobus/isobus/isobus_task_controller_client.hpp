@@ -15,9 +15,10 @@
 #include "isobus/isobus/isobus_language_command_interface.hpp"
 #include "isobus/utility/processing_flags.hpp"
 
+#include <atomic>
+#include <deque>
 #include <list>
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
-#include <atomic>
 #include <thread>
 #endif
 
@@ -217,7 +218,7 @@ namespace isobus
 		/// These parameters should be tailored to your specific application.
 		/// @note This version of the configure function takes a pointer to an array of bytes.
 		/// The other versions of the configure function take various other kinds of DDOP.
-		/// @param[in] binaryDDOP The device descriptor object pool to upload to the TC
+		/// @param[in] binaryDDOP The device descriptor object pool to upload to the TC. It is not copied, so keep it valid until the client is terminated or was given another pool
 		/// @param[in] DDOPSize The number of bytes in the binary DDOP that will be uploaded
 		/// @param[in] maxNumberBoomsSupported Configures the max number of booms the client supports
 		/// @param[in] maxNumberSectionsSupported Configures the max number of sections supported by the client for section control
@@ -382,7 +383,7 @@ namespace isobus
 		/// then reactivate it using the pool passed into the parameter of this function.
 		/// This process is faster than restarting the whole interface, and you have to
 		/// call it if you change certain things in your DDOP at runtime after the DDOP has already been activated.
-		/// @param[in] binaryDDOP The updated device descriptor object pool to upload to the TC
+		/// @param[in] binaryDDOP The updated device descriptor object pool to upload to the TC. It is not copied, so keep it valid until the client is terminated or was given another pool
 		/// @param[in] DDOPSize The number of bytes in the binary DDOP that will be uploaded
 		/// @returns true if the interface accepted the command to re-upload the pool, or false if the command cannot be handled right now
 		bool reupload_device_descriptor_object_pool(std::uint8_t const *binaryDDOP, std::uint32_t DDOPSize);
@@ -402,7 +403,15 @@ namespace isobus
 		/// @param[in] distance The total, absolute distance in millimeters the vehicle has driven
 		void set_distance(std::uint32_t distance);
 
+		/// @brief Sets the limit on received messages waiting for update()
+		/// @details Messages are dropped once the waiting ones hold this many bytes, so a client that is not updated does not run out of memory.
+		/// A message is only dropped if the limit was already reached before it, and the next update() logs how many were dropped.
+		/// Lower it on targets with little free memory, raise it if update() can stall for long. A limit of 0 drops every message.
+		/// @param[in] sizeInBytes The limit in bytes, DEFAULT_MAX_RX_QUEUE_SIZE_BYTES by default
+		void set_max_rx_queue_size(std::uint32_t sizeInBytes);
+
 		/// @brief The cyclic update function for this interface.
+		/// @details Received messages are handled here, so the state and what is known about the TC only change when this runs.
 		/// @note This function may be called by the TC worker thread if you called
 		/// initialize with a parameter of `true`, otherwise you must call it
 		/// yourself at some interval.
@@ -410,6 +419,8 @@ namespace isobus
 
 		/// @brief Used to determine the language and unit systems in use by the TC server
 		LanguageCommandInterface languageCommandInterface;
+
+		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 	protected:
 		/// @brief Enumerates the different Process Data commands from ISO11783-10 Table B.1
@@ -510,12 +521,19 @@ namespace isobus
 		/// @param[in] info The information to add to the queue
 		void add_measurement_minimum_threshold(ProcessDataCallbackInfo &info);
 
-		/// @brief Clears all queued TC commands and responses
+		/// @brief Clears the queued requests and commands and the distance measurements. Called with `clientMutex` held.
 		void clear_queues();
 
-		/// @brief Gets the bytes of the pool that gets uploaded to the TC, for the current upload mode
+		/// @brief Clears all measurements the TC asked for. Only called by update(), which walks them without a lock.
+		void clear_measurements();
+
+		/// @brief Gets the bytes of the pool that gets uploaded to the TC, for the current upload mode. Called with `clientMutex` held.
 		/// @returns The generated pool, or the one the application supplied. Empty if there is none yet.
 		CANDataSpan get_binary_ddop() const;
+
+		/// @brief Gets the size of the pool that gets uploaded to the TC
+		/// @returns The size in bytes, 0 if there is no pool yet
+		std::uint32_t get_binary_ddop_size() const;
 
 		/// @brief Checks if a DDOP was provided via one of the configure functions
 		/// @returns true if a DDOP was provided, otherwise false
@@ -540,10 +558,21 @@ namespace isobus
 		/// @brief Processes measurement threshold/interval commands
 		void process_queued_threshold_commands();
 
+		/// @brief Handles the received messages that wait in the queue, in the order they came
+		void process_rx_messages();
+
 		/// @brief Processes a CAN message destined for any TC client
 		/// @param[in] message The CAN message being received
 		/// @param[in] parentPointer A context variable to find the relevant TC client class
 		static void process_rx_message(const CANMessage &message, void *parentPointer);
+
+		/// @brief Queues a received message for update(). Runs on the CAN thread.
+		/// @param[in] message The CAN message being received
+		/// @param[in] parentPointer A context variable to find the relevant TC client class
+		static void store_rx_message(const CANMessage &message, void *parentPointer);
+
+		/// @brief Drops the received messages that wait in the queue
+		void discard_rx_messages();
 
 		/// @brief The callback passed to the network manager's send function to know when a Tx is completed
 		/// @param[in] parameterGroupNumber The parameter group number of the message that was sent
@@ -656,7 +685,12 @@ namespace isobus
 		                             bool reportToTCSupportsPeerControlAssignment,
 		                             bool reportToTCSupportsImplementSectionControl);
 
+		/// @brief Changes the state and its timestamp. Called with `clientMutex` held.
+		/// @param[in] newState The new state for the state machine
+		void change_state(StateMachineState newState);
+
 		/// @brief Changes the internal state machine state and updates the associated timestamp
+		/// @details Does nothing after restart() or a re-upload changed the state during this update(), so that the change is not lost
 		/// @param[in] newState The new state for the state machine
 		void set_state(StateMachineState newState);
 
@@ -734,6 +768,13 @@ namespace isobus
 			void *parent; ///< The parent pointer, generic context value
 		};
 
+		/// @brief A received message and the time it arrived
+		struct QueuedMessage
+		{
+			CANMessage message; ///< The received message
+			std::uint32_t arrivalTimestamp_ms; ///< When the message was queued, from SystemTiming
+		};
+
 		/// @brief Enumerates the modes that the client may use when dealing with a DDOP
 		enum class DDOPUploadType
 		{
@@ -749,6 +790,16 @@ namespace isobus
 		/// @param[out] value The value supplied by the callback
 		/// @returns true if a callback supplied the value
 		bool request_value(const std::vector<RequestValueCommandCallbackInfo> &callbacks, std::uint16_t elementNumber, std::uint16_t DDI, std::int32_t &value);
+
+		/// @brief Replaces the pool, if the client is in the right state for it. A connected client then starts to re-upload.
+		/// @param[in] requiredState The state in which the pool can be replaced
+		/// @param[in] uploadMode Which of the following pools to use
+		/// @param[in] pool The pool object, or nullptr
+		/// @param[in] vectorDDOP The binary pool as a vector, or nullptr
+		/// @param[in] binaryDDOP The binary pool as an array, or nullptr
+		/// @param[in] binaryDDOPSize_bytes The size of the array
+		/// @returns true if the pool was replaced
+		bool replace_ddop(StateMachineState requiredState, DDOPUploadType uploadMode, std::shared_ptr<DeviceDescriptorObjectPool> pool, std::shared_ptr<std::vector<std::uint8_t>> vectorDDOP, const std::uint8_t *binaryDDOP, std::uint32_t binaryDDOPSize_bytes);
 
 		std::shared_ptr<PartneredControlFunction> partnerControlFunction; ///< The partner control function this client will send to
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The internal control function the client uses to send from
@@ -767,7 +818,15 @@ namespace isobus
 		std::list<ProcessDataCallbackInfo> measurementMinimumThresholdCommands; ///< A list of measurement commands that will be processed when the value rises above a threshold
 		std::list<ProcessDataCallbackInfo> measurementMaximumThresholdCommands; ///< A list of measurement commands that will be processed when the value drops below a threshold
 		std::list<ProcessDataCallbackInfo> measurementOnChangeThresholdCommands; ///< A list of measurement commands that will be processed when the value changes by the specified amount
-		Mutex clientMutex; ///< A general mutex to protect data in the worker thread against data accessed by the app or the network manager
+		mutable Mutex clientMutex; ///< Guards the callbacks, the pool, the queued requests and commands, the distance measurements and changes of the state. Never held while a callback runs, a line is logged or a message is sent.
+		std::deque<QueuedMessage> rxMessageQueue; ///< Messages received on the CAN thread that update() has not processed yet
+		Mutex rxMessageQueueMutex; ///< Guards the queue, its size, its limit and the dropped count only
+		std::uint32_t rxMessageQueueSize_bytes = 0; ///< Bytes held by rxMessageQueue, counted as sizeof(QueuedMessage) plus the data length
+		std::uint32_t maxRxMessageQueueSize_bytes = DEFAULT_MAX_RX_QUEUE_SIZE_BYTES; ///< Limit on rxMessageQueueSize_bytes, guarded by rxMessageQueueMutex
+		std::uint32_t droppedRxMessageCount = 0; ///< Messages dropped since update() last reported them, guarded by rxMessageQueueMutex
+		std::uint32_t rxMessageArrivalTimestamp_ms = 0; ///< Arrival time of the message being processed, only used on the thread that calls update()
+		std::atomic<bool> stateChangedByApplication{ false }; ///< Set when restart() or a re-upload changes the state, so that a decision update() made on the old state cannot overwrite it
+		bool ddopReplaced = false; ///< Set when the application replaced the pool, so that update() drops the generated bytes and labels of the old one
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 		std::atomic<std::thread *> workerThread{ nullptr }; ///< The worker thread that updates this interface
 		Mutex workerThreadMutex; ///< Held through initialize() and terminate(), so one caller at a time starts or stops the worker. The worker never takes it.
@@ -778,8 +837,8 @@ namespace isobus
 		std::string previousStructureLabel; ///< Stores the last structure label we used, helps to warn the user if they aren't updating the label properly
 		std::array<std::uint8_t, 7> ddopLocalizationLabel = { 0 }; ///< Stores a pre-parsed localization label, helps to avoid processing the whole DDOP during a CAN message callback
 		DDOPUploadType ddopUploadMode = DDOPUploadType::ProgramaticallyGenerated; ///< Determines if DDOPs get generated or raw uploaded
-		StateMachineState currentState = StateMachineState::Disconnected; ///< Tracks the internal state machine's current state
-		std::uint32_t stateMachineTimestamp_ms = 0; ///< Timestamp that tracks when the state machine last changed states (in milliseconds)
+		std::atomic<StateMachineState> currentState{ StateMachineState::Disconnected }; ///< Tracks the internal state machine's current state
+		std::atomic<std::uint32_t> stateMachineTimestamp_ms{ 0 }; ///< Timestamp that tracks when the state machine last changed states (in milliseconds)
 		std::uint32_t statusMessageTimestamp_ms = 0; ///< When the current status message period started, on a fixed grid
 		std::uint32_t statusMessageSentTimestamp_ms = 0; ///< When the last status message was sent, for the minimum interval between two of them
 		std::uint32_t serverStatusMessageTimestamp_ms = 0; ///< Timestamp corresponding to the last time we received a status message from the TC
@@ -787,29 +846,29 @@ namespace isobus
 		std::uint32_t languageCommandWaitingTimestamp_ms = 0; ///< Timestamp used to determine when to give up on waiting for a language command response
 		std::uint32_t totalMachineDistance = 0; ///< The total distance the machine has traveled since the application started. Used for distance interval triggers.
 		std::uint8_t numberOfWorkingSetMembers = 1; ///< The number of working set members that will be reported in the working set master message
-		std::uint8_t tcStatusBitfield = 0; ///< The last received TC/DL status from the status message
+		std::atomic<std::uint8_t> tcStatusBitfield{ 0 }; ///< The last received TC/DL status from the status message
 		std::uint8_t sourceAddressOfCommandBeingExecuted = 0; ///< Source address of client for which the current command is being executed
 		std::uint8_t commandBeingExecuted = 0; ///< The current command the TC is executing as reported in the status message
-		std::uint8_t serverVersion = 0; ///< The detected version of the TC Server
-		std::uint8_t maxServerBootTime_s = 0; ///< Maximum number of seconds from a power cycle to transmission of first �Task Controller Status message� or 0xFF
-		std::uint8_t serverOptionsByte1 = 0; ///< The options specified in ISO 11783-10 that this TC, DL, or client meets (The definition of this byte is introduced in ISO11783-10 version 3)
+		std::atomic<std::uint8_t> serverVersion{ 0 }; ///< The detected version of the TC Server
+		std::atomic<std::uint8_t> maxServerBootTime_s{ 0 }; ///< Maximum number of seconds from a power cycle to transmission of first �Task Controller Status message� or 0xFF
+		std::atomic<std::uint8_t> serverOptionsByte1{ 0 }; ///< The options specified in ISO 11783-10 that this TC, DL, or client meets (The definition of this byte is introduced in ISO11783-10 version 3)
 		std::uint8_t serverOptionsByte2 = 0; ///< Reserved for ISO assignment, should be zero or 0xFF.
-		std::uint8_t serverNumberOfBoomsForSectionControl = 0; ///< When reported by the TC, this is the maximum number of section control booms that are supported
-		std::uint8_t serverNumberOfSectionsForSectionControl = 0; ///< When reported by the TC, this is the maximum number of sections that are supported (or 0xFF for version 2 and earlier).
-		std::uint8_t serverNumberOfChannelsForPositionBasedControl = 0; ///< When reported by the TC, this is the maximum number of individual control channels that is supported
-		std::uint8_t numberBoomsSupported = 0; ///< Stores the number of booms this client supports for section control
-		std::uint8_t numberSectionsSupported = 0; ///< Stores the number of sections this client supports for section control
-		std::uint8_t numberChannelsSupportedForPositionBasedControl = 0; ///< Stores the number of channels this client supports for position based control
+		std::atomic<std::uint8_t> serverNumberOfBoomsForSectionControl{ 0 }; ///< When reported by the TC, this is the maximum number of section control booms that are supported
+		std::atomic<std::uint8_t> serverNumberOfSectionsForSectionControl{ 0 }; ///< When reported by the TC, this is the maximum number of sections that are supported (or 0xFF for version 2 and earlier).
+		std::atomic<std::uint8_t> serverNumberOfChannelsForPositionBasedControl{ 0 }; ///< When reported by the TC, this is the maximum number of individual control channels that is supported
+		std::atomic<std::uint8_t> numberBoomsSupported{ 0 }; ///< Stores the number of booms this client supports for section control
+		std::atomic<std::uint8_t> numberSectionsSupported{ 0 }; ///< Stores the number of sections this client supports for section control
+		std::atomic<std::uint8_t> numberChannelsSupportedForPositionBasedControl{ 0 }; ///< Stores the number of channels this client supports for position based control
 		std::atomic<bool> initialized{ false }; ///< Tracks the initialization state of the interface instance
 		std::atomic<bool> shouldTerminate{ false }; ///< This variable tells the worker thread to exit
 		bool enableStatusMessage = false; ///< Enables sending the status message to the TC cyclically
-		bool supportsDocumentation = false; ///< Determines if the client reports documentation support to the TC
-		bool supportsTCGEOWithoutPositionBasedControl = false; ///< Determines if the client reports TC-GEO without position control capability to the TC
-		bool supportsTCGEOWithPositionBasedControl = false; ///< Determines if the client reports TC-GEO with position control capability to the TC
-		bool supportsPeerControlAssignment = false; ///< Determines if the client reports peer control assignment capability to the TC
-		bool supportsImplementSectionControl = false; ///< Determines if the client reports implement section control capability to the TC
-		bool shouldReuploadAfterDDOPDeletion = false; ///< Used to determine how the state machine should progress when updating a DDOP
-		bool shouldProcessAllDefaultProcessDataRequests = false; ///< Determines if the client should process all default process data requests. Used to offload from the CAN stack's thread if possible.
+		std::atomic<bool> supportsDocumentation{ false }; ///< Determines if the client reports documentation support to the TC
+		std::atomic<bool> supportsTCGEOWithoutPositionBasedControl{ false }; ///< Determines if the client reports TC-GEO without position control capability to the TC
+		std::atomic<bool> supportsTCGEOWithPositionBasedControl{ false }; ///< Determines if the client reports TC-GEO with position control capability to the TC
+		std::atomic<bool> supportsPeerControlAssignment{ false }; ///< Determines if the client reports peer control assignment capability to the TC
+		std::atomic<bool> supportsImplementSectionControl{ false }; ///< Determines if the client reports implement section control capability to the TC
+		std::atomic<bool> shouldReuploadAfterDDOPDeletion{ false }; ///< Used to determine how the state machine should progress when updating a DDOP
+		bool shouldProcessAllDefaultProcessDataRequests = false; ///< Determines if the client should process all default process data requests.
 	};
 } // namespace isobus
 
