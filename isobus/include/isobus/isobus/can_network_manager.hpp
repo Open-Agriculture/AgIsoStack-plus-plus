@@ -176,7 +176,7 @@ namespace isobus
 		/// @param[in] txCompleteCallback A callback to be called when the message is sent or fails to send
 		/// @param[in] parentPointer A generic context variable that helps identify what object the callback is destined for
 		/// @param[in] frameChunkCallback A callback which can be supplied to have the tack call you back to get chunks of the message as they are sent
-		/// @returns `true` if the message was sent, otherwise `false`
+		/// @returns `true` if the message was sent or held back to be sent later, otherwise `false`
 		bool send_can_message(std::uint32_t parameterGroupNumber,
 		                      const std::uint8_t *dataBuffer,
 		                      std::uint32_t dataLength,

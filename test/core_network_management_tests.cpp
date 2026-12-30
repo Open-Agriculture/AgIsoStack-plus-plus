@@ -2943,6 +2943,33 @@ TEST_F(CoreTest, HeldBackMessageThatCantBeSentFailsAfterTheRetryTime)
 	CANHardwareInterface::stop();
 }
 
+TEST_F(CoreTest, HeldBackSingleFrameThatCantBeSentFailsWhileATransportSessionRuns)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA6, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB9, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	const auto externalECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB9);
+	ASSERT_NE(nullptr, externalECU);
+
+	// Nobody answers the RTS, so its session stays open for 1250 ms.
+	// The single frame can never be sent, as 0xFF02 is a broadcast only PGN.
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	const std::array<std::uint8_t, 20> data = {};
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, externalECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, data.data(), CAN_DATA_LENGTH, internalECU, externalECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 500);
+	EXPECT_EQ(0u, results[1]);
+
+	time_source.update_for_ms(600);
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(1u, results[1]);
+}
+
 TEST_F(CoreTest, DeactivatedControlFunctionSendsNothing)
 {
 	start_virtual_can();

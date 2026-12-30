@@ -365,7 +365,7 @@ namespace isobus
 				{
 					failed = true;
 				}
-				else if (has_blocking_transport_session(message))
+				else if ((message.data.size() > CAN_DATA_LENGTH) && has_blocking_transport_session(message))
 				{
 					// A BAM of the same source, or an RTS/CTS session to the same destination, is still
 					// running (ISO 11783-3): wait for it, however long it takes, and count from its end.
