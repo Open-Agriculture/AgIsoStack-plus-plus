@@ -1227,6 +1227,62 @@ TEST_F(VirtualTerminalTest, VTChangeStringValueMessageLengthIsBoundsChecked)
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
 }
 
+static std::vector<std::uint8_t> answer_to_hide_show(AuxiliaryTestCAN &can, DerivedTestVTClient &client, const std::vector<std::uint8_t> &message)
+{
+	auxiliary_frames(can.vt); // Drop earlier frames
+	receive_auxiliary(client, can.partner, message);
+	for (const auto &frame : auxiliary_frames(can.vt))
+	{
+		if ((CANIdentifier(frame.identifier).get_parameter_group_number() == 0xE700) && (frame.data[0] == 0x09))
+		{
+			return { frame.data, frame.data + frame.dataLength };
+		}
+	}
+	return {};
+}
+
+TEST_F(VirtualTerminalTest, UserLayoutHideShowIsAcceptedByDefault)
+{
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	client.test_wrapper_set_vt_version(5);
+
+	const std::vector<std::uint8_t> shown{ 0x09, 0xE8, 0x03, 0x01, 0xD0, 0x07, 0x01, 0xFF };
+	EXPECT_EQ(shown, answer_to_hide_show(can, client, shown));
+}
+
+TEST_F(VirtualTerminalTest, UserLayoutHideShowAnswersHiddenForMasksNotUpdatedWhileInactive)
+{
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	client.test_wrapper_set_vt_version(6);
+
+	std::vector<bool> reportedHidden;
+	client.get_vt_user_layout_hide_show_event_dispatcher().add_listener([&reportedHidden](const VirtualTerminalClient::VTUserLayoutHideShowEvent &event) {
+		reportedHidden.push_back(event.isHidden);
+	});
+
+	// Data Mask 1000 and Soft Key Mask 2000, both shown, TAN 3
+	const std::vector<std::uint8_t> shown{ 0x09, 0xE8, 0x03, 0x01, 0xD0, 0x07, 0x01, 0x3F };
+
+	client.set_mask_updated_while_inactive(1000, false);
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x09, 0xE8, 0x03, 0x00, 0xD0, 0x07, 0x01, 0x3F }), answer_to_hide_show(can, client, shown));
+
+	client.set_mask_updated_while_inactive(2000, false);
+	EXPECT_EQ(std::vector<std::uint8_t>({ 0x09, 0xE8, 0x03, 0x00, 0xD0, 0x07, 0x00, 0x3F }), answer_to_hide_show(can, client, shown));
+
+	// The application still gets the state the VT reported
+	EXPECT_EQ(std::vector<bool>({ false, false, false, false }), reportedHidden);
+
+	// A hidden mask stays hidden
+	const std::vector<std::uint8_t> hidden{ 0x09, 0xE8, 0x03, 0x00, 0xFF, 0xFF, 0x00, 0x4F };
+	EXPECT_EQ(hidden, answer_to_hide_show(can, client, hidden));
+
+	client.set_mask_updated_while_inactive(1000, true);
+	client.set_mask_updated_while_inactive(2000, true);
+	EXPECT_EQ(shown, answer_to_hide_show(can, client, shown));
+}
+
 TEST_F(VirtualTerminalTest, VTESCMessageIsReportedForEveryErrorBit)
 {
 	NAME clientNAME(0);

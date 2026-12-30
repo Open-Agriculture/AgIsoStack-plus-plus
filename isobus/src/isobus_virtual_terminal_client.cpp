@@ -344,6 +344,26 @@ namespace isobus
 		return userLayoutHideShowEventDispatcher;
 	}
 
+	void VirtualTerminalClient::set_mask_updated_while_inactive(std::uint16_t objectID, bool updated)
+	{
+		LOCK_GUARD(Mutex, masksNotUpdatedWhileInactiveMutex);
+		if (updated)
+		{
+			masksNotUpdatedWhileInactive.erase(objectID);
+		}
+		else
+		{
+			masksNotUpdatedWhileInactive.insert(objectID);
+		}
+	}
+
+	std::uint8_t VirtualTerminalClient::get_user_layout_hide_show_response_state(std::uint16_t objectID, std::uint8_t state) const
+	{
+		LOCK_GUARD(Mutex, masksNotUpdatedWhileInactiveMutex);
+		const bool isUpdated = (0 == masksNotUpdatedWhileInactive.count(objectID));
+		return isUpdated ? state : static_cast<std::uint8_t>(state & 0xFE);
+	}
+
 	EventDispatcher<VirtualTerminalClient::VTAudioSignalTerminationEvent> &VirtualTerminalClient::get_vt_control_audio_signal_termination_event_dispatcher()
 	{
 		return audioSignalTerminationEventDispatcher;
@@ -3334,6 +3354,8 @@ namespace isobus
 							// Send response
 							std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 							std::copy_n(message.get_data().begin(), CAN_DATA_LENGTH, buffer.begin());
+							buffer[3] = parentVT->get_user_layout_hide_show_response_state(message.get_uint16_at(1), buffer[3]);
+							buffer[6] = parentVT->get_user_layout_hide_show_response_state(message.get_uint16_at(4), buffer[6]);
 							// Make sure we comply with standard specifications
 							if (parentVT->is_vt_version_supported(VTVersion::Version6))
 							{
