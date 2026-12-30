@@ -3299,6 +3299,40 @@ TEST_F(TaskControllerClientConnectedTest, MessagesFromBeforeARestartAreDropped)
 	EXPECT_EQ(0u, valueRequests);
 }
 
+TEST_F(TaskControllerClientConnectedTest, WhatArrivesAfterAConnectionEndedIsNotHandledInTheNext)
+{
+	client->add_request_value_callback(count_requests, this);
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+
+	for (const bool restarted : { false, true })
+	{
+		connect();
+		if (restarted)
+		{
+			client->restart();
+		}
+		else
+		{
+			queue_nack();
+			queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value, right behind the NACK
+		}
+		client->update(); // Starts the delay before the next connection
+		queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value
+		queue_message({ 0x44, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Time interval measurement
+		client->update();
+		time_source.simulate_delay_ms(6001);
+		client->update(); // The delay is over
+
+		connect();
+		time_source.simulate_delay_ms(2);
+		client->update();
+		EXPECT_EQ(0u, valueRequests) << "restarted " << restarted;
+		valueRequests = 0;
+		client->restart();
+		client->update();
+	}
+}
+
 TEST_F(TaskControllerClientConnectedTest, MessagesFromBeforeARestartInAValueCallbackAreDropped)
 {
 	client->add_request_value_callback(queue_a_request_and_restart, this);
@@ -3355,7 +3389,7 @@ TEST_F(TaskControllerClientConnectedTest, MessagesOverTheQueueLimitAreDropped)
 
 TEST_F(TaskControllerClientConnectedTest, MeasurementsAndNacksFromAnotherThread)
 {
-	constexpr std::uint16_t ROUNDS = 40;
+	static constexpr std::uint16_t ROUNDS = 40; // MSVC wants a local constant captured unless it is static
 	client->add_request_value_callback(count_requests_slowly, this);
 
 	std::atomic<bool> done{ false };

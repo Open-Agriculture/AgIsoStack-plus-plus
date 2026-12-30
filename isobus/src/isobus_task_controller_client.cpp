@@ -616,6 +616,12 @@ namespace isobus
 			{
 				if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, SIX_SECOND_TIMEOUT_MS))
 				{
+					// Whatever arrived after the last connection ended belongs to it, not to the next one
+					clear_measurements();
+					{
+						LOCK_GUARD(Mutex, clientMutex);
+						clear_queues();
+					}
 					LOG_DEBUG("[TC]: Startup delay complete, waiting for TC server status message.");
 					set_state(StateMachineState::WaitForServerStatusMessage);
 				}
