@@ -2984,13 +2984,14 @@ TEST_F(CoreTest, SingleFramesBehindOneThatIsGivenUpFailWithIt)
 	ASSERT_NE(nullptr, lostECU);
 
 	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::array<std::uint32_t, 2> otherResults = { 0, 0 }; // The same for the other PGN
 	std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 0, 2, 3, 4, 5, 6, 7, 8 };
-	const auto send = [&](std::uint32_t parameterGroupNumber) {
-		return CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber, data.data(), data.size(), internalECU, lostECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results);
+	const auto send = [&](std::uint32_t parameterGroupNumber, std::array<std::uint32_t, 2> &counters) {
+		return CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber, data.data(), data.size(), internalECU, lostECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &counters);
 	};
-	std::uint32_t accepted = 2;
-	EXPECT_TRUE(send(0xEF00));
-	EXPECT_TRUE(send(0xE700)); // Another PGN between them must not keep the later ones waiting
+	std::uint32_t accepted = 1;
+	EXPECT_TRUE(send(0xEF00, results));
+	EXPECT_TRUE(send(0xE700, otherResults)); // Another PGN between them must not keep the later ones waiting
 
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, lostName));
 	CANNetworkManager::CANNetwork.update();
@@ -3001,24 +3002,35 @@ TEST_F(CoreTest, SingleFramesBehindOneThatIsGivenUpFailWithIt)
 	for (std::uint8_t i = 1; i <= 30; i++)
 	{
 		data[0] = i;
-		const bool wasAccepted = send(0xEF00);
+		const bool wasAccepted = send(0xEF00, results);
 		accepted += wasAccepted ? 1 : 0;
-		if (i > 12)
+		if (i < 10)
+		{
+			EXPECT_TRUE(wasAccepted) << static_cast<int>(i);
+		}
+		else if (i > 12)
 		{
 			EXPECT_FALSE(wasAccepted) << static_cast<int>(i);
 		}
+		if (15 == i)
+		{
+			// Only the frames of the same PGN failed with the first one, the other PGN has its own retry time
+			EXPECT_EQ(accepted, results[1]);
+			EXPECT_EQ(0u, otherResults[1]);
+		}
 		time_source.update_for_ms(100);
 	}
-	EXPECT_GT(accepted, 2u);
 	EXPECT_EQ(0u, results[0]);
 	EXPECT_EQ(accepted, results[1]);
+	EXPECT_EQ(0u, otherResults[0]);
+	EXPECT_EQ(1u, otherResults[1]);
 
 	// No old frame goes out when the destination is back, and a new one is sent at once
 	first_bytes_of_frames(plugin, 0);
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBA, lostName));
 	time_source.update_for_ms(20);
 	data[0] = 99;
-	EXPECT_TRUE(send(0xEF00));
+	EXPECT_TRUE(send(0xEF00, results));
 	time_source.update_for_ms(20);
 	const std::vector<std::uint8_t> expected = { 99 };
 	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18EFBAA7));
