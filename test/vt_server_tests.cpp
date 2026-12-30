@@ -4364,12 +4364,43 @@ TEST_F(VirtualTerminalServerActivationResponseTest, ARetryOfAHideShowMessageRepo
 	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1002, true, 1000, false));
 
 	const auto messages = sent_within(400, 0x09);
-	ASSERT_EQ(4U, messages.size());
+	ASSERT_EQ(5U, messages.size());
 	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0x0F }), messages[0]);
-	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xEA, 0x03, 0x01, 0xE8, 0x03, 0x00, 0x1F }), messages[1]);
-	// The data of the first message changed, so its retry has a new number
-	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x01, 0x2F }), messages[2]);
+	// The data of the first message changed, so it is sent at once with a new number
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x01, 0x2F }), messages[1]);
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xEA, 0x03, 0x01, 0xE8, 0x03, 0x00, 0x1F }), messages[2]);
 	EXPECT_EQ(messages[1], messages[3]);
+	EXPECT_EQ(messages[2], messages[4]);
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AStringResponseIsMatchedByItsObject)
+{
+	connect(6);
+	ASSERT_TRUE(server->send_change_string_value_message(1000, "A", client)); // Lost, never answered
+	ASSERT_TRUE(server->send_change_string_value_message(1001, "B", client));
+	receive_from_client(internalECU, client, { 0x08, 0xFF, 0xFF, 0xE9, 0x03, 0xFF, 0xFF, 0xFF }); // Answers 1001
+	const auto messages = sent_within(400, 0x08);
+	ASSERT_EQ(3U, messages.size());
+	EXPECT_EQ(0xE8, messages[2][1]); // The retry is for the unanswered 1000
+}
+
+TEST_F(VirtualTerminalServerActivationResponseTest, AHideShowMessageChangedAfterItsLastRetryIsANewMessage)
+{
+	connect(6);
+	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1000, true, 1001, true));
+	ASSERT_EQ(4U, sent_within(960, 0x09).size()); // The message and its 3 retries
+	ASSERT_TRUE(server->send_user_layout_hide_show(client, 1002, true, 1000, false));
+	// Both messages that were on the bus are answered in time
+	receive_from_client(internalECU, client, { 0x09, 0xE8, 0x03, 0x01, 0xE9, 0x03, 0x01, 0x0F });
+	receive_from_client(internalECU, client, { 0x09, 0xEA, 0x03, 0x01, 0xE8, 0x03, 0x00, 0x1F });
+
+	const auto messages = sent_within(100, 0x09);
+	ASSERT_EQ(2U, messages.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x01, 0x2F }), messages[0]); // Sent at once with its new number
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0x09, 0xEA, 0x03, 0x01, 0xE8, 0x03, 0x00, 0x1F }), messages[1]);
+	receive_from_client(internalECU, client, { 0x09, 0xE8, 0x03, 0x00, 0xE9, 0x03, 0x01, 0x2F });
+	EXPECT_TRUE(sent_within(1500, 0x09).empty());
+	EXPECT_EQ(1U, server->managedWorkingSetList.size());
 }
 
 TEST_F(VirtualTerminalServerActivationResponseTest, AHideShowMessageThatReportsAllObjectsReplacesThePriorOne)

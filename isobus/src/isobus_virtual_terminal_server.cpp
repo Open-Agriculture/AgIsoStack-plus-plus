@@ -5790,6 +5790,33 @@ namespace isobus
 		return retVal;
 	}
 
+	bool VirtualTerminalServer::is_answered_by_object(const std::vector<std::uint8_t> &message, const std::vector<std::uint8_t> &response)
+	{
+		bool retVal = false;
+
+		if (response.size() >= CAN_DATA_LENGTH)
+		{
+			switch (static_cast<Function>(message.front()))
+			{
+				case Function::VTChangeActiveMaskMessage:
+					retVal = std::equal(message.begin() + 1, message.begin() + 3, response.begin() + 1); // The mask
+					break;
+
+				case Function::VTChangeSoftKeyMaskMessage:
+					retVal = std::equal(message.begin() + 1, message.begin() + 5, response.begin() + 1); // The mask and its Soft Key Mask
+					break;
+
+				case Function::VTChangeStringValueMessage:
+					retVal = std::equal(message.begin() + 1, message.begin() + 3, response.begin() + 3); // The object
+					break;
+
+				default:
+					break;
+			}
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalServer::get_uses_activation_responses(const std::shared_ptr<ControlFunction> &destination) const
 	{
 		LOCK_GUARD(Mutex, activationMessageMutex);
@@ -5820,8 +5847,9 @@ namespace isobus
 		return retVal;
 	}
 
-	void VirtualTerminalServer::update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current)
+	std::vector<std::vector<std::uint8_t>> VirtualTerminalServer::update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current)
 	{
+		std::vector<std::vector<std::uint8_t>> changedMessages;
 		constexpr std::array<std::size_t, 2> OBJECT_INDEXES = { 1, 4 }; // Each object ID is followed by its state
 
 		for (auto &pending : state.pending)
@@ -5853,8 +5881,13 @@ namespace isobus
 				// Only a retry with unchanged data keeps its number (ISO 11783-6:2018 H.1)
 				const std::size_t index = get_transaction_number_index(pending.data.front());
 				pending.data[index] = static_cast<std::uint8_t>((get_next_transaction_number(state) << 4) | (pending.data[index] & 0x0F));
+				// So it is a new message, which has all its retries and can't be answered before it was sent
+				pending.numberOfRetries = 0;
+				pending.timestamp_ms = SystemTiming::get_timestamp_ms();
+				changedMessages.push_back(pending.data);
 			}
 		}
+		return changedMessages;
 	}
 
 	bool VirtualTerminalServer::send_activation_message(std::vector<std::uint8_t> data, const std::shared_ptr<ControlFunction> &destination) const
@@ -5868,6 +5901,7 @@ namespace isobus
 		LOCK_GUARD(RecursiveMutex, activationMessageSendMutex);
 		bool isPending = false;
 		std::uint32_t identifier = 0;
+		std::vector<std::vector<std::uint8_t>> changedMessages;
 
 		if (VTVersion::Version6 == get_version())
 		{
@@ -5892,7 +5926,7 @@ namespace isobus
 				}
 				if (static_cast<std::uint8_t>(Function::VTOnUserLayoutHideShowMessage) == data.front())
 				{
-					update_pending_visibility(state, data);
+					changedMessages = update_pending_visibility(state, data);
 				}
 
 				// Recorded before sending, as the response is processed on another thread
@@ -5904,6 +5938,17 @@ namespace isobus
 				state.pending.push_back(std::move(pending));
 				isPending = true;
 			}
+		}
+
+		// Before the new message, so its states arrive last. One that can't be sent now is sent as a retry
+		for (const auto &changed : changedMessages)
+		{
+			static_cast<void>(CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                                 changed.data(),
+			                                                                 static_cast<std::uint32_t>(changed.size()),
+			                                                                 serverInternalControlFunction,
+			                                                                 destination,
+			                                                                 get_priority()));
 		}
 
 		const bool retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
@@ -5950,13 +5995,11 @@ namespace isobus
 
 		if (activationMessageStates.end() != state)
 		{
-			// The messages without a TAN are answered in the order they were sent
 			auto &pendingMessages = state->second.pending;
 			const std::size_t transactionNumberIndex = get_transaction_number_index(response.front());
 			const auto answered = std::find_if(pendingMessages.begin(), pendingMessages.end(), [&response, transactionNumberIndex](const PendingActivationMessage &pending) {
 				return (pending.data.front() == response.front()) &&
-				  ((0 == transactionNumberIndex) ||
-				   ((transactionNumberIndex < response.size()) && ((pending.data[transactionNumberIndex] >> 4) == (response[transactionNumberIndex] >> 4))));
+				  ((0 == transactionNumberIndex) ? is_answered_by_object(pending.data, response) : ((transactionNumberIndex < response.size()) && ((pending.data[transactionNumberIndex] >> 4) == (response[transactionNumberIndex] >> 4))));
 			});
 
 			if (pendingMessages.end() != answered)

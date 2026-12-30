@@ -1580,6 +1580,12 @@ namespace isobus
 		/// @returns true if the prior message is outdated
 		static bool is_replaced_by(const std::vector<std::uint8_t> &prior, const std::vector<std::uint8_t> &current);
 
+		/// @brief Checks if a response is about the objects of an activation message without a TAN (ISO 11783-6:2018 H.15, H.17 and H.19)
+		/// @param[in] message The activation message
+		/// @param[in] response A response with the same function code
+		/// @returns true if the object IDs match
+		static bool is_answered_by_object(const std::vector<std::uint8_t> &message, const std::vector<std::uint8_t> &response);
+
 		/// @brief Returns the TAN for a new activation message. The caller holds activationMessageMutex.
 		/// @param[in,out] state The activation messages of the working set
 		/// @returns The next number that no unanswered message uses, if there is one
@@ -1589,7 +1595,8 @@ namespace isobus
 		/// not report a prior state. The caller holds activationMessageMutex.
 		/// @param[in,out] state The activation messages of the working set
 		/// @param[in] current The new VT On User-Layout Hide/Show message
-		static void update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current);
+		/// @returns The messages that changed. Each is a new message with its own TAN now, which the caller has to send
+		static std::vector<std::vector<std::uint8_t>> update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current);
 
 		/// @brief Sends an activation message. If the VT and the working set are both version 6 or later, it gets a TAN
 		/// and is sent again until the working set answers (ISO 11783-6:2018 H.1).
