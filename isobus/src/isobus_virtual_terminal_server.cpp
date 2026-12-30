@@ -161,6 +161,9 @@ namespace isobus
 	/// @brief The VT status message busy code bit index for "VT is busy parsing an object pool" (VT version 3 and later)
 	constexpr std::uint8_t BUSY_PARSING_OBJECT_POOL_BIT = 4;
 
+	/// @brief The VT status message busy code bit index for "auxiliary controls learn mode active" (VT version 3 and later)
+	constexpr std::uint8_t AUXILIARY_LEARN_MODE_BIT = 6;
+
 	/// @brief How long a working set has to answer an activation message before it is sent again (ISO 11783-6:2018 H.1)
 	static constexpr std::uint32_t ACTIVATION_RESPONSE_TIMEOUT_MS = 300;
 
@@ -724,6 +727,203 @@ namespace isobus
 		activeWorkingSet = workingSet;
 		activeWorkingSetMasterAddress = workingSet->get_control_function()->get_address();
 		activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSet->get_working_set_object())->get_active_mask();
+	}
+
+	bool VirtualTerminalServer::get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t objectID)
+	{
+		std::vector<std::uint16_t> stack = { rootID };
+		std::set<std::uint16_t> visited;
+
+		while (!stack.empty())
+		{
+			const std::uint16_t id = stack.back();
+			stack.pop_back();
+
+			if ((NULL_OBJECT_ID == id) || (!visited.insert(id).second))
+			{
+				continue;
+			}
+
+			const auto object = workingSet->get_object_by_id(id);
+			bool drawsAllChildren = true;
+
+			if (nullptr == object)
+			{
+				continue;
+			}
+			switch (object->get_object_type())
+			{
+				case VirtualTerminalObjectType::Container:
+				{
+					if (std::static_pointer_cast<Container>(object)->get_hidden())
+					{
+						continue;
+					}
+				}
+				break;
+
+				case VirtualTerminalObjectType::ObjectPointer:
+				{
+					stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
+				}
+				break;
+
+				case VirtualTerminalObjectType::Animation:
+				{
+					stack.push_back(std::static_pointer_cast<Animation>(object)->get_shown_object_id());
+					drawsAllChildren = false;
+				}
+				break;
+
+				case VirtualTerminalObjectType::InputList:
+				case VirtualTerminalObjectType::OutputList:
+				{
+					const auto list = std::static_pointer_cast<ListVTObject>(object);
+					const auto variable = (NULL_OBJECT_ID == list->get_variable_reference()) ? nullptr : workingSet->get_object_by_id(list->get_variable_reference());
+					const std::uint32_t index = ((nullptr != variable) && (VirtualTerminalObjectType::NumberVariable == variable->get_object_type())) ? std::static_pointer_cast<NumberVariable>(variable)->get_value() : list->get_value();
+
+					if (index < object->get_number_children())
+					{
+						stack.push_back(object->get_child_id(static_cast<std::uint16_t>(index)));
+					}
+					drawsAllChildren = false;
+				}
+				break;
+
+				default:
+					break;
+			}
+
+			if (objectID == id)
+			{
+				return true;
+			}
+			if (drawsAllChildren)
+			{
+				for (std::uint16_t i = 0; i < object->get_number_children(); i++)
+				{
+					stack.push_back(object->get_child_id(i));
+				}
+			}
+		}
+		return false;
+	}
+
+	bool VirtualTerminalServer::get_is_animation_visible(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const
+	{
+		const auto workingSetObject = workingSet->get_working_set_object();
+		bool retVal = false;
+
+		if ((workingSet == activeWorkingSet) && (nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			const std::uint16_t activeMaskID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto softKeyMask = get_soft_key_mask_of((NULL_OBJECT_ID == activeMaskID) ? nullptr : workingSet->get_object_by_id(activeMaskID), workingSet);
+
+			retVal = get_is_drawn_by(workingSet, activeMaskID, objectID) ||
+			  ((nullptr != softKeyMask) && get_is_drawn_by(workingSet, softKeyMask->get_id(), objectID));
+		}
+		return retVal;
+	}
+
+	void VirtualTerminalServer::animation_advanced(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t)
+	{
+		onRepaintEventDispatcher.call(workingSet);
+	}
+
+	void VirtualTerminalServer::collect_animations(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet)
+	{
+		std::vector<AnimationTimer> timers;
+
+		for (const auto &item : workingSet->get_object_tree())
+		{
+			if ((nullptr != item.second) && (VirtualTerminalObjectType::Animation == item.second->get_object_type()))
+			{
+				const auto animation = std::static_pointer_cast<Animation>(item.second);
+				// An animation that an update of the pool did not replace keeps running
+				const auto known = std::find_if(animationTimers.begin(), animationTimers.end(), [&animation](const AnimationTimer &timer) {
+					return timer.animation.lock() == animation;
+				});
+				timers.push_back((animationTimers.end() == known) ? AnimationTimer{ workingSet, animation, 0, SystemTiming::get_timestamp_ms() - ANIMATION_VISIBILITY_INTERVAL_MS, false, false } : *known);
+			}
+		}
+		animationTimers.erase(std::remove_if(animationTimers.begin(), animationTimers.end(), [&workingSet](const AnimationTimer &timer) {
+			                      return timer.animation.expired() || (timer.workingSet.lock() == workingSet);
+		                      }),
+		                      animationTimers.end());
+		animationTimers.insert(animationTimers.end(), timers.begin(), timers.end());
+	}
+
+	void VirtualTerminalServer::restart_animation_timer(const std::shared_ptr<Animation> &animation)
+	{
+		for (auto &timer : animationTimers)
+		{
+			if (timer.animation.lock() == animation)
+			{
+				timer.stepTimestamp_ms = SystemTiming::get_timestamp_ms();
+				timer.isRestarted = true;
+			}
+		}
+	}
+
+	void VirtualTerminalServer::advance_animations()
+	{
+		if (animationTimers.empty() || (!SystemTiming::time_expired_ms(animationCheckTimestamp_ms, ANIMATION_CHECK_INTERVAL_MS)))
+		{
+			return;
+		}
+		animationCheckTimestamp_ms = SystemTiming::get_timestamp_ms();
+		animationTimers.erase(std::remove_if(animationTimers.begin(), animationTimers.end(), [](const AnimationTimer &timer) {
+			                      return timer.workingSet.expired() || timer.animation.expired();
+		                      }),
+		                      animationTimers.end());
+
+		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> advanced;
+		for (auto &timer : animationTimers)
+		{
+			const auto workingSet = timer.workingSet.lock();
+			const auto animation = timer.animation.lock();
+
+			if ((nullptr == workingSet) || (nullptr == animation) || (!animation->get_enabled()) || (0 == animation->get_refresh_interval()))
+			{
+				timer.running = false;
+				timer.isRestarted = false;
+			}
+			else
+			{
+				const bool isRestarted = timer.isRestarted;
+				const bool isStepDue = timer.running && SystemTiming::time_expired_ms(timer.stepTimestamp_ms, animation->get_refresh_interval());
+
+				// Looking for the animation in the mask takes time, so it is not done at every update
+				if (isRestarted || isStepDue || SystemTiming::time_expired_ms(timer.visibilityTimestamp_ms, ANIMATION_VISIBILITY_INTERVAL_MS))
+				{
+					const bool wasRunning = timer.running;
+					timer.isRestarted = false;
+					timer.visibilityTimestamp_ms = SystemTiming::get_timestamp_ms();
+					// The timer is suspended while the animation is not visible (ISO 11783-6:2018 B.25)
+					timer.running = get_is_animation_visible(workingSet, animation->get_id());
+
+					if (timer.running && (!wasRunning) && (!isRestarted))
+					{
+						timer.stepTimestamp_ms = SystemTiming::get_timestamp_ms();
+					}
+				}
+
+				if (timer.running && isStepDue)
+				{
+					// On a fixed grid, unless a step comes so late that the next one would follow at once
+					timer.stepTimestamp_ms = SystemTiming::get_next_period_start_ms(timer.stepTimestamp_ms, animation->get_refresh_interval(), animation->get_refresh_interval() / 2);
+					if (animation->advance())
+					{
+						advanced.emplace_back(workingSet, animation->get_id());
+					}
+				}
+			}
+		}
+		// After the loop, as the application may do anything in the hook
+		for (const auto &step : advanced)
+		{
+			animation_advanced(step.first, step.second);
+		}
 	}
 
 	/// @brief Counts the macros running on this thread, which the response senders check because a command run from a macro gets no response.
@@ -1300,6 +1500,96 @@ namespace isobus
 	EventDispatcher<VirtualTerminalServer::AuxiliaryAssignment, VirtualTerminalServer::AuxiliaryAssignmentEvent> &VirtualTerminalServer::get_on_auxiliary_assignment_event_dispatcher()
 	{
 		return onAuxiliaryAssignmentEventDispatcher;
+	}
+
+	void VirtualTerminalServer::set_auxiliary_learn_mode(bool active)
+	{
+		if (active != isAuxiliaryLearnModeActive.exchange(active))
+		{
+			LOG_INFO("[VT Server]: Auxiliary controls learn mode is now %s.", active ? "on" : "off");
+		}
+	}
+
+	bool VirtualTerminalServer::get_auxiliary_learn_mode() const
+	{
+		return isAuxiliaryLearnModeActive;
+	}
+
+	EventDispatcher<VirtualTerminalServer::AuxiliaryInputStatus> &VirtualTerminalServer::get_on_auxiliary_input_status_event_dispatcher()
+	{
+		return onAuxiliaryInputStatusEventDispatcher;
+	}
+
+	void VirtualTerminalServer::process_auxiliary_input_status_message(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
+	{
+		const auto &data = message.get_data();
+		AuxiliaryInputStatus status;
+		status.inputWorkingSet = workingSet;
+		status.inputObjectID = get_little_endian_uint16(data, 1);
+		status.value1 = get_little_endian_uint16(data, 3);
+		status.value2 = get_little_endian_uint16(data, 5);
+		status.isActivated = (0 != (data[7] & 0x02));
+		status.isLocked = (0 != (data[7] & 0x04));
+		status.isInteractionDetectedWhileLocked = (0 != (data[7] & 0x08));
+
+		// Outside of learn mode the status is for the implements (ISO 11783-6 J.7.9)
+		if (isAuxiliaryLearnModeActive && has_object_of_type(*workingSet, status.inputObjectID, VirtualTerminalObjectType::AuxiliaryInputType2))
+		{
+			onAuxiliaryInputStatusEventDispatcher.call(status);
+		}
+	}
+
+	/// @brief Groups a working set's auxiliary objects of one type into Auxiliary Capabilities sets.
+	/// @param workingSet The working set to list.
+	/// @param type AuxiliaryInputType2 or AuxiliaryFunctionType2.
+	/// @param assignments The current assignments, for the assigned attribute.
+	/// @returns Three bytes per set: instances, function attribute and assigned attribute.
+	static std::vector<std::uint8_t> get_auxiliary_capability_sets(VirtualTerminalServerManagedWorkingSet &workingSet, VirtualTerminalObjectType type, const std::vector<VirtualTerminalServer::AuxiliaryAssignment> &assignments)
+	{
+		const bool isFunction = (VirtualTerminalObjectType::AuxiliaryFunctionType2 == type);
+		std::vector<std::uint8_t> sets;
+
+		// Only object pools the VT has answered count as sent (ISO 11783-6 J.7.14)
+		if (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Joined == workingSet.get_object_pool_processing_state())
+		{
+			for (const auto &object : workingSet.get_object_tree())
+			{
+				std::uint32_t functionAttribute = 0;
+
+				// Both object types have their function attributes as attribute 2
+				if ((nullptr != object.second) &&
+				    (type == object.second->get_object_type()) &&
+				    object.second->get_attribute(static_cast<std::uint8_t>(AuxiliaryInputType2::AttributeName::FunctionAttributes), functionAttribute))
+				{
+					bool isAssigned = false;
+
+					for (const auto &assignment : assignments)
+					{
+						const auto &assignedWorkingSet = isFunction ? assignment.functionWorkingSet : assignment.inputWorkingSet;
+						const auto assignedObjectID = isFunction ? assignment.functionObjectID : assignment.inputObjectID;
+						isAssigned = isAssigned || ((&workingSet == assignedWorkingSet.get()) && (object.first == assignedObjectID) && assignment.isAcknowledged && (!assignment.hasFailed) && (nullptr != assignment.inputWorkingSet));
+					}
+
+					const auto assignedAttribute = static_cast<std::uint8_t>((isFunction ? 0x01 : 0x00) | (isAssigned ? 0x02 : 0x00));
+					bool isCounted = false;
+
+					for (std::size_t i = 0; (i < sets.size()) && (!isCounted); i += 3)
+					{
+						isCounted = (static_cast<std::uint8_t>(functionAttribute) == sets[i + 1]) && (assignedAttribute == sets[i + 2]) && (sets[i] < 0xFF);
+						if (isCounted)
+						{
+							sets[i]++;
+						}
+					}
+
+					if ((!isCounted) && (sets.size() < (3 * 0xFF)))
+					{
+						sets.insert(sets.end(), { 1, static_cast<std::uint8_t>(functionAttribute), assignedAttribute });
+					}
+				}
+			}
+		}
+		return sets;
 	}
 
 	bool VirtualTerminalServer::get_is_primary_vt() const
@@ -3317,6 +3607,17 @@ namespace isobus
 			}
 			break;
 
+			case Function::AuxiliaryCapabilitiesRequest:
+			{
+				// Any control function can ask, in VT version 5 and later (ISO 11783-6 J.7.13)
+				if (get_vt_version_byte(get_version()) >= 5)
+				{
+					send_auxiliary_capabilities_response(data.at(1), get_response_destination(message.get_source_control_function()));
+					retVal = true;
+				}
+			}
+			break;
+
 			// Any ECU can ask all VTs to show their VT Number, also one without a working set (ISO 11783-6:2018 D.18)
 			case Function::IdentifyVTMessage:
 			{
@@ -3830,11 +4131,16 @@ namespace isobus
 
 						case VirtualTerminalObjectType::Animation:
 						{
-							// Todo std::static_pointer_cast<Animation>(lTargetObject)->set_value(value);
-							// onChangeNumericValueEventDispatcher.call(objectId, value);
-							send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::AnyOtherError)), value, message.get_source_control_function());
-							LOG_WARNING("[VT Server]: Client %u change numeric value for animation not implemented yet", managedWorkingSet->get_control_function()->get_address());
-							logSuccess = false;
+							const auto animation = std::static_pointer_cast<Animation>(lTargetObject);
+							const bool valueChanged = (get_byte(value, 0) != animation->get_value());
+							animation->set_value(get_byte(value, 0));
+							restart_animation_timer(animation);
+
+							if (valueChanged)
+							{
+								onRepaintEventDispatcher.call(managedWorkingSet);
+							}
+							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 						}
 						break;
 
@@ -4006,6 +4312,21 @@ namespace isobus
 									disabled = false;
 									accepted = false;
 									send_enable_disable_object_response(objectId, get_bit(static_cast<std::uint8_t>(EnableDisableObjectErrorBit::InvalidObjectID)), (0 != data[3]), message.get_source_control_function());
+								}
+							}
+							break;
+
+							case VirtualTerminalObjectType::Animation:
+							{
+								const auto animation = std::static_pointer_cast<Animation>(lTargetObject);
+								const bool stateChanged = (enable != animation->get_enabled());
+								animation->change_enabled(enable);
+								send_enable_disable_object_response(objectId, 0, enable, message.get_source_control_function());
+
+								if (stateChanged)
+								{
+									restart_animation_timer(animation);
+									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
 							}
 							break;
@@ -4467,6 +4788,12 @@ namespace isobus
 						{
 							onRepaintEventDispatcher.call(managedWorkingSet);
 						}
+						if ((VirtualTerminalObjectType::Animation == targetObject->get_object_type()) &&
+						    ((static_cast<std::uint8_t>(Animation::AttributeName::Value) == attributeID) ||
+						     (static_cast<std::uint8_t>(Animation::AttributeName::Enabled) == attributeID)))
+						{
+							restart_animation_timer(std::static_pointer_cast<Animation>(targetObject));
+						}
 						process_macro(targetObject, EventID::OnChangeAttribute, targetObject->get_object_type(), managedWorkingSet);
 					}
 					else
@@ -4580,6 +4907,24 @@ namespace isobus
 							case VirtualTerminalObjectType::InputList:
 							{
 								if (std::static_pointer_cast<InputList>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree()))
+								{
+									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
+									notify_focus_lost_if_removed(managedWorkingSet);
+									LOG_DEBUG("[VT Server]: Client %u change list item command: Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
+								else
+								{
+									const auto errorBit = (listIndex >= targetObject->get_number_children()) ? ChangeListItemErrorBit::InvalidListIndex : ChangeListItemErrorBit::InvalidNewListItemObjectID;
+									send_change_list_item_response(objectID, newObjectID, get_bit(static_cast<std::uint8_t>(errorBit)), listIndex, message.get_source_control_function());
+									LOG_WARNING("[VT Server]: Client %u change list item command failed. Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
+								}
+							}
+							break;
+
+							case VirtualTerminalObjectType::Animation:
+							{
+								if (std::static_pointer_cast<Animation>(targetObject)->change_list_item(listIndex, newObjectID, managedWorkingSet->get_object_tree()))
 								{
 									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
 									notify_focus_lost_if_removed(managedWorkingSet);
@@ -5154,6 +5499,12 @@ namespace isobus
 			}
 			break;
 
+			case Function::AuxiliaryInputTypeTwoStatusMessage:
+			{
+				process_auxiliary_input_status_message(message, managedWorkingSet);
+			}
+			break;
+
 			case Function::ExecuteMacroCommand:
 			{
 				auto objectID = static_cast<std::uint16_t>(data[1]);
@@ -5521,7 +5872,6 @@ namespace isobus
 			case Function::VTControlAudioSignalTerminationMessage:
 			case Function::VTChangeSoftKeyMaskMessage: // The VT Change Soft Key Mask response of the working set (H.17)
 			case Function::AuxiliaryAssignmentTypeOneCommand:
-			case Function::AuxiliaryInputTypeTwoStatusMessage:
 			{
 				process_activation_response(message.get_source_control_function(), data);
 			}
@@ -5558,6 +5908,7 @@ namespace isobus
 			case Function::GetTextFontDataMessage:
 			case Function::GetWindowMaskDataMessage:
 			case Function::GetHardwareMessage:
+			case Function::AuxiliaryCapabilitiesRequest:
 			case Function::UnsupportedVTFunctionMessage:
 				break;
 
@@ -5574,8 +5925,6 @@ namespace isobus
 			}
 			break;
 
-			// TODO: implement this, until then it is answered as unsupported
-			case Function::AuxiliaryCapabilitiesRequest:
 			default:
 			{
 				answer_unsupported_function(message);
@@ -7801,6 +8150,49 @@ namespace isobus
 		                                                      get_priority());
 	}
 
+	bool VirtualTerminalServer::send_auxiliary_capabilities_response(std::uint8_t requestType, std::shared_ptr<ControlFunction> destination) const
+	{
+		constexpr std::uint8_t FUNCTION_UNITS_REQUEST = 1;
+		const auto type = (FUNCTION_UNITS_REQUEST == requestType) ? VirtualTerminalObjectType::AuxiliaryFunctionType2 : VirtualTerminalObjectType::AuxiliaryInputType2;
+		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::AuxiliaryCapabilitiesRequest), 0 };
+
+		// An invalid request type lists no units (ISO 11783-6 J.7.14)
+		if (requestType <= FUNCTION_UNITS_REQUEST)
+		{
+			const auto assignments = get_auxiliary_assignments();
+
+			for (const auto &workingSet : managedWorkingSetList)
+			{
+				const auto sets = get_auxiliary_capability_sets(*workingSet, type, assignments);
+
+				if ((!sets.empty()) && (buffer[1] < 0xFF))
+				{
+					const std::uint64_t name = workingSet->get_control_function()->get_NAME().get_full_name();
+
+					for (std::uint8_t i = 0; i < 8; i++)
+					{
+						buffer.push_back(static_cast<std::uint8_t>(name >> (8 * i)));
+					}
+					buffer.push_back(static_cast<std::uint8_t>(sets.size() / 3));
+					buffer.insert(buffer.end(), sets.begin(), sets.end());
+					buffer[1]++;
+				}
+			}
+		}
+
+		// Only a short response is padded, to 8 bytes (ISO 11783-6 4.6.26)
+		if (buffer.size() < CAN_DATA_LENGTH)
+		{
+			buffer.resize(CAN_DATA_LENGTH, 0xFF);
+		}
+		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		                                                      buffer.data(),
+		                                                      static_cast<std::uint32_t>(buffer.size()),
+		                                                      serverInternalControlFunction,
+		                                                      destination,
+		                                                      get_priority());
+	}
+
 	bool VirtualTerminalServer::send_auxiliary_input_status_enable_command(std::uint16_t inputObjectID, bool enable, std::shared_ptr<ControlFunction> destination) const
 	{
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
@@ -7921,6 +8313,11 @@ namespace isobus
 				{
 					busyCodes |= get_bit(BUSY_PARSING_OBJECT_POOL_BIT);
 				}
+			}
+
+			if (isAuxiliaryLearnModeReported)
+			{
+				busyCodes |= get_bit(AUXILIARY_LEARN_MODE_BIT);
 			}
 		}
 
@@ -8097,6 +8494,7 @@ namespace isobus
 		process_unanswered_activation_messages(drainTimestamp_ms);
 		report_shut_down_working_sets();
 		end_expired_or_hidden_mask_locks();
+		advance_animations();
 
 		// The working set master can change its address, for example after a Commanded Address,
 		// and the VT Status message has to report the address it has now (ISO 11783-6:2018 G.2)
@@ -8107,12 +8505,28 @@ namespace isobus
 			activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
 		}
 
+		// Read once, as the application can change it from another thread while the message is sent
+		const bool wasLearnModeReported = isAuxiliaryLearnModeReported;
+		isAuxiliaryLearnModeReported = isAuxiliaryLearnModeActive;
+		const bool isLearnModeChanged = (wasLearnModeReported != isAuxiliaryLearnModeReported);
 		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
 			// On a fixed grid, so the period does not grow by the latency of each update() call. A status message more than
 			// a tenth of a period late restarts the grid, or the next one would follow it after less than 0.9 s
 			statusMessageTimestamp_ms = isobus::SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS, STATUS_MESSAGE_INTERVAL_MS / 10);
+		}
+		// The timestamp can be a tenth of a period before the last message was sent, see above
+		else if (isLearnModeChanged &&
+		         (isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, MIN_STATUS_MESSAGE_SPACING_MS + (STATUS_MESSAGE_INTERVAL_MS / 10))) &&
+		         (send_status_message()))
+		{
+			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+		}
+		else
+		{
+			// Not sent yet, so the next update() tries again
+			isAuxiliaryLearnModeReported = wasLearnModeReported;
 		}
 
 		struct ParsedWorkingSet
@@ -8236,6 +8650,7 @@ namespace isobus
 		{
 			if (parsed.success)
 			{
+				collect_animations(parsed.workingSet);
 				revalidate_auxiliary_assignments(parsed.workingSet);
 				notify_focus_lost_if_removed(parsed.workingSet, true);
 			}

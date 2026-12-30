@@ -18,6 +18,7 @@
 #include "isobus/utility/event_dispatcher.hpp"
 #include "isobus/utility/thread_synchronization.hpp"
 
+#include <atomic>
 #include <deque>
 #include <map>
 #include <string>
@@ -525,6 +526,29 @@ namespace isobus
 		/// @param[in] workingSet The working set that can become active
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Checks if an object is drawn when another object is drawn
+		/// @details Follows Object Pointers, visible Containers, and the shown item of lists and animations.
+		/// @param[in] workingSet The working set that owns the objects
+		/// @param[in] rootID The object to start at, like a mask
+		/// @param[in] objectID The object to look for
+		/// @returns True if the object is drawn, otherwise false
+		static bool get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t objectID);
+
+		/// @brief Tells if an Animation object is visible, called from update() for each enabled Animation object with a refresh interval
+		/// @details The server only advances visible animations (ISO 11783-6:2018 B.25). By default an animation is visible when
+		/// the active mask of the active working set shows it. Override this if the application shows objects in other places too,
+		/// like a User-Layout Data Mask.
+		/// @param[in] workingSet The working set that owns the animation
+		/// @param[in] objectID The object ID of the animation
+		/// @returns True if the animation is visible, otherwise false
+		virtual bool get_is_animation_visible(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const;
+
+		/// @brief This function is called from update() when an Animation object has moved on to its next item
+		/// @details By default it raises a repaint event for the working set. Override it to redraw only the animation.
+		/// @param[in] workingSet The working set that owns the animation
+		/// @param[in] objectID The object ID of the animation
+		virtual void animation_advanced(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
+
 		/// @brief This function is called when the active working set asks the VT to activate another one (ISO 11783-6:2018 F.64)
 		/// @details The server has already checked the command: the working set has an object pool whose active mask is a Data Mask,
 		/// and no Alarm Mask is shown. The Working Set object may be one the operator can't select.
@@ -774,6 +798,32 @@ namespace isobus
 		/// @brief Returns the event dispatcher for auxiliary assignment events, called from update()
 		/// @returns The event dispatcher for auxiliary assignment events
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> &get_on_auxiliary_assignment_event_dispatcher();
+
+		/// @brief The status of an Auxiliary Input, as sent to the VT in learn mode
+		struct AuxiliaryInputStatus
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> inputWorkingSet; ///< The working set of the input
+			std::uint16_t inputObjectID = NULL_OBJECT_ID; ///< The Auxiliary Input object ID
+			std::uint16_t value1 = 0; ///< Value 1, its meaning depends on the function type
+			std::uint16_t value2 = 0; ///< Value 2, its meaning depends on the function type
+			bool isActivated = false; ///< True if the operator activated the input
+			bool isLocked = false; ///< True if the input is locked (VT 6+)
+			bool isInteractionDetectedWhileLocked = false; ///< True if operated while locked (VT 6+)
+		};
+
+		/// @brief Turns the auxiliary controls learn mode on or off
+		/// @details Only turn it on while the assignment screen is shown. It can be called from any thread,
+		/// update() then sends the VT Status message.
+		/// @param[in] active True to turn learn mode on, false to turn it off
+		void set_auxiliary_learn_mode(bool active);
+
+		/// @brief Returns if the auxiliary controls learn mode is on
+		/// @returns True if learn mode is on
+		bool get_auxiliary_learn_mode() const;
+
+		/// @brief Returns the event dispatcher for learn mode input statuses, called from update()
+		/// @returns The event dispatcher for auxiliary input status events
+		EventDispatcher<AuxiliaryInputStatus> &get_on_auxiliary_input_status_event_dispatcher();
 
 		//----------------- Other Server Settings -----------------------------
 
@@ -1488,6 +1538,12 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_auxiliary_input_status_enable_command(std::uint16_t inputObjectID, bool enable, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends an Auxiliary Capabilities response
+		/// @param[in] requestType 0 for input units, 1 for function units, others list none
+		/// @param[in] destination The control function that sent the request
+		/// @returns True if the message was sent, otherwise false
+		bool send_auxiliary_capabilities_response(std::uint8_t requestType, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends a response to the select input object command
 		/// @param[in] objectID The object ID for the object
 		/// @param[in] errorBitfield An error bitfield
@@ -1589,6 +1645,7 @@ namespace isobus
 		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
 		static constexpr std::uint32_t STATUS_MESSAGE_INTERVAL_MS = 1000; ///< The VT Status message is sent once per this period (ISO 11783-6 Annex G.2)
+		static constexpr std::uint32_t MIN_STATUS_MESSAGE_SPACING_MS = 200; ///< A changed VT Status message is sent at most 5 times per second (ISO 11783-6 Annex G.2)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events
@@ -1760,6 +1817,33 @@ namespace isobus
 			std::uint32_t lockTimestamp_ms; ///< When the lock started
 		};
 
+		/// @brief The timer of an Animation object
+		struct AnimationTimer
+		{
+			std::weak_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the animation
+			std::weak_ptr<Animation> animation; ///< The animation, expired when the pool was deleted or the object replaced
+			std::uint32_t stepTimestamp_ms; ///< When the current refresh interval started
+			std::uint32_t visibilityTimestamp_ms; ///< When the animation was last looked for on the mask
+			bool running; ///< False while the timer is suspended, the interval starts again when the animation can run
+			bool isRestarted; ///< The interval was started by a command, so the next update checks if the animation is visible
+		};
+
+		/// @brief Sets up the timers of the Animation objects of a working set after its pool was parsed
+		/// @param[in] workingSet The working set
+		void collect_animations(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Starts the refresh interval of an animation again
+		/// @param[in] animation The animation
+		void restart_animation_timer(const std::shared_ptr<Animation> &animation);
+
+		/// @brief Advances the visible animations whose refresh interval has expired
+		void advance_animations();
+
+		static constexpr std::uint32_t ANIMATION_VISIBILITY_INTERVAL_MS = 100; ///< How often an animation is checked for being visible
+		static constexpr std::uint32_t ANIMATION_CHECK_INTERVAL_MS = 20; ///< The shortest time between two checks of the animations
+		std::vector<AnimationTimer> animationTimers; ///< The timers of the Animation objects of all working sets
+		std::uint32_t animationCheckTimestamp_ms = 0; ///< When the animations were last checked
+
 		/// @brief Answers a Select Active Working Set command and activates the working set (ISO 11783-6:2018 F.64 and F.65)
 		/// @param[in] message The command
 		/// @param[in] workingSet The working set that sent the command
@@ -1888,6 +1972,11 @@ namespace isobus
 		/// @param[in] message The response
 		/// @param[in] workingSet The working set that sent it
 		void process_auxiliary_input_status_enable_response(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Handles an Auxiliary Input Type 2 Status message sent to the VT in learn mode
+		/// @param[in] message The status message
+		/// @param[in] workingSet The working set that sent it
+		void process_auxiliary_input_status_message(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief Sends due auxiliary commands, handles timeouts and reports events. Called from update().
 		void update_auxiliary_assignments();
@@ -2206,6 +2295,9 @@ namespace isobus
 		mutable Mutex auxiliaryAssignmentMutex; ///< Protects the auxiliary assignment state
 		bool auxiliaryAssignmentsHandledByApplication = false; ///< True if the application makes the auxiliary assignments itself
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events
+		EventDispatcher<AuxiliaryInputStatus> onAuxiliaryInputStatusEventDispatcher; ///< Event dispatcher for learn mode input statuses
+		std::atomic<bool> isAuxiliaryLearnModeActive = { false }; ///< True while the auxiliary controls learn mode is on
+		bool isAuxiliaryLearnModeReported = false; ///< The learn mode that the VT Status message reports, only used on the thread that calls update()
 		std::vector<MaskLock> maskLocks; ///< The mask locks, at most one per working set
 
 		/// @brief A received message and the time it arrived
