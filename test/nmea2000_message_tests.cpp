@@ -289,6 +289,32 @@ TEST_F(NMEA2000Test, PositionDeltaHighPrecisionRapidUpdateDataInterface)
 	EXPECT_EQ(-9000, deltaLongitude);
 }
 
+TEST_F(NMEA2000Test, ReceivedPositionDeltasKeepTheirSign)
+{
+	const std::vector<std::pair<std::int32_t, std::int32_t>> latitudeAndLongitudeDeltas = {
+		{ -5000, -9000 },
+		{ -1, 0 },
+		{ -8388608, 8388607 },
+	};
+
+	for (const auto &deltas : latitudeAndLongitudeDeltas)
+	{
+		PositionDeltaHighPrecisionRapidUpdate sentPositionDelta(nullptr);
+		sentPositionDelta.set_latitude_delta(deltas.first);
+		sentPositionDelta.set_longitude_delta(deltas.second);
+
+		std::vector<std::uint8_t> messageBuffer;
+		sentPositionDelta.serialize(messageBuffer);
+		const CANMessage receivedMessage(CANMessage::Type::Receive, CANIdentifier{ 0x19F80352 }, messageBuffer, nullptr, nullptr, 0);
+
+		PositionDeltaHighPrecisionRapidUpdate receivedPositionDelta(nullptr);
+		receivedPositionDelta.deserialize(receivedMessage);
+
+		EXPECT_EQ(deltas.first, receivedPositionDelta.get_raw_latitude_delta()) << "latitude delta " << deltas.first;
+		EXPECT_EQ(deltas.second, receivedPositionDelta.get_raw_longitude_delta()) << "longitude delta " << deltas.second;
+	}
+}
+
 TEST_F(NMEA2000Test, GNSSPositionDataDataInterface)
 {
 	GNSSPositionData messageDataUnderTest(nullptr);
