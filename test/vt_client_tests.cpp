@@ -113,10 +113,15 @@ public:
 
 	void test_wrapper_set_screen(std::uint16_t dataMaskPixels, std::uint8_t softKeyPixels)
 	{
+		test_wrapper_set_screen(dataMaskPixels, softKeyPixels, softKeyPixels);
+	}
+
+	void test_wrapper_set_screen(std::uint16_t dataMaskPixels, std::uint8_t softKeyWidth, std::uint8_t softKeyHeight)
+	{
 		xPixels = dataMaskPixels;
 		yPixels = dataMaskPixels;
-		softKeyXAxisPixels = softKeyPixels;
-		softKeyYAxisPixels = softKeyPixels;
+		softKeyXAxisPixels = softKeyWidth;
+		softKeyYAxisPixels = softKeyHeight;
 	}
 
 	const std::vector<std::uint8_t> &test_wrapper_get_scaled_pool(std::uint8_t poolIndex) const
@@ -818,6 +823,33 @@ TEST_F(VirtualTerminalTest, AuxiliaryMaintenanceReadinessFollowsPoolStates)
 	});
 	ASSERT_NE(failedLoadFrames.end(), failedLoadMaintenance);
 	EXPECT_EQ(0, failedLoadMaintenance->data[3]);
+}
+
+TEST_F(VirtualTerminalTest, AuxiliaryMaintenanceIsSentOnAFixedGrid)
+{
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient client(can.partner, can.ecu);
+	client.set_auxiliary_input_model_identification_code(0x3344);
+	client.add_auxiliary_input_object_id(0x1234);
+	client.initialize(false);
+	// Runs update() after the given delay and tells whether it sent an Auxiliary Input Type 2 Maintenance message
+	const auto maintenance_sent_after_ms = [&](std::uint32_t delay_ms) {
+		time_source.update_for_ms(delay_ms);
+		client.update();
+		const auto frames = auxiliary_frames(can.vt);
+		return std::any_of(frames.begin(), frames.end(), [](const CANMessageFrame &frame) {
+			return (CANIdentifier(frame.identifier).get_parameter_group_number() == 0xE700) && (frame.data[0] == 0x23);
+		});
+	};
+
+	// After a long pause, the grid starts at this message (time S)
+	EXPECT_TRUE(maintenance_sent_after_ms(1000));
+	// update() runs 10 ms late, which must not move the grid: S + 100 ms
+	EXPECT_TRUE(maintenance_sent_after_ms(110));
+	// Not yet due at S + 190 ms
+	EXPECT_FALSE(maintenance_sent_after_ms(80));
+	// Still due at S + 200 ms, not 100 ms after the late message
+	EXPECT_TRUE(maintenance_sent_after_ms(10));
 }
 
 TEST_F(VirtualTerminalTest, EmptyPreferredAssignmentWaitsForCorrectVTResponse)
@@ -1548,8 +1580,8 @@ namespace
 		pool.push_back(1); // Number of objects
 		pool.push_back(0); // Number of macros
 		append_u16(pool, child);
-		append_u16(pool, 0); // X
-		append_u16(pool, 0); // Y
+		append_u16(pool, static_cast<std::uint16_t>(-12)); // X
+		append_u16(pool, 8); // Y
 	}
 
 	void append_output_rectangle(std::vector<std::uint8_t> &pool, std::uint16_t id)
@@ -1564,13 +1596,13 @@ namespace
 		pool.push_back(0); // Number of macros
 	}
 
-	void append_output_line(std::vector<std::uint8_t> &pool, std::uint16_t id)
+	void append_output_line(std::vector<std::uint8_t> &pool, std::uint16_t id, std::uint16_t width = 50, std::uint16_t height = 20)
 	{
 		append_u16(pool, id);
 		pool.push_back(static_cast<std::uint8_t>(VirtualTerminalObjectType::OutputLine));
 		append_u16(pool, 0xFFFF); // No line attributes
-		append_u16(pool, 50); // Width
-		append_u16(pool, 20); // Height
+		append_u16(pool, width);
+		append_u16(pool, height);
 		pool.push_back(0); // Line direction
 		pool.push_back(0); // Number of macros
 	}
@@ -1619,8 +1651,8 @@ namespace
 		pool.push_back(0); // Number of macros
 		pool.push_back(0); // Number of language codes
 		append_u16(pool, child);
-		append_u16(pool, 0); // X
-		append_u16(pool, 0); // Y
+		append_u16(pool, 8); // X
+		append_u16(pool, static_cast<std::uint16_t>(-12)); // Y
 	}
 
 	void append_animation(std::vector<std::uint8_t> &pool, std::uint16_t id, std::uint16_t child)
@@ -1694,6 +1726,182 @@ namespace
 		return (offset < 0) ? VirtualTerminalClient::FontSize::Size6x8 : static_cast<VirtualTerminalClient::FontSize>(pool[offset + 4]);
 	}
 } // namespace
+
+TEST_F(VirtualTerminalTest, AutoscalingKeepsNonzeroDimensionsVisible)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+	std::vector<std::uint8_t> pool;
+	append_output_line(pool, 400, 448, 1);
+	append_output_line(pool, 401, 0, 1);
+	append_output_string(pool, 402, 1, 0xFFFF);
+	clientUnderTest.set_object_pool(0, &pool);
+	clientUnderTest.set_object_pool_scaling(0, 480, 80);
+	clientUnderTest.test_wrapper_set_screen(400, 60);
+	ASSERT_TRUE(clientUnderTest.test_wrapper_scale_object_pools());
+
+	const auto &scaled = clientUnderTest.test_wrapper_get_scaled_pool(0);
+	EXPECT_EQ(ValuePair(373, 1), command_values(scaled, 5));
+	EXPECT_EQ(ValuePair(0, 1), command_values(scaled, find_object(scaled, 401, clientUnderTest) + 5));
+	EXPECT_EQ(1, width_of(scaled, 402, clientUnderTest));
+
+	std::uint8_t checkbox[13] = {};
+	checkbox[4] = 1;
+	ASSERT_TRUE(clientUnderTest.test_wrapper_resize_object(checkbox, 0.5f, VirtualTerminalObjectType::InputBoolean));
+	EXPECT_EQ(1, checkbox[4]);
+}
+
+TEST_F(VirtualTerminalTest, AutoscalingFitsTheWorkingSetAndKeysToTheShorterSide)
+{
+	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
+	constexpr std::uint16_t TILE_FONT = 100;
+	constexpr std::uint16_t TILE_LABEL = 200;
+	constexpr std::uint16_t KEY_LABEL = 201;
+	std::vector<std::uint8_t> pool;
+	append_working_set(pool, 1, 500, TILE_LABEL);
+	append_font_attributes(pool, TILE_FONT, VirtualTerminalClient::FontSize::Size32x32);
+	append_output_string(pool, TILE_LABEL, 72, TILE_FONT);
+	append_output_string(pool, KEY_LABEL, 80, 0xFFFF);
+	append_key(pool, 300, KEY_LABEL);
+	append_data_mask(pool, 500, {});
+	clientUnderTest.set_object_pool(0, &pool);
+	clientUnderTest.set_object_pool_scaling(0, 200, 80);
+	clientUnderTest.test_wrapper_set_supported_fonts(0xFF, 0xFF);
+	clientUnderTest.test_wrapper_set_screen(480, 80, 60);
+	ASSERT_TRUE(clientUnderTest.test_wrapper_scale_object_pools());
+
+	const auto &scaled = clientUnderTest.test_wrapper_get_scaled_pool(0);
+	EXPECT_EQ(ValuePair(6, static_cast<std::uint16_t>(-9)), command_values(scaled, 12));
+	EXPECT_EQ(54, width_of(scaled, TILE_LABEL, clientUnderTest));
+	EXPECT_EQ(VirtualTerminalClient::FontSize::Size16x24, font_size_of(scaled, TILE_FONT, clientUnderTest));
+	EXPECT_FLOAT_EQ(2.4f, clientUnderTest.get_object_scale_factor(500));
+	EXPECT_EQ(60, width_of(scaled, KEY_LABEL, clientUnderTest));
+	EXPECT_TRUE(clientUnderTest.send_change_size_command(KEY_LABEL, 80, 40, true));
+	EXPECT_EQ(ValuePair(60, 30), command_values(clientUnderTest.test_wrapper_take_queued_command(), 3));
+}
+
+TEST_F(VirtualTerminalTest, AutoscalingFitsAuxiliaryDesignatorsAndTheirChildren)
+{
+	constexpr VirtualTerminalObjectType types[] = {
+		VirtualTerminalObjectType::AuxiliaryFunctionType1,
+		VirtualTerminalObjectType::AuxiliaryInputType1,
+		VirtualTerminalObjectType::AuxiliaryFunctionType2,
+		VirtualTerminalObjectType::AuxiliaryInputType2
+	};
+	for (const auto type : types)
+	{
+		const auto typeID = static_cast<int>(type);
+		DerivedTestVTClient client(nullptr, nullptr);
+		std::vector<std::uint8_t> pool{ 1, 0, static_cast<std::uint8_t>(type), 0, 0 };
+		if (VirtualTerminalObjectType::AuxiliaryInputType1 == type)
+		{
+			pool.push_back(0); // Input ID
+		}
+		pool.push_back(1); // One child
+		append_u16(pool, 200);
+		const auto position = pool.size();
+		append_u16(pool, 8);
+		append_u16(pool, static_cast<std::uint16_t>(-12));
+		append_output_string(pool, 200, 80, 0xFFFF);
+		client.set_object_pool(0, &pool);
+		client.set_object_pool_scaling(0, 200, 80);
+		client.test_wrapper_set_screen(480, 80, 60);
+		ASSERT_TRUE(client.test_wrapper_scale_object_pools()) << typeID;
+
+		const auto &scaled = client.test_wrapper_get_scaled_pool(0);
+		const ValuePair expected(6, static_cast<std::uint16_t>(-9));
+		EXPECT_EQ(expected, command_values(scaled, position)) << typeID;
+		EXPECT_EQ(60, width_of(scaled, 200, client)) << typeID;
+		EXPECT_TRUE(client.send_change_child_position(200, 1, 8, static_cast<std::uint16_t>(-12), true)) << typeID;
+		EXPECT_EQ(expected, command_values(client.test_wrapper_take_queued_command(), 5)) << typeID;
+		EXPECT_TRUE(client.send_change_size_command(200, 80, 40, true)) << typeID;
+		EXPECT_EQ(ValuePair(60, 30), command_values(client.test_wrapper_take_queued_command(), 3)) << typeID;
+	}
+}
+
+TEST_F(VirtualTerminalTest, AutoscalingFitsObjectLabelGraphicsToTheDesignator)
+{
+	DerivedTestVTClient client(nullptr, nullptr);
+	constexpr std::uint16_t GRAPHIC = 200;
+	constexpr std::uint16_t LABELED_OBJECT = 300;
+	std::vector<std::uint8_t> pool;
+	append_u16(pool, 1);
+	pool.push_back(static_cast<std::uint8_t>(VirtualTerminalObjectType::ObjectLabelRefrenceList));
+	append_u16(pool, 2); // Number of labeled objects
+	for (const std::uint16_t graphic : { NULL_OBJECT_ID, GRAPHIC })
+	{
+		append_u16(pool, LABELED_OBJECT);
+		append_u16(pool, NULL_OBJECT_ID); // No label text
+		pool.push_back(0); // Font type
+		append_u16(pool, graphic);
+	}
+	append_container(pool, GRAPHIC, 201);
+	append_output_string(pool, 201, 80, 0xFFFF);
+	append_output_string(pool, LABELED_OBJECT, 80, 0xFFFF);
+	client.set_object_pool(0, &pool);
+	client.set_object_pool_scaling(0, 200, 80);
+	client.test_wrapper_set_screen(480, 80, 60);
+	ASSERT_TRUE(client.test_wrapper_scale_object_pools());
+
+	const auto &scaled = client.test_wrapper_get_scaled_pool(0);
+	EXPECT_FLOAT_EQ(0.75f, client.get_object_scale_factor(GRAPHIC));
+	EXPECT_EQ(60, width_of(scaled, 201, client));
+	EXPECT_EQ(192, width_of(scaled, LABELED_OBJECT, client));
+}
+
+TEST_F(VirtualTerminalTest, AutoscalingPreservesSignedPositionsInsideWorkingSetContainers)
+{
+	DerivedTestVTClient client(nullptr, nullptr);
+	std::vector<std::uint8_t> pool;
+	append_working_set(pool, 1, 500, 100);
+	append_container(pool, 100, 200);
+	const auto position = pool.size() - 4;
+	append_output_string(pool, 200, 80, 0xFFFF);
+	append_data_mask(pool, 500, {});
+	client.set_object_pool(0, &pool);
+	client.set_object_pool_scaling(0, 200, 80);
+	client.test_wrapper_set_screen(480, 80, 60);
+	ASSERT_TRUE(client.test_wrapper_scale_object_pools());
+
+	const auto &scaled = client.test_wrapper_get_scaled_pool(0);
+	EXPECT_EQ(ValuePair(static_cast<std::uint16_t>(-9), 6), command_values(scaled, position));
+	EXPECT_EQ(60, width_of(scaled, 200, client));
+}
+
+TEST_F(VirtualTerminalTest, AutoscalingClampsSignedChildPositionsOnMasksAndButtons)
+{
+	DerivedTestVTClient client(nullptr, nullptr);
+	for (const auto type : { VirtualTerminalObjectType::DataMask, VirtualTerminalObjectType::AlarmMask, VirtualTerminalObjectType::Button })
+	{
+		const auto header = client.test_wrapper_get_minimum_object_length(type);
+		std::vector<std::uint8_t> object(header, 0);
+		object[header - 2] = 1; // Child count before the macro count
+		append_u16(object, 200);
+		append_u16(object, static_cast<std::uint16_t>(-20000));
+		append_u16(object, 20000);
+		ASSERT_TRUE(client.test_wrapper_resize_object(object.data(), 2.0f, type)) << static_cast<int>(type);
+		EXPECT_EQ(ValuePair(0x8000, 0x7FFF), command_values(object, header + 2)) << static_cast<int>(type);
+	}
+}
+
+TEST_F(VirtualTerminalTest, AutoscalingIgnoresMissingDesignatorDimensions)
+{
+	DerivedTestVTClient client(nullptr, nullptr);
+	std::vector<std::uint8_t> pool;
+	append_key(pool, 1, 200);
+	append_output_string(pool, 200, 80, 0xFFFF);
+	client.set_object_pool(0, &pool);
+	client.set_object_pool_scaling(0, 200, 80);
+
+	client.test_wrapper_set_screen(480, 60, 0);
+	ASSERT_TRUE(client.test_wrapper_scale_object_pools());
+	EXPECT_EQ(60, width_of(client.test_wrapper_get_scaled_pool(0), 200, client));
+	client.test_wrapper_set_screen(480, 0, 60);
+	ASSERT_TRUE(client.test_wrapper_scale_object_pools());
+	EXPECT_EQ(60, width_of(client.test_wrapper_get_scaled_pool(0), 200, client));
+	client.test_wrapper_set_screen(480, 0, 0);
+	ASSERT_TRUE(client.test_wrapper_scale_object_pools());
+	EXPECT_EQ(80, width_of(client.test_wrapper_get_scaled_pool(0), 200, client));
+}
 
 // A Key is sized by the soft key designator, but the label it shows is a separate object in
 // the pool, and so is that label's font. Scaled with the data mask factor, a label on a
@@ -2130,7 +2338,7 @@ TEST_F(VirtualTerminalTest, AutoScaledCommandsUseTheFactorOfTheObject)
 	clientUnderTest.set_object_pool(0, &pool);
 	clientUnderTest.set_object_pool_scaling(0, 200, 60);
 	clientUnderTest.test_wrapper_set_supported_fonts(0xFF, 0xFF);
-	clientUnderTest.test_wrapper_set_screen(480, 90);
+	clientUnderTest.test_wrapper_set_screen(480, 90, 100);
 
 	// Before the pool is scaled, nothing is
 	EXPECT_FLOAT_EQ(1.0f, clientUnderTest.get_object_scale_factor(RECTANGLE));
@@ -2388,9 +2596,8 @@ TEST_F(VirtualTerminalTest, AutoScaledCommandsAreScaledOnTheBus)
 	EXPECT_EQ(ValuePair(144, 24), command_values(commands.front(), 3));
 }
 
-// Autoscaling leaves a Working Set alone, so commands on it aren't scaled either. An Animation is
-// scaled like the objects around it, so commands on it and its children are too.
-TEST_F(VirtualTerminalTest, AutoScaledCommandsLeaveObjectsTheUploadDoesNotScale)
+// The shared rectangle has one size, but each parent positions it in its own coordinate system.
+TEST_F(VirtualTerminalTest, AutoScaledCommandsUseTheWorkingSetFactorForSharedObjects)
 {
 	DerivedTestVTClient clientUnderTest(nullptr, nullptr);
 
@@ -2405,12 +2612,14 @@ TEST_F(VirtualTerminalTest, AutoScaledCommandsLeaveObjectsTheUploadDoesNotScale)
 	clientUnderTest.test_wrapper_set_screen(480, 90);
 	ASSERT_TRUE(clientUnderTest.test_wrapper_scale_object_pools());
 
-	EXPECT_FLOAT_EQ(1.0f, clientUnderTest.get_object_scale_factor(1));
+	EXPECT_FLOAT_EQ(1.5f, clientUnderTest.get_object_scale_factor(1));
 	EXPECT_FLOAT_EQ(2.4f, clientUnderTest.get_object_scale_factor(600));
-	EXPECT_FLOAT_EQ(2.4f, clientUnderTest.get_object_scale_factor(400));
+	EXPECT_FLOAT_EQ(1.5f, clientUnderTest.get_object_scale_factor(400));
 
+	EXPECT_TRUE(clientUnderTest.send_change_size_command(400, 50, 20, true));
+	EXPECT_EQ(ValuePair(75, 30), command_values(clientUnderTest.test_wrapper_take_queued_command(), 3));
 	EXPECT_TRUE(clientUnderTest.send_change_child_position(400, 1, 10, 20, true));
-	EXPECT_EQ(ValuePair(10, 20), command_values(clientUnderTest.test_wrapper_take_queued_command(), 5));
+	EXPECT_EQ(ValuePair(15, 30), command_values(clientUnderTest.test_wrapper_take_queued_command(), 5));
 	EXPECT_TRUE(clientUnderTest.send_change_size_command(600, 50, 20, true));
 	EXPECT_EQ(ValuePair(120, 48), command_values(clientUnderTest.test_wrapper_take_queued_command(), 3));
 	EXPECT_TRUE(clientUnderTest.send_change_child_position(400, 600, 10, 20, true));
@@ -3532,6 +3741,49 @@ TEST_F(VirtualTerminalTest, ObjectPoolUploadRecoversAfterFailure)
 	}
 }
 
+TEST_F(VirtualTerminalTest, ObjectPoolSetAsAVectorIsUploaded)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+
+	std::vector<std::uint8_t> pool;
+	append_output_rectangle(pool, 410);
+	clientUnderTest.set_object_pool(0, &pool);
+
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	EXPECT_EQ(object_pool_transfer(pool), receive_ecu_to_vt_payload(can, time_source));
+	clientUnderTest.update(); // Marks the pool as uploaded
+	clientUnderTest.update();
+	EXPECT_EQ(State::SendEndOfObjectPool, clientUnderTest.state);
+}
+
+TEST_F(VirtualTerminalTest, AutoScaledObjectPoolSetAsAVectorIsUploaded)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+
+	std::vector<std::uint8_t> pool;
+	append_output_rectangle(pool, 410);
+	clientUnderTest.set_object_pool(0, &pool);
+	clientUnderTest.set_object_pool_scaling(0, 200, 60);
+	clientUnderTest.test_wrapper_set_supported_fonts(0xFF, 0xFF);
+	clientUnderTest.test_wrapper_set_screen(480, 60);
+
+	std::vector<std::uint8_t> scaledPool = pool;
+	scaledPool[5] = 120; // Width 50 * 480 / 200
+	scaledPool[7] = 48; // Height 20 * 480 / 200
+
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	EXPECT_EQ(object_pool_transfer(scaledPool), receive_ecu_to_vt_payload(can, time_source));
+	clientUnderTest.update(); // Marks the pool as uploaded
+	clientUnderTest.update();
+	EXPECT_EQ(State::SendEndOfObjectPool, clientUnderTest.state);
+}
+
 TEST_F(VirtualTerminalTest, WaitForPartnerVTStatusMessageTimesOutAndRetries)
 {
 	NAME clientNAME(0);
@@ -3645,6 +3897,26 @@ protected:
 		client->test_wrapper_process_rx_message(create_vt_to_ecu_message({ 0x12, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0xFF }), client.get());
 		EXPECT_EQ(State::SendStoreVersion, client->state);
 	}
+
+	/// @brief Delivers one frame from a VT with an unhandled function code and returns every Unsupported VT Function frame the client sent in answer
+	std::vector<std::vector<std::uint8_t>> send_unknown_function_and_read_replies(const CANMessageFrame &frame)
+	{
+		std::vector<std::vector<std::uint8_t>> replies;
+		CANMessageFrame reply = {};
+
+		serverVT.clear_queue();
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(frame);
+		CANNetworkManager::CANNetwork.update();
+		time_source.update_for_ms(5);
+		while (serverVT.read_frame(reply, 10))
+		{
+			if ((0xE7 == static_cast<std::uint8_t>(reply.identifier >> 16)) && (0xFD == reply.data[0]))
+			{
+				replies.emplace_back(reply.data, reply.data + 8);
+			}
+		}
+		return replies;
+	}
 };
 
 TEST_P(VirtualTerminalVersionQueryTest, UnansweredQueryUploadsObjectPool)
@@ -3691,6 +3963,25 @@ TEST_P(VirtualTerminalVersionQueryTest, LostTerminalStatusDoesNotStartAnUpload)
 	time_source.simulate_delay_ms(3001);
 	client->update();
 	EXPECT_EQ(State::Disconnected, client->state);
+}
+
+TEST_P(VirtualTerminalVersionQueryTest, OnlyDirectedUnknownFunctionsAreAnsweredAndOnlyFromVersion5)
+{
+	constexpr auto PGN = static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU);
+	const auto otherVT = test_helpers::force_claim_partnered_control_function(0xDB, 0);
+	std::vector<std::vector<std::uint8_t>> expectedReplies;
+	if (GetParam() >= 5)
+	{
+		expectedReplies.push_back({ 0xFD, 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	const auto broadcastReplies = send_unknown_function_and_read_replies(test_helpers::create_message_frame_broadcast(6, PGN, vtPartner, { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	const auto otherBroadcastReplies = send_unknown_function_and_read_replies(test_helpers::create_message_frame_broadcast(6, PGN, otherVT, { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	const auto directedReplies = send_unknown_function_and_read_replies(test_helpers::create_message_frame(6, PGN, internalECU, vtPartner, { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+
+	EXPECT_TRUE(broadcastReplies.empty());
+	EXPECT_TRUE(otherBroadcastReplies.empty());
+	EXPECT_EQ(expectedReplies, directedReplies);
 }
 
 INSTANTIATE_TEST_SUITE_P(StandardAndExtended, VirtualTerminalVersionQueryTest, ::testing::Values<std::uint8_t>(3, 4, 5, 6));
@@ -3758,6 +4049,83 @@ TEST_F(VirtualTerminalTest, ObjectPoolParsingWaitsForThreeConsecutiveIdleStatusM
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(vtPartner);
 	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+}
+
+TEST_F(VirtualTerminalTest, ObjectPoolUploadWaitsForATransferFromAnEarlierConnection)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+
+	// The first part needs ETP, the second fits in TP
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+	const std::vector<std::uint8_t> firstPart(2000, 0x00);
+	const std::vector<std::uint8_t> secondPart(30, 0x00);
+	clientUnderTest.set_object_pool(0, firstPart.data(), static_cast<std::uint32_t>(firstPart.size()));
+	clientUnderTest.set_object_pool(1, secondPart.data(), static_cast<std::uint32_t>(secondPart.size()));
+
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	auto sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	const auto oldTransfer = sessions.front();
+	EXPECT_EQ(2001u, oldTransfer->get_message_length());
+
+	// The connection is reset and comes back while the first part's ETP still waits for a CTS
+	clientUnderTest.test_wrapper_set_state(State::Disconnected);
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_EQ(oldTransfer, sessions.front()); // Neither part is started next to it
+
+	// The old ETP times out. Its failure isn't taken as the new upload's
+	time_source.update_for_ms(1300);
+	clientUnderTest.update();
+	EXPECT_EQ(State::UploadObjectPool, clientUnderTest.state);
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_NE(oldTransfer, sessions.front());
+	EXPECT_EQ(2001u, sessions.front()->get_message_length());
+}
+
+TEST_F(VirtualTerminalTest, ObjectPoolUploadWaitsForALaterPartFromAnEarlierConnection)
+{
+	using State = VirtualTerminalClient::StateMachineState;
+	AuxiliaryTestCAN can(time_source);
+
+	// The first part fits in TP, the second needs ETP
+	DerivedTestVTClient clientUnderTest(can.partner, can.ecu);
+	const std::vector<std::uint8_t> firstPart(20, 0x00);
+	const std::vector<std::uint8_t> secondPart(2000, 0x00);
+	clientUnderTest.set_object_pool(0, firstPart.data(), static_cast<std::uint32_t>(firstPart.size()));
+	clientUnderTest.set_object_pool(1, secondPart.data(), static_cast<std::uint32_t>(secondPart.size()));
+
+	// The VT receives the first part, then the second part's ETP starts
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	EXPECT_EQ(21u, receive_ecu_to_vt_payload(can, time_source).size());
+	clientUnderTest.update();
+	auto sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	const auto oldTransfer = sessions.front();
+	EXPECT_EQ(2001u, oldTransfer->get_message_length());
+
+	// The connection is reset and comes back while the second part's ETP still waits for a CTS.
+	// The first part fits in TP, which doesn't know about the ETP session.
+	clientUnderTest.test_wrapper_set_state(State::Disconnected);
+	clientUnderTest.test_wrapper_set_state(State::UploadObjectPool);
+	clientUnderTest.update();
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_EQ(oldTransfer, sessions.front());
+
+	// The old ETP times out. Its failure isn't taken as the new upload's, which starts over with the first part
+	time_source.update_for_ms(1300);
+	clientUnderTest.update();
+	EXPECT_EQ(State::UploadObjectPool, clientUnderTest.state);
+	sessions = CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0);
+	ASSERT_EQ(1u, sessions.size());
+	EXPECT_EQ(21u, sessions.front()->get_message_length());
 }
 
 TEST_F(VirtualTerminalTest, RejectedObjectPoolIsNotSentAgainUntilTheVTGoesAway)

@@ -218,7 +218,7 @@ namespace isobus
 	                                                       std::uint8_t clearToSendPacketMax)
 	{
 		auto oldSession = get_session(source, destination);
-		if (get_sessions_count() >= configuration->get_max_number_transport_protocol_sessions())
+		if ((nullptr == oldSession) && (get_sessions_count() >= configuration->get_max_number_transport_protocol_sessions()))
 		{
 			// TODO: consider using maximum memory instead of maximum number of sessions
 			LOG_WARNING("[TP]: Replying with abort to Request To Send (RTS) for 0x%05X, configured maximum number of sessions reached.", parameterGroupNumber);
@@ -609,9 +609,11 @@ namespace isobus
 				if (session->get_number_of_remaining_packets() == 0)
 				{
 					// Send End of Message Acknowledgement for sessions with specific destination only
-					if (!message.is_broadcast())
+					const bool isAcknowledged = message.is_broadcast() || send_end_of_session_acknowledgement(session);
+					if (!isAcknowledged)
 					{
-						send_end_of_session_acknowledgement(session);
+						// Set before the delivery, so that a slow callback counts towards the timeout
+						session->set_state(StateMachineState::SendEndOfMessageAcknowledge);
 					}
 
 					// Construct the completed message
@@ -629,12 +631,16 @@ namespace isobus
 					                            message.get_timestamp_us());
 
 					canMessageReceivedCallback(completedMessage);
-					close_session(session, true);
+					if (isAcknowledged)
+					{
+						close_session(session, true);
+					}
 					LOG_DEBUG("[TP]: Completed rx session for 0x%05X from %hu", session->get_parameter_group_number(), source->get_address());
 				}
 				else if (session->get_cts_number_of_packets_remaining() == 0)
 				{
-					send_clear_to_send(session);
+					session->set_state(StateMachineState::SendClearToSend);
+					update_state_machine(session);
 				}
 			}
 			else
@@ -882,7 +888,12 @@ namespace isobus
 
 			case StateMachineState::SendClearToSend:
 			{
-				if (send_clear_to_send(session))
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[TP]: Timeout rx session for 0x%05X (could not send CTS)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_clear_to_send(session))
 				{
 					session->set_state(StateMachineState::WaitForDataTransferPacket);
 				}
@@ -949,6 +960,20 @@ namespace isobus
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
 					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+			}
+			break;
+
+			case StateMachineState::SendEndOfMessageAcknowledge:
+			{
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[TP]: Timeout rx session for 0x%05X (could not send EOMA)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_end_of_session_acknowledgement(session))
+				{
+					close_session(session, true);
 				}
 			}
 			break;

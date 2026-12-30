@@ -433,17 +433,18 @@ namespace isobus
 			                                                           }),
 			                                            receivedGuidanceSystemCommandMessages.end());
 
+			// Each message is sent on a fixed grid, so the period does not grow by the latency of each update() call
 			if (SystemTiming::time_expired_ms(guidanceMachineInfoTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != guidanceMachineInfoTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendGuidanceMachineInfo));
-				guidanceMachineInfoTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				guidanceMachineInfoTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(guidanceMachineInfoTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			if (SystemTiming::time_expired_ms(guidanceSystemCommandTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != guidanceSystemCommandTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendGuidanceSystemCommand));
-				guidanceSystemCommandTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				guidanceSystemCommandTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(guidanceSystemCommandTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			txFlags.process_all_flags();
 		}

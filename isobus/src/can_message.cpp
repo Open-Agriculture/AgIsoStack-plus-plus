@@ -86,7 +86,7 @@ namespace isobus
 
 	bool CANMessage::is_broadcast() const
 	{
-		return (!has_valid_destination_control_function()) || (destination->get_address() == CANIdentifier::GLOBAL_ADDRESS);
+		return (nullptr == destination) && (CANIdentifier::GLOBAL_ADDRESS == identifier.get_destination_address());
 	}
 
 	bool CANMessage::is_destination_our_device() const

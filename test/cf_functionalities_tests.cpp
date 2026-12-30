@@ -903,3 +903,60 @@ TEST_F(ControlFunctionFunctionalitiesTest, TaskControllerGeoServerOptions)
 	cfFunctionalitiesUnderTest->set_task_controller_geo_server_number_of_control_channels(0);
 	EXPECT_EQ(3, cfFunctionalitiesUnderTest->get_task_controller_geo_server_number_of_control_channels());
 }
+
+TEST_F(ControlFunctionFunctionalitiesTest, AnswersEveryDestinationSpecificRequester)
+{
+	// More than one frame of content, so a destination-specific request is answered with RTS/CTS to its requester
+	cfFunctionalitiesUnderTest->set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::UniversalTerminalWorkingSet, 4, true);
+	cfFunctionalitiesUnderTest->set_functionality_is_supported(ControlFunctionFunctionalities::Functionalities::TaskControllerBasicClient, 4, true);
+	std::vector<std::uint8_t> content;
+	cfFunctionalitiesUnderTest->test_wrapper_get_message_content(content);
+	ASSERT_GT(content.size(), CAN_DATA_LENGTH);
+
+	VirtualCANPlugin requesterPlugin;
+	requesterPlugin.open();
+	auto firstRequester = test_helpers::force_claim_partnered_control_function(0x12, 0);
+	auto secondRequester = test_helpers::force_claim_partnered_control_function(0x13, 0);
+	time_source.update_for_ms(50);
+
+	CANMessageFrame testFrame = {};
+	while (!requesterPlugin.get_queue_empty())
+	{
+		requesterPlugin.read_frame(testFrame);
+	}
+
+	// Both requests arrive before the first one is answered
+	for (const auto &requester : { firstRequester, secondRequester })
+	{
+		testFrame = {};
+		testFrame.identifier = test_helpers::create_ext_can_id(6, 0xEA00, internalECU, requester);
+		testFrame.data[0] = 0x8E;
+		testFrame.data[1] = 0xFC;
+		testFrame.data[2] = 0x00;
+		testFrame.dataLength = 3;
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	}
+	CANNetworkManager::CANNetwork.update();
+	cfFunctionalitiesUnderTest->update();
+	for (std::uint8_t i = 0; i < 3; i++)
+	{
+		CANNetworkManager::CANNetwork.update();
+		CANHardwareInterface::update();
+		time_source.update_for_ms(5);
+	}
+
+	bool firstGotRequestToSend = false;
+	bool secondGotRequestToSend = false;
+	while (requesterPlugin.read_frame(testFrame))
+	{
+		const std::uint32_t pgn = (testFrame.identifier >> 8) & 0x3FF00;
+		const std::uint8_t destination = (testFrame.identifier >> 8) & 0xFF;
+		if ((0xEC00 == pgn) && (0x10 == testFrame.data[0]) && (0x8E == testFrame.data[5]) && (0xFC == testFrame.data[6]))
+		{
+			firstGotRequestToSend = firstGotRequestToSend || (firstRequester->get_address() == destination);
+			secondGotRequestToSend = secondGotRequestToSend || (secondRequester->get_address() == destination);
+		}
+	}
+	EXPECT_TRUE(firstGotRequestToSend);
+	EXPECT_TRUE(secondGotRequestToSend);
+}

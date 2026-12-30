@@ -82,6 +82,11 @@ namespace isobus
 		/// @returns true if at least 1 object pool has been received for this working set master, otherwise false
 		bool get_any_object_pools() const;
 
+		/// @brief Returns how many of the received object pool transfers are part of the pool in use
+		/// @details They come before all others, as the transfers of a runtime update are kept apart until they are parsed.
+		/// @returns The number of object pool transfers that have been parsed, or 0 if there is no pool in use
+		std::size_t get_number_parsed_iop_files() const;
+
 		/// @brief Returns the state of object pool processing, useful when parsing the object pool
 		/// on its own thread.
 		/// @returns The state of object pool processing

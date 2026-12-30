@@ -595,6 +595,12 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::WorkingSetSpecialControls:
+			{
+				set_record_value(record, recordLength, 5, 2, static_cast<const WorkingSetSpecialControlsObject &>(object).get_colour_map_object_id());
+			}
+			break;
+
 			case VirtualTerminalObjectType::ObjectLabelRefrenceList:
 			{
 				// Change Object Label changes the label of an object that has one, so each entry keeps its labelled object

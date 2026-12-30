@@ -22,10 +22,11 @@
 
 namespace isobus
 {
-	LanguageCommandInterface::LanguageCommandInterface(std::shared_ptr<InternalControlFunction> sourceControlFunction, bool shouldRespondToRequests) :
+	LanguageCommandInterface::LanguageCommandInterface(std::shared_ptr<InternalControlFunction> sourceControlFunction, bool shouldRespondToRequests, bool shouldAcceptCommands) :
 	  myControlFunction(sourceControlFunction),
 	  myPartner(nullptr),
-	  respondToRequests(shouldRespondToRequests)
+	  respondToRequests(shouldRespondToRequests),
+	  acceptCommands(shouldAcceptCommands)
 	{
 	}
 
@@ -59,7 +60,10 @@ namespace isobus
 		{
 			if (nullptr != myControlFunction)
 			{
-				CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::LanguageCommand), process_rx_message, this);
+				if (acceptCommands)
+				{
+					CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::LanguageCommand), process_rx_message, this);
+				}
 
 				if (respondToRequests && (!myControlFunction->get_pgn_request_protocol().expired()))
 				{

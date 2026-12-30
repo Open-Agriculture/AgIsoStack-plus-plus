@@ -51,6 +51,27 @@ namespace isobus
 		/// @returns true if at least timeout_us has passed since timestamp_us was taken, otherwise false
 		static bool time_expired_us(std::uint64_t timestamp_us, std::uint64_t timeout_us);
 
+		/// @brief Returns the time at which a periodic message that has just been sent was due, which is where the next period starts
+		/// @details Pass the value that the timeout check of the message uses, for example in time_expired_ms(lastDue_ms, period_ms).
+		/// The next message is then due one period after this one was due, not one period after it was sent,
+		/// so the period does not grow by the latency of each update. After two periods or more without a message,
+		/// for example after a pause or at startup, the schedule starts again from now, so no burst of messages is sent to catch up.
+		/// @param[in] lastDue_ms The time at which the period that has just ended started (in milliseconds)
+		/// @param[in] period_ms The period of the message (in milliseconds)
+		/// @returns The time at which the next period starts (in milliseconds)
+		static std::uint32_t get_next_period_start_ms(std::uint32_t lastDue_ms, std::uint32_t period_ms);
+
+		/// @brief Like get_next_period_start_ms(lastDue_ms, period_ms), but the schedule already starts again from now
+		/// when the message that has just been sent was maximumLateness_ms or more late.
+		/// @details On the grid, a late message is followed by the next one after less than a period. For a message that must
+		/// not come much faster than its period, a small maximumLateness_ms keeps two messages at least
+		/// period_ms - maximumLateness_ms apart, and the grid moves only when an update is that late.
+		/// @param[in] lastDue_ms The time at which the period that has just ended started (in milliseconds)
+		/// @param[in] period_ms The period of the message (in milliseconds)
+		/// @param[in] maximumLateness_ms How late the message may be sent and still keep the grid (in milliseconds)
+		/// @returns The time at which the next period starts (in milliseconds)
+		static std::uint32_t get_next_period_start_ms(std::uint32_t lastDue_ms, std::uint32_t period_ms, std::uint32_t maximumLateness_ms);
+
 		/// @brief Allows changing the source of the current time from std::chrono to a custom implementation.
 		/// @param[in] source The time source for getting the current time. You can pass in nullptr to return to the
 		/// default std::chrono time source.

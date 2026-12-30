@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(seeder_example)
 
 if(NOT BUILD_EXAMPLES)
+  include(../common/InstallExample.cmake)
   find_package(isobus REQUIRED)
 endif()
 find_package(Threads REQUIRED)
@@ -18,6 +19,8 @@ add_executable(
   object_pool.hpp
   section_control_implement_sim.hpp
   section_control_implement_sim.cpp)
+
+agisostack_install_example(SeederExample BasePool.iop)
 
 target_compile_features(SeederExample PUBLIC cxx_std_11)
 set_target_properties(SeederExample PROPERTIES CXX_EXTENSIONS OFF)

@@ -147,7 +147,7 @@ namespace isobus
 	                                                               std::uint32_t totalMessageSize)
 	{
 		auto oldSession = get_session(source, destination);
-		if (get_sessions().size() >= configuration->get_max_number_transport_protocol_sessions())
+		if ((nullptr == oldSession) && (get_sessions().size() >= configuration->get_max_number_transport_protocol_sessions()))
 		{
 			// TODO: consider using maximum memory instead of maximum number of sessions
 			LOG_WARNING("[ETP]: Replying with abort to Request To Send (RTS) for 0x%05X, configured maximum number of sessions reached.",
@@ -514,7 +514,12 @@ namespace isobus
 				if (session->get_number_of_remaining_packets() == 0)
 				{
 					// Send End of Message Acknowledgement for sessions with specific destination only
-					send_end_of_session_acknowledgement(session);
+					const bool isAcknowledged = send_end_of_session_acknowledgement(session);
+					if (!isAcknowledged)
+					{
+						// Set before the delivery, so that a slow callback counts towards the timeout
+						session->set_state(StateMachineState::SendEndOfMessageAcknowledge);
+					}
 
 					// Construct the completed message
 					CANIdentifier identifier(CANIdentifier::Type::Extended,
@@ -531,7 +536,10 @@ namespace isobus
 					                            message.get_timestamp_us());
 
 					canMessageReceivedCallback(completedMessage);
-					close_session(session, true);
+					if (isAcknowledged)
+					{
+						close_session(session, true);
+					}
 					LOG_DEBUG("[ETP]: Completed rx session for 0x%05X from %hu", session->get_parameter_group_number(), source->get_address());
 				}
 				else if (session->get_dpo_number_of_packets_remaining() == 0)
@@ -739,7 +747,12 @@ namespace isobus
 
 			case StateMachineState::SendClearToSend:
 			{
-				if (send_clear_to_send(session))
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[ETP]: Timeout rx session for 0x%05X (could not send CTS)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_clear_to_send(session))
 				{
 					session->set_state(StateMachineState::WaitForDataPacketOffset);
 				}
@@ -787,6 +800,20 @@ namespace isobus
 				{
 					LOG_ERROR("[ETP]: Timeout tx session for 0x%05X (expected EOMA)", session->get_parameter_group_number());
 					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+			}
+			break;
+
+			case StateMachineState::SendEndOfMessageAcknowledge:
+			{
+				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				{
+					LOG_ERROR("[ETP]: Timeout rx session for 0x%05X (could not send EOMA)", session->get_parameter_group_number());
+					abort_session(session, ConnectionAbortReason::Timeout);
+				}
+				else if (send_end_of_session_acknowledgement(session))
+				{
+					close_session(session, true);
 				}
 			}
 			break;

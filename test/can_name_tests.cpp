@@ -4,6 +4,7 @@
 #include "isobus/isobus/can_constants.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <thread>
 
 using namespace isobus;
@@ -105,4 +106,18 @@ TEST(CAN_NAME_TESTS, FilterMatches)
 	NAMEFilter filterArbitraryAddressCapable(NAME::NAMEParameters::ArbitraryAddressCapable, true);
 	TestDeviceNAME.set_arbitrary_address_capable(true);
 	EXPECT_TRUE(filterArbitraryAddressCapable.check_name_matches_filter(TestDeviceNAME));
+}
+
+TEST(CAN_NAME_TESTS, NAMEHexStringMatchesPrintfLongLongHex)
+{
+	// The host's printf supports %016llx, so it is the reference for the text logged without it
+	const std::uint64_t names[] = { 0, 1, 0x00000000FFFFFFFFULL, 0xA00086000C0E4F26ULL, 0x0123456789ABCDEFULL, 0xFFFFFFFFFFFFFFFFULL };
+	for (const std::uint64_t name : names)
+	{
+		char expected[17] = {};
+		std::snprintf(expected, sizeof(expected), "%016llx", static_cast<unsigned long long>(name));
+		EXPECT_STREQ(expected, NAMEHexString(name).c_str());
+	}
+	EXPECT_STREQ("0000000000000000", NAMEHexString(0).c_str());
+	EXPECT_STREQ("a00086000c0e4f26", NAMEHexString(0xA00086000C0E4F26ULL).c_str());
 }

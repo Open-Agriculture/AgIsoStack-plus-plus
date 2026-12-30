@@ -228,16 +228,9 @@ namespace isobus
 	void DiagnosticProtocol::schedule_next_dm1()
 	{
 		// The next DM1 is due one period after the previous one was due, not after it was sent,
-		// so that the update latency does not add up. After a pause the schedule restarts now.
-		const std::uint32_t currentTime = SystemTiming::get_timestamp_ms();
-		if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, 2 * DM_MAX_FREQUENCY_MS))
-		{
-			lastDM1SentTimestamp = currentTime;
-		}
-		else
-		{
-			lastDM1SentTimestamp += DM_MAX_FREQUENCY_MS;
-		}
+		// so that the update latency does not add up
+		// A DM1 more than a tenth of a period late restarts the schedule, or the next one would follow it after less than 0.9 s
+		lastDM1SentTimestamp = SystemTiming::get_next_period_start_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS, DM_MAX_FREQUENCY_MS / 10);
 	}
 
 	void DiagnosticProtocol::set_j1939_mode(bool value)
@@ -313,9 +306,10 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		// ISO 11783-12 A.13 reserves '#' in Hardware ID.
+		// '#' is accepted in the Hardware ID: ISO 11783-12 A.13 reserves it, but
+		// the AEF database registers hardware IDs as "<number>#<model>", and the
+		// AEF conformance test (MinCF-1343) expects exactly that registered value.
 		if ((field < ECUIdentificationFields::NumberOfFields) &&
-		    ((ECUIdentificationFields::HardwareID != field) || (std::string::npos == value.find('#'))) &&
 		    is_valid_identification_field(value))
 		{
 			ecuIdentificationFields[static_cast<std::size_t>(field)] = value + "*";

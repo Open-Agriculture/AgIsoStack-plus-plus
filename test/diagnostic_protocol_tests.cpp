@@ -54,7 +54,7 @@ TEST_F(DiagnosticProtocolTest, IdentificationFieldValidation)
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "1234"));
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, ""));
 	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "HW-1234"));
-	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "HW#1234"));
+	EXPECT_TRUE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::HardwareID, "000533#JC8012P4A1C"));
 	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::NumberOfFields, "1234"));
 	EXPECT_FALSE(protocolUnderTest.set_ecu_id_field(DiagnosticProtocol::ECUIdentificationFields::SerialNumber, "12*34"));
 
@@ -2576,6 +2576,42 @@ TEST_F(DiagnosticProtocolTroubleCodeTest, DM1IsSentOnAFixedOneSecondSchedule)
 		}
 	}
 	EXPECT_EQ(5u, numberOfDM1s);
+}
+
+TEST_F(DiagnosticProtocolTroubleCodeTest, DM1AfterALateOneWaitsAtLeastNineTenthsOfASecond)
+{
+	const auto dm1_was_sent = [this]() {
+		bool found = false;
+		while (!testPlugin.get_queue_empty())
+		{
+			found = read_frame_with_pgn(0xFECA) || found;
+		}
+		return found;
+	};
+
+	EXPECT_TRUE(protocol->set_diagnostic_trouble_code_active(dtc, true));
+	bool firstDM1Sent = false;
+	for (std::uint32_t i = 0; (i < 1000) && (!firstDM1Sent); i++)
+	{
+		advance_ms(1);
+		firstDM1Sent = dm1_was_sent();
+	}
+	ASSERT_TRUE(firstDM1Sent);
+
+	// The DM1 due 1 s later goes out 950 ms late, at 1950 ms
+	advance_ms(1950);
+	ASSERT_TRUE(dm1_was_sent());
+
+	// On the old grid the next one was due at 2000 ms, only 50 ms later. Now it comes 1 s after the late one.
+	bool sentTooEarly = false;
+	for (std::uint32_t elapsed = 10; elapsed < 1000; elapsed += 10)
+	{
+		advance_ms(10);
+		sentTooEarly = dm1_was_sent() || sentTooEarly;
+	}
+	EXPECT_FALSE(sentTooEarly);
+	advance_ms(10);
+	EXPECT_TRUE(dm1_was_sent());
 }
 
 static CANMessageFrame create_request_frame(std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination, std::shared_ptr<ControlFunction> source)

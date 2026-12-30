@@ -46,10 +46,27 @@ if("WindowsCandleLight" IN_LIST CAN_DRIVER)
   if(NOT WIN32)
     message(FATAL_ERROR "WindowsCandleLight requires Windows and WinUSB")
   endif()
-  list(APPEND HARDWARE_INTEGRATION_SRC "candlelight_windows_plugin.cpp"
-       "candlelight_bittiming.hpp" "candlelight_device_list.hpp"
-       "candlelight_overlapped.hpp")
+  list(
+    APPEND
+    HARDWARE_INTEGRATION_SRC
+    "candlelight_windows_plugin.cpp"
+    "candlelight_bittiming.hpp"
+    "candlelight_device_list.hpp"
+    "candlelight_overlapped.hpp"
+    "candlelight_protocol.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_windows_plugin.hpp")
+endif()
+if("AndroidCandleLight" IN_LIST CAN_DRIVER)
+  if(NOT ANDROID)
+    message(
+      FATAL_ERROR
+        "AndroidCandleLight requires an Android NDK build. Use WindowsCandleLight on Windows, or SocketCAN (gs_usb) on Linux."
+    )
+  endif()
+  list(APPEND HARDWARE_INTEGRATION_SRC "candlelight_android_plugin.cpp"
+       "candlelight_bittiming.hpp" "candlelight_protocol.hpp"
+       "candlelight_usb_descriptors.hpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_android_plugin.hpp")
 endif()
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "pcan_basic_windows_plugin.cpp")
@@ -131,9 +148,25 @@ if("NTCAN" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "ntcan_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "ntcan_plugin.hpp")
 endif()
+if("AX141150" IN_LIST CAN_DRIVER)
+  list(APPEND HARDWARE_INTEGRATION_SRC "axiomatic_ax141150_plugin.cpp"
+       "axiomatic_ax141150_device_list.hpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "axiomatic_ax141150_plugin.hpp")
+endif()
 if("SILKit" IN_LIST CAN_DRIVER)
   list(APPEND HARDWARE_INTEGRATION_SRC "sil_kit_plugin.cpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "sil_kit_plugin.hpp")
+endif()
+if("CANsub" IN_LIST CAN_DRIVER)
+  if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "CANsub requires Windows or Linux")
+  endif()
+  list(APPEND HARDWARE_INTEGRATION_SRC "cansub_plugin.cpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "cansub_plugin.hpp")
+endif()
+if("ProemionCANlink" IN_LIST CAN_DRIVER)
+  list(APPEND HARDWARE_INTEGRATION_SRC "proemion_canlink_interface.cpp")
+  list(APPEND HARDWARE_INTEGRATION_INCLUDE "proemion_canlink_interface.hpp")
 endif()
 
 # Prepend the source directory path to all the source files
@@ -158,6 +191,9 @@ if(ESP_PLATFORM)
 endif()
 if("WindowsCandleLight" IN_LIST CAN_DRIVER)
   target_link_libraries(HardwareIntegration PRIVATE setupapi winusb cfgmgr32)
+endif()
+if(WIN32 AND "AX141150" IN_LIST CAN_DRIVER)
+  target_link_libraries(HardwareIntegration PRIVATE setupapi)
 endif()
 
 if("WindowsPCANBasic" IN_LIST CAN_DRIVER)
@@ -389,6 +425,26 @@ endif()
 if("SILKit" IN_LIST CAN_DRIVER)
   find_package(SilKit REQUIRED)
   target_link_libraries(HardwareIntegration PUBLIC SilKit::SilKit)
+endif()
+
+if("CANsub" IN_LIST CAN_DRIVER)
+  if(CMAKE_VERSION VERSION_LESS 3.28)
+    message(FATAL_ERROR "The CANsub driver requires CMake 3.28 or newer.")
+  endif()
+  # The CANsub C/C++ SDK and its socket glue
+  # https://github.com/CSS-Electronics/c-cpp-sdk-cansub
+  include(FetchContent)
+  set(CANSUB_BUILD_SOCKET_GLUE ON)
+  FetchContent_Declare(
+    cansub
+    GIT_REPOSITORY https://github.com/CSS-Electronics/c-cpp-sdk-cansub.git
+    GIT_TAG 2026-12-11)
+  FetchContent_MakeAvailable(cansub)
+  target_link_libraries(HardwareIntegration PRIVATE cansub::cansub_socket_glue)
+endif()
+
+if("ProemionCANlink" IN_LIST CAN_DRIVER AND WIN32)
+  target_link_libraries(HardwareIntegration PRIVATE ws2_32)
 endif()
 
 # Mark the compiled CAN drivers available to other modules. In the form:

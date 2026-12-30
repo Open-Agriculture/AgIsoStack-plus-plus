@@ -56,8 +56,7 @@ namespace isobus
 	void TransportProtocolSniffer::process_message(const CANMessage &message)
 	{
 		if ((!message.has_valid_source_control_function()) ||
-		    message.is_broadcast() ||
-		    (nullptr == message.get_destination_control_function()))
+		    (!message.has_valid_destination_control_function()))
 		{
 			return;
 		}

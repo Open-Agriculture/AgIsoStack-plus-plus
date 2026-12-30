@@ -497,13 +497,9 @@ namespace isobus
 		/// @param[in,out] timFunctionality The TIM server or client functionality data to update
 		void update_tim_aux_valve_count(FunctionalityData &timFunctionality) const;
 
-		/// @brief Sets where the next multi-frame control function functionalities message goes
+		/// @brief Remembers who waits for a multi-frame control function functionalities message
 		/// @param[in] destination The requester of a destination-specific request, or nullptr for the global address
-		void set_reply_destination(std::shared_ptr<ControlFunction> destination);
-
-		/// @brief Returns where the next multi-frame control function functionalities message goes
-		/// @returns The requester of a destination-specific request, or nullptr for the global address
-		std::shared_ptr<ControlFunction> get_reply_destination();
+		void add_reply_destination(std::shared_ptr<ControlFunction> destination);
 
 		/// @brief Handles PGN requests for the control function functionalities message
 		/// @param[in] parameterGroupNumber The PGN that was requested
@@ -531,7 +527,8 @@ namespace isobus
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The control function to send messages as
 		std::list<FunctionalityData> supportedFunctionalities; ///< A list of all configured functionalities and their data
 		ProcessingFlags txFlags; ///< Handles retries for sending the CF functionalities message
-		std::shared_ptr<ControlFunction> replyDestination; ///< Where a multi-frame reply goes: the requester of a destination-specific request, or nullptr for global
+		std::vector<std::shared_ptr<ControlFunction>> pendingReplyDestinations; ///< Requesters of destination-specific requests that still wait for a multi-frame reply
+		bool globalReplyPending = false; ///< A global request still waits for its reply
 		Mutex functionalitiesMutex; ///< Since messages come in on a different thread than the main app (probably), this mutex protects the functionality data
 	};
 } // namespace isobus

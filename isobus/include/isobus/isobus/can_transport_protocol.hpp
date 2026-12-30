@@ -45,6 +45,7 @@ namespace isobus
 			WaitForDataTransferPacket, ///< We are waiting for data transfer packets
 			SendDataTransferPackets, ///< A Tx data session is in progress
 			WaitForEndOfMessageAcknowledge, ///< We are waiting for an end of message acknowledgement
+			SendEndOfMessageAcknowledge, ///< We are sending the end of message acknowledgement
 		};
 
 		/// @brief A list of all defined abort reasons in ISO11783

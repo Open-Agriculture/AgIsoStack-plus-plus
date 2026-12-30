@@ -210,6 +210,22 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false, also for a release or a held touch before VT version 4
 		bool send_pointing_event_message(KeyActivationCode touchState, std::uint16_t xPosition, std::uint16_t yPosition, std::uint16_t parentMaskObjectId, std::shared_ptr<ControlFunction> destination);
 
+		/// @brief Sends the VT On User-Layout Hide/Show message, when a Window Mask, Key Group, or the masks of an inactive working set are shown or hidden
+		/// @details Applies to VT version 4 and later, see ISO 11783-6:2018 H.20 and Table 3. A transaction number is added from VT version 6 on.
+		/// Send it only when a state changes, and at most 5 times per second for each mask; the server does not limit the rate.
+		/// The working set answers with the state it accepts, see get_on_user_layout_hide_show_response_event_dispatcher().
+		/// @param[in] destination The VT client to send the message to
+		/// @param[in] objectID Object ID of the Window Mask, Key Group, Data Mask or Soft Key Mask
+		/// @param[in] shown True if the object is shown, false if it is hidden
+		/// @param[in] secondObjectID Object ID of a second object, or NULL_OBJECT_ID
+		/// @param[in] secondShown True if the second object is shown, ignored for NULL_OBJECT_ID
+		/// @returns True if the message was sent, otherwise false, also before VT version 4
+		bool send_user_layout_hide_show(std::shared_ptr<ControlFunction> destination,
+		                                std::uint16_t objectID,
+		                                bool shown,
+		                                std::uint16_t secondObjectID = NULL_OBJECT_ID,
+		                                bool secondShown = false);
+
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a key object to the Working
 		/// Set Master
 		/// @param[in] activationCode 0 for released, 1 for "pressed", 2 for "still held", or 3 for "aborted"
@@ -439,7 +455,8 @@ namespace isobus
 		/// @returns The bitfield of supported large fonts
 		virtual std::uint8_t get_supported_large_fonts_bitfield() const;
 
-		/// @brief By default, the VT server will report that it supports normal, bold, italic, proportional
+		/// @brief By default, a version 6 VT server will report that it supports all font styles, and an older one
+		/// that it supports normal, bold, crossed out, underlined, italic and proportional.
 		/// If you want to override this, you can override this function.
 		/// @returns The bitfield of supported font styles
 		virtual std::uint8_t get_supported_font_styles_bitfield() const;
@@ -603,6 +620,13 @@ namespace isobus
 		/// as the response tells the working set that its changes are shown (ISO 11783-6:2018 F.46).
 		/// @returns The event dispatcher for mask lock events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_mask_lock_event_dispatcher();
+
+		/// @brief Returns the event dispatcher for the VT On User-Layout Hide/Show responses of the working sets (ISO 11783-6:2018 H.21)
+		/// @details It is called once for each object in the response, with the state the working set accepts.
+		/// A hidden state for a mask that was reported as shown means the working set does not update it while inactive,
+		/// so the VT shall tell the operator that the shown data might be out of date (ISO 11783-6:2018 4.6.8).
+		/// @returns The event dispatcher for VT On User-Layout Hide/Show responses
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> &get_on_user_layout_hide_show_response_event_dispatcher();
 		/// @brief Returns the event dispatcher for drawing on the canvas of a Graphics Context object
 		/// @details The server parses and answers the Graphics Context command (ISO 11783-6 F.56) and changes the state that lives
 		/// in the object: graphics cursor, colours, attribute objects and viewport. It does not keep the canvas pixels, so it calls
@@ -730,6 +754,7 @@ namespace isobus
 
 		/// @brief Returns the language command interface for the server, which
 		/// can be used to inform clients of the current unit systems, language, and country code
+		/// @note Language commands from other control functions are ignored, because the operator selects these settings on the VT
 		/// @returns The language command interface for the server
 		LanguageCommandInterface &get_language_command_interface();
 
@@ -1325,7 +1350,7 @@ namespace isobus
 		/// @param[in] workingSet The working set whose object pool is stored
 		/// @param[in] versionLabel The version label to store the object pool under
 		/// @param[in] clientNAME The NAME of the working set master
-		/// @returns true if all transfers were stored, false if the pool is still being parsed or a transfer could not be stored
+		/// @returns true if all transfers of the pool in use were stored, false if there is no pool in use or a transfer could not be stored
 		bool store_object_pool(VirtualTerminalServerManagedWorkingSet &workingSet, const std::vector<std::uint8_t> &versionLabel, NAME clientNAME);
 
 		/// @brief The error response to an End of Object Pool command, which is passed to suspend_working_set() when errorCodes is not 0
@@ -1498,6 +1523,11 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false (also on a VT older than version 4).
 		bool send_control_audio_signal_termination(std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Finds the master of the working set that announced a control function as its member
+		/// @param[in] member The control function to look for
+		/// @returns The working set master, or nullptr if no master with a valid address announced it
+		std::shared_ptr<ControlFunction> get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const;
+
 		/// @brief Sends the Set Audio Volume response to the client with "No error" error code
 		/// @param[in] destination The control function to send the message to
 		/// @returns true if the message was sent, otherwise false.
@@ -1536,6 +1566,7 @@ namespace isobus
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, std::uint16_t> onChangeActiveSoftKeyMaskEventDispatcher; ///< Event dispatcher for active softkey mask change events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onFocusObjectEventDispatcher; ///< Event dispatcher for focus object events
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onMaskLockEventDispatcher; ///< Event dispatcher for mask lock events
+		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, bool> onUserLayoutHideShowResponseEventDispatcher; ///< Event dispatcher for VT On User-Layout Hide/Show responses
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::shared_ptr<GraphicsContext>, GraphicsContextDrawOperation> onGraphicsContextDrawEventDispatcher; ///< Event dispatcher for Graphics Context drawing operations
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface for the server
 		std::shared_ptr<InternalControlFunction> serverInternalControlFunction; ///< The internal control function for the server
@@ -1549,6 +1580,7 @@ namespace isobus
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
 		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command being executed, 0xFF if none
 		std::uint8_t pointingEventTransactionNumber = 0; ///< The TAN of the next Pointing Event message, VT version 6 and later
+		std::uint8_t userLayoutHideShowTransactionNumber = 0; ///< The TAN of the next VT On User-Layout Hide/Show message, VT version 6 and later
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
 	private:
@@ -1643,14 +1675,31 @@ namespace isobus
 		struct AuxiliaryFunctionState
 		{
 			AuxiliaryAssignment assignment; ///< The assignment the server is making
-			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> releasedInputWorkingSet; ///< The working set of an input the function's working set may still use, nullptr if none
-			std::uint16_t releasedInputObjectID = NULL_OBJECT_ID; ///< That input's object ID, kept in use until a removal is acknowledged
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> heldInputWorkingSet; ///< The working set of the input the function's working set may use, nullptr if none
+			std::uint16_t heldInputObjectID = NULL_OBJECT_ID; ///< That input's object ID: set when it is sent, cleared when a removal is acknowledged or it is refused
 			std::uint32_t commandTimestamp_ms = 0; ///< When the last command was sent
 			std::uint8_t functionType = REMOVE_ASSIGNMENT_FUNCTION_TYPE; ///< The function type to send, cached from the object pool
 			std::uint8_t attempts = 0; ///< Commands sent for the current assignment
 			bool isAwaitingResponse = false; ///< True while a command is unanswered
 			bool isChangedWhileAwaitingResponse = false; ///< True if the unanswered command is outdated
 			bool isRemovalOfReleasedInput = false; ///< True if the unanswered command removes the released input
+
+			/// @brief Checks if the function's working set may still use an input that the function is leaving
+			/// @param[in] inputWorkingSet The working set of the input, or nullptr for any input
+			/// @param[in] inputObjectID The Auxiliary Input object ID, ignored for any input
+			/// @returns true if it is releasing that input, which needs a removal first
+			bool get_is_releasing_input(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &inputWorkingSet = nullptr, std::uint16_t inputObjectID = NULL_OBJECT_ID) const
+			{
+				const bool isReleasing = (nullptr != heldInputWorkingSet) && ((heldInputWorkingSet != assignment.inputWorkingSet) || (heldInputObjectID != assignment.inputObjectID));
+				return isReleasing && ((nullptr == inputWorkingSet) || ((inputWorkingSet == heldInputWorkingSet) && (inputObjectID == heldInputObjectID)));
+			}
+
+			/// @brief Forgets the input the function's working set may use
+			void clear_held_input()
+			{
+				heldInputWorkingSet = nullptr;
+				heldInputObjectID = NULL_OBJECT_ID;
+			}
 		};
 
 		/// @brief The progress of enabling or disabling one Auxiliary Input
@@ -1870,11 +1919,6 @@ namespace isobus
 		/// @param[in] exceptMaster A master whose list is left as it is, or nullptr for none
 		void remove_working_set_member(const NAME &member, const std::shared_ptr<ControlFunction> &exceptMaster = nullptr);
 
-		/// @brief Finds the master of the working set that announced a control function as its member
-		/// @param[in] member The control function to look for
-		/// @returns The working set master, or nullptr if no master with a valid address announced it
-		std::shared_ptr<ControlFunction> get_working_set_master_of_member(const std::shared_ptr<ControlFunction> &member) const;
-
 		/// @brief Checks if only a working set master, not a member, may send a command (ISO 11783-6 4.6.2, C.1 and E.1.1)
 		/// @param[in] function The function code of the command
 		/// @returns true for the object pool transfer, Delete Object Pool, non-volatile version and working set maintenance messages
@@ -1910,6 +1954,17 @@ namespace isobus
 		/// @param[in] message The command
 		/// @param[in] workingSet The working set that sent the command
 		void process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Validates and selects a Colour Map object for a working set, NULL_OBJECT_ID selects the default mapping
+		/// @param[in] objectID The Colour Map object to select
+		/// @param[in] workingSet The working set to select it for
+		/// @returns The error bits of the Select Colour Map response, 0 if the colour map was selected
+		std::uint8_t select_colour_map(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
+		/// @brief Selects the Colour Map object that the working set's Working Set Special Controls object names,
+		/// so that the first rendering of the object pool already uses it. Only from VT version 6 on.
+		/// @param[in] workingSet The working set whose object pool was parsed
+		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
 
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
