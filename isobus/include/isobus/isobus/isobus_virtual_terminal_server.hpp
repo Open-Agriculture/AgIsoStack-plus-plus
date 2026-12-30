@@ -750,7 +750,8 @@ namespace isobus
 		};
 
 		/// @brief Turns the auxiliary controls learn mode on or off
-		/// @details Only turn it on while the assignment screen is shown. The VT Status message is sent right away.
+		/// @details Only turn it on while the assignment screen is shown. It can be called from any thread,
+		/// update() then sends the VT Status message.
 		/// @param[in] active True to turn learn mode on, false to turn it off
 		void set_auxiliary_learn_mode(bool active);
 
@@ -1582,6 +1583,7 @@ namespace isobus
 		static constexpr std::size_t MAX_WORKING_SET_MEMBERS = 255; ///< The most members a working set master can announce, its Working Set Master message counts them in one byte
 		static constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000; ///< A working set master has shut down if it sends no Working Set Maintenance message for this long (ISO 11783-6 4.6.9)
 		static constexpr std::uint32_t STATUS_MESSAGE_INTERVAL_MS = 1000; ///< The VT Status message is sent once per this period (ISO 11783-6 Annex G.2)
+		static constexpr std::uint32_t MIN_STATUS_MESSAGE_SPACING_MS = 200; ///< A changed VT Status message is sent at most 5 times per second (ISO 11783-6 Annex G.2)
 		static constexpr std::uint32_t DEFAULT_MAX_RX_QUEUE_SIZE_BYTES = 524288; ///< The default limit on the bytes of received messages waiting for update(), see set_max_rx_queue_size()
 
 		EventDispatcher<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> onRepaintEventDispatcher; ///< Event dispatcher for repaint events
@@ -2176,7 +2178,6 @@ namespace isobus
 		std::vector<AuxiliaryFunctionState> auxiliaryFunctionStates; ///< The assignment of each known Auxiliary Function
 		std::vector<AuxiliaryInputState> auxiliaryInputStates; ///< The enable state of each Auxiliary Input in use
 		std::vector<std::pair<AuxiliaryAssignment, AuxiliaryAssignmentEvent>> pendingAuxiliaryAssignmentEvents; ///< Events for update() to dispatch
-		std::vector<AuxiliaryInputStatus> pendingAuxiliaryInputStatuses; ///< Learn mode input statuses for update() to dispatch
 		mutable RecursiveMutex activationMessageSendMutex; ///< Keeps the activation messages in order. Locked before activationMessageMutex
 		mutable Mutex activationMessageMutex; ///< Protects activationMessageStates, as the application can send from any thread
 		mutable std::map<std::shared_ptr<ControlFunction>, ActivationMessageState> activationMessageStates; ///< The masters of the version 6 or later working sets
@@ -2185,6 +2186,7 @@ namespace isobus
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events
 		EventDispatcher<AuxiliaryInputStatus> onAuxiliaryInputStatusEventDispatcher; ///< Event dispatcher for learn mode input statuses
 		std::atomic<bool> isAuxiliaryLearnModeActive = { false }; ///< True while the auxiliary controls learn mode is on
+		bool isAuxiliaryLearnModeReported = false; ///< The learn mode that the VT Status message reports, only used on the thread that calls update()
 		std::vector<MaskLock> maskLocks; ///< The mask locks, at most one per working set
 
 		/// @brief A received message and the time it arrived

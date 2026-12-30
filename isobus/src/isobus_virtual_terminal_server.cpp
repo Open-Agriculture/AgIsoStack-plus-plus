@@ -161,7 +161,7 @@ namespace isobus
 	/// @brief The VT status message busy code bit index for "VT is busy parsing an object pool" (VT version 3 and later)
 	constexpr std::uint8_t BUSY_PARSING_OBJECT_POOL_BIT = 4;
 
-	/// @brief The VT status message busy code bit index for "Auxiliary controls learn mode active" (VT version 3 and later)
+	/// @brief The VT status message busy code bit index for "auxiliary controls learn mode active" (VT version 3 and later)
 	constexpr std::uint8_t AUXILIARY_LEARN_MODE_BIT = 6;
 
 	/// @brief How long a working set has to answer an activation message before it is sent again (ISO 11783-6:2018 H.1)
@@ -1255,10 +1255,6 @@ namespace isobus
 		if (active != isAuxiliaryLearnModeActive.exchange(active))
 		{
 			LOG_INFO("[VT Server]: Auxiliary controls learn mode is now %s.", active ? "on" : "off");
-			if (send_status_message())
-			{
-				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-			}
 		}
 	}
 
@@ -1287,8 +1283,7 @@ namespace isobus
 		// Outside of learn mode the status is for the implements (ISO 11783-6 J.7.9)
 		if (isAuxiliaryLearnModeActive && has_object_of_type(*workingSet, status.inputObjectID, VirtualTerminalObjectType::AuxiliaryInputType2))
 		{
-			LOCK_GUARD(Mutex, auxiliaryAssignmentMutex);
-			pendingAuxiliaryInputStatuses.push_back(status);
+			onAuxiliaryInputStatusEventDispatcher.call(status);
 		}
 	}
 
@@ -1861,7 +1856,6 @@ namespace isobus
 	{
 		std::vector<AuxiliaryCommand> commands;
 		std::vector<std::pair<AuxiliaryAssignment, AuxiliaryAssignmentEvent>> events;
-		std::vector<AuxiliaryInputStatus> inputStatuses;
 		{
 			LOCK_GUARD(Mutex, auxiliaryAssignmentMutex);
 			std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> silentInputUnits;
@@ -1906,7 +1900,6 @@ namespace isobus
 			collect_auxiliary_assignment_commands_locked(commands);
 			collect_auxiliary_input_commands_locked(commands);
 			events.swap(pendingAuxiliaryAssignmentEvents);
-			inputStatuses.swap(pendingAuxiliaryInputStatuses);
 		}
 
 		// Sent outside the lock, which the application may be waiting for
@@ -1925,11 +1918,6 @@ namespace isobus
 		for (const auto &event : events)
 		{
 			onAuxiliaryAssignmentEventDispatcher.call(event.first, event.second);
-		}
-
-		for (const auto &status : inputStatuses)
-		{
-			onAuxiliaryInputStatusEventDispatcher.call(status);
 		}
 	}
 
@@ -3258,7 +3246,7 @@ namespace isobus
 				// Any control function can ask, in VT version 5 and later (ISO 11783-6 J.7.13)
 				if (get_vt_version_byte(get_version()) >= 5)
 				{
-					send_auxiliary_capabilities_response(data.at(1), message.get_source_control_function());
+					send_auxiliary_capabilities_response(data.at(1), get_response_destination(message.get_source_control_function()));
 					retVal = true;
 				}
 			}
@@ -7888,7 +7876,7 @@ namespace isobus
 				}
 			}
 
-			if (isAuxiliaryLearnModeActive)
+			if (isAuxiliaryLearnModeReported)
 			{
 				busyCodes |= get_bit(AUXILIARY_LEARN_MODE_BIT);
 			}
@@ -8077,12 +8065,28 @@ namespace isobus
 			activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
 		}
 
+		// Read once, as the application can change it from another thread while the message is sent
+		const bool wasLearnModeReported = isAuxiliaryLearnModeReported;
+		isAuxiliaryLearnModeReported = isAuxiliaryLearnModeActive;
+		const bool isLearnModeChanged = (wasLearnModeReported != isAuxiliaryLearnModeReported);
 		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
 			// On a fixed grid, so the period does not grow by the latency of each update() call. A status message more than
 			// a tenth of a period late restarts the grid, or the next one would follow it after less than 0.9 s
 			statusMessageTimestamp_ms = isobus::SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS, STATUS_MESSAGE_INTERVAL_MS / 10);
+		}
+		// The timestamp can be a tenth of a period before the last message was sent, see above
+		else if (isLearnModeChanged &&
+		         (isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, MIN_STATUS_MESSAGE_SPACING_MS + (STATUS_MESSAGE_INTERVAL_MS / 10))) &&
+		         (send_status_message()))
+		{
+			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+		}
+		else
+		{
+			// Not sent yet, so the next update() tries again
+			isAuxiliaryLearnModeReported = wasLearnModeReported;
 		}
 
 		struct ParsedWorkingSet

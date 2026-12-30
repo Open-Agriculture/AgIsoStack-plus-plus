@@ -636,15 +636,16 @@ protected:
 		serverToDrain->process_rx_messages();
 	}
 
-	// A master announces one member and starts its working set with the given version, then the member asks for the number of soft keys
-	bool read_soft_keys_response_destination_for_member(std::uint8_t serverAddress,
-	                                                    VirtualTerminalBase::VTVersion vtVersion,
-	                                                    std::uint8_t workingSetVersion,
-	                                                    bool announceMember,
-	                                                    std::uint8_t &masterAddress,
-	                                                    std::uint8_t &memberAddress,
-	                                                    std::uint8_t &destination,
-	                                                    std::function<void(DerivedTestVTServer &, std::shared_ptr<ControlFunction>, std::shared_ptr<ControlFunction>)> beforeRequest = nullptr)
+	// A master announces one member and starts its working set with the given version, then the member sends a request
+	bool read_response_destination_for_member(std::uint8_t serverAddress,
+	                                          VirtualTerminalBase::VTVersion vtVersion,
+	                                          std::uint8_t workingSetVersion,
+	                                          bool announceMember,
+	                                          std::uint8_t &masterAddress,
+	                                          std::uint8_t &memberAddress,
+	                                          std::uint8_t &destination,
+	                                          std::function<void(DerivedTestVTServer &, std::shared_ptr<ControlFunction>, std::shared_ptr<ControlFunction>)> beforeRequest,
+	                                          std::initializer_list<std::uint8_t> request)
 	{
 		VirtualCANPlugin testPlugin;
 		testPlugin.open();
@@ -676,14 +677,27 @@ protected:
 		}
 
 		testPlugin.clear_queue();
-		receive_from_client(internalECU, member, { 0xC2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		receive_from_client(internalECU, member, request);
 
 		CANMessageFrame response = {};
-		const bool foundResponse = poll_for_response(serverUnderTest, testPlugin, 0xC2, response);
+		const bool foundResponse = poll_for_response(serverUnderTest, testPlugin, *request.begin(), response);
 		destination = static_cast<std::uint8_t>(response.identifier >> 8);
 		CANHardwareInterface::stop();
 		serverToDrain = nullptr;
 		return foundResponse;
+	}
+
+	// The member asks for the number of soft keys
+	bool read_soft_keys_response_destination_for_member(std::uint8_t serverAddress,
+	                                                    VirtualTerminalBase::VTVersion vtVersion,
+	                                                    std::uint8_t workingSetVersion,
+	                                                    bool announceMember,
+	                                                    std::uint8_t &masterAddress,
+	                                                    std::uint8_t &memberAddress,
+	                                                    std::uint8_t &destination,
+	                                                    std::function<void(DerivedTestVTServer &, std::shared_ptr<ControlFunction>, std::shared_ptr<ControlFunction>)> beforeRequest = nullptr)
+	{
+		return read_response_destination_for_member(serverAddress, vtVersion, workingSetVersion, announceMember, masterAddress, memberAddress, destination, beforeRequest, { 0xC2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	}
 
 	bool read_status_busy_codes(const DerivedTestVTServer &server, VirtualCANPlugin &plugin, std::uint8_t &busyCodes)
@@ -5079,6 +5093,28 @@ protected:
 		return nullptr;
 	}
 
+	/// @brief Runs update() every 10 ms and returns the learn mode bit of each VT Status message
+	std::vector<bool> learn_modes_in_status_messages(std::uint32_t duration_ms)
+	{
+		std::vector<bool> learnModes;
+		CANMessageFrame frame = {};
+
+		testPlugin.clear_queue();
+		for (std::uint32_t elapsed_ms = 0; elapsed_ms < duration_ms; elapsed_ms += 10)
+		{
+			server->run_update();
+			time_source.update_for_ms(10);
+			while (testPlugin.read_frame(frame, 1))
+			{
+				if ((0xE6 == ((frame.identifier >> 16) & 0xFF)) && (0xFE == frame.data[0]))
+				{
+					learnModes.push_back(0 != (frame.data[6] & 0x40));
+				}
+			}
+		}
+		return learnModes;
+	}
+
 	/// @brief Runs the server's update, keeping the input unit alive unless told otherwise
 	void run_server_update(bool isInputUnitAlive = true)
 	{
@@ -5617,20 +5653,59 @@ TEST_F(VirtualTerminalServerAuxiliaryControlTest, CheckAuxiliaryAssignmentApplie
 
 TEST_F(VirtualTerminalServerAuxiliaryControlTest, LearnModeIsReportedInTheStatusMessage)
 {
-	std::uint8_t busyCodesBefore = 0;
-	std::uint8_t busyCodesDuring = 0;
-	std::uint8_t busyCodesAfter = 0;
+	using LearnModes = std::vector<bool>;
 	ASSERT_TRUE(start(0x5F, 0xEA, 0xEB));
-	ASSERT_TRUE(read_status_busy_codes(*server, testPlugin, busyCodesBefore));
-	server->set_auxiliary_learn_mode(true);
-	ASSERT_TRUE(read_status_busy_codes(*server, testPlugin, busyCodesDuring));
-	server->set_auxiliary_learn_mode(false);
-	ASSERT_TRUE(read_status_busy_codes(*server, testPlugin, busyCodesAfter));
+	// Start right after a cyclic message
+	for (int i = 0; (i < 110) && learn_modes_in_status_messages(10).empty(); i++)
+	{
+	}
+	EXPECT_EQ(LearnModes{}, learn_modes_in_status_messages(400));
 
-	EXPECT_EQ(0x00, busyCodesBefore & 0x40);
-	EXPECT_EQ(0x40, busyCodesDuring & 0x40);
-	EXPECT_EQ(0x00, busyCodesAfter & 0x40);
+	// Only update() sends it, as the application can turn learn mode on from another thread
+	testPlugin.clear_queue();
+	server->set_auxiliary_learn_mode(true);
+	CANMessageFrame frame = {};
+	EXPECT_FALSE(testPlugin.read_frame(frame, 10));
+	EXPECT_EQ(LearnModes{ true }, learn_modes_in_status_messages(20));
+
+	// At most five messages per second, so a fast change waits
+	server->set_auxiliary_learn_mode(false);
+	EXPECT_EQ(LearnModes{}, learn_modes_in_status_messages(180));
+	EXPECT_EQ(LearnModes{ false }, learn_modes_in_status_messages(200));
 	EXPECT_FALSE(server->get_auxiliary_learn_mode());
+
+	// A change that is undone before it could be sent is not reported
+	server->set_auxiliary_learn_mode(true);
+	EXPECT_EQ(LearnModes{}, learn_modes_in_status_messages(50));
+	server->set_auxiliary_learn_mode(false);
+	EXPECT_EQ(LearnModes{}, learn_modes_in_status_messages(400));
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, ListenerCanTurnLearnModeOffAtTheFirstInput)
+{
+	std::size_t numberOfStatuses = 0;
+	ASSERT_TRUE(start(0x72, 0xE6, 0xE7));
+	auto statusHandle = server->get_on_auxiliary_input_status_event_dispatcher().add_listener([this, &numberOfStatuses](const VirtualTerminalServer::AuxiliaryInputStatus &) {
+		numberOfStatuses++;
+		server->set_auxiliary_learn_mode(false);
+	});
+
+	server->set_auxiliary_learn_mode(true);
+	// Both wait for the same update()
+	receive_from_client_without_processing(serverCF, inputUnit, { 0x26, 0x0A, 0x00, 0x01, 0x00, 0x01, 0x00, 0x03 });
+	receive_from_client_without_processing(serverCF, inputUnit, { 0x26, 0x0A, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03 });
+	server->run_update();
+
+	EXPECT_EQ(1U, numberOfStatuses);
+}
+
+TEST_F(VirtualTerminalServerMessagingTest, AuxiliaryCapabilitiesOfAVersion3WorkingSetMemberGoToItsMaster)
+{
+	std::uint8_t master = 0;
+	std::uint8_t member = 0;
+	std::uint8_t destination = 0;
+	ASSERT_TRUE(read_response_destination_for_member(0x73, VirtualTerminalBase::VTVersion::Version5, 3, true, master, member, destination, nullptr, { 0x27, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }));
+	EXPECT_EQ(master, destination);
 }
 
 TEST_F(VirtualTerminalServerAuxiliaryControlTest, InputStatusIsReportedInLearnMode)
