@@ -3964,3 +3964,16 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2WithANullRefe
 	designator->set_auxiliary_object_id(99); // Missing object
 	EXPECT_FALSE(designator->get_is_valid(objects));
 }
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicJustification)
+{
+	ScaledGraphicObject scaledGraphic;
+	auto vertical = ScaledGraphicObject::VerticalJustification::PositionTop;
+	auto horizontal = ScaledGraphicObject::HorizontalJustification::PositionLeft;
+
+	// ISO 11783-6:2018 Table B.76: bits 3-4 are the horizontal justification, bits 5-6 the vertical one
+	scaledGraphic.set_scale_type((2 << 3) | (1 << 5));
+	scaledGraphic.get_justification(vertical, horizontal);
+	EXPECT_EQ(ScaledGraphicObject::HorizontalJustification::PositionRight, horizontal);
+	EXPECT_EQ(ScaledGraphicObject::VerticalJustification::PositionMiddle, vertical);
+}
