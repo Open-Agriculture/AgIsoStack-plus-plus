@@ -636,6 +636,8 @@ Now you should be able to build and run the program!
 	Without :code:`--interface`, the SocketCAN driver opens :code:`vcan0`, not the :code:`can0` we set up in "ISOBUS Hello World".
 	On Windows and macOS, :code:`--driver` selects the plugin, for example :code:`--driver peak`. What :code:`--interface` means there depends on the plugin — some take a channel number, some ignore it.
 
+No VT at hand? :doc:`Testing with AgIsoVirtualTerminal <Testing with AgIsoVirtualTerminal>` shows how to use a free one on your PC, even without CAN hardware.
+
 That's it for this Tutorial. You should be able to run it as long as you have a VT and a supported CAN driver, see the test pool be uploaded, and be able to interact with all buttons on screen!
 
 If you would like to see more advanced VT tutorials or have other feedback, please visit our `GitHub page <https://github.com/Open-Agriculture/AgIsoStack-plus-plus>`_ and feel free to open a discussion! We're friendly, we promise.

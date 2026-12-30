@@ -19,6 +19,7 @@
 #include "isobus/utility/thread_synchronization.hpp"
 
 #include <deque>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,7 +43,8 @@ namespace isobus
 		enum class UnexpectedShutdownReason : std::uint8_t
 		{
 			MaintenanceTimeout, ///< No Working Set Maintenance message was received for 3 seconds
-			RepeatedInitiatingMessage ///< A Working Set Maintenance message with the Initiating bit set was received from an already managed working set
+			RepeatedInitiatingMessage, ///< A Working Set Maintenance message with the Initiating bit set was received from an already managed working set
+			ActivationMessageUnanswered ///< A version 6 or later working set did not answer an activation message, also not after the retries (ISO 11783-6:2018 H.1)
 		};
 
 		/// @brief A pixel position on the canvas of a Graphics Context object, relative to the canvas's upper left corner
@@ -545,6 +547,16 @@ namespace isobus
 		/// @param[in] objectID The object ID of the animation
 		virtual void animation_advanced(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
 
+		/// @brief This function is called when the active working set asks the VT to activate another one (ISO 11783-6:2018 F.64)
+		/// @details The server has already checked the command: the working set has an object pool whose active mask is a Data Mask,
+		/// and no Alarm Mask is shown. The Working Set object may be one the operator can't select.
+		/// By default the server calls select_working_set() and a repaint event follows. Override this if the application
+		/// has more to do when the active working set changes. Afterwards the server takes the focus from the previous working set,
+		/// which closes an open input through abort_input(), sends a VT Status message, and runs the On Hide and On Show macros of the masks.
+		/// @param[in] workingSet The working set to activate
+		/// @returns True if the working set is active now, false to answer the command with "any other error"
+		virtual bool activate_requested_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
 		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
 		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), because its End of Object Pool failed,
 		/// or because reserve_object_pool_memory() returned false.
@@ -935,6 +947,17 @@ namespace isobus
 			UnsolicitedUnlockTimeout = 4,
 			UnsolicitedUnlockMaskHidden = 5,
 			UnsolicitedUnlockOperatorInduced = 6,
+			AnyOtherError = 7
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a select active working set response (ISO 11783-6:2018 F.65)
+		enum class SelectActiveWorkingSetErrorBit : std::uint8_t
+		{
+			NotSentByTheActiveWorkingSet = 0,
+			ActiveMaskIsAnAlarmMask = 1,
+			NAMEIsNoWorkingSetMaster = 2,
+			WorkingSetHasNoObjectPool = 3,
+			WorkingSetHasNoActiveDataMask = 4,
 			AnyOtherError = 7
 		};
 
@@ -1570,11 +1593,81 @@ namespace isobus
 		std::uint8_t activeWorkingSetMasterAddress = NULL_CAN_ADDRESS; ///< The address of the active working set's master
 		std::uint8_t busyCodesBitfield = 0; ///< The busy codes bitfield
 		std::uint8_t currentCommandFunctionCode = 0xFF; ///< The function code of the command being executed, 0xFF if none
-		std::uint8_t pointingEventTransactionNumber = 0; ///< The TAN of the next Pointing Event message, VT version 6 and later
-		std::uint8_t userLayoutHideShowTransactionNumber = 0; ///< The TAN of the next VT On User-Layout Hide/Show message, VT version 6 and later
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
 	private:
+		/// @brief An activation message (ISO 11783-6 Annex H) that a version 6 or later working set still has to answer
+		struct PendingActivationMessage
+		{
+			std::uint32_t identifier = 0; ///< Tells the messages of one working set apart
+			std::vector<std::uint8_t> data; ///< The message as it was sent, a retry sends it again with the same TAN
+			std::uint32_t timestamp_ms = 0; ///< When the message was last sent
+			std::uint8_t numberOfRetries = 0; ///< How often the message was sent again
+		};
+
+		/// @brief The activation messages of a working set that reported VT version 6 or later
+		struct ActivationMessageState
+		{
+			std::vector<PendingActivationMessage> pending; ///< The unanswered messages, oldest first
+			std::uint32_t nextIdentifier = 0; ///< The identifier of the next message
+			std::uint8_t nextTransactionNumber = 0; ///< The TAN of the next message, counted over all message types
+		};
+
+		/// @brief Returns the index of the byte with the TAN in an activation message and in its response (ISO 11783-6:2018 Annex H)
+		/// @param[in] function The VT function of the message
+		/// @returns The index of the byte, or 0 for a message without a TAN
+		static std::size_t get_transaction_number_index(std::uint8_t function);
+
+		/// @brief Checks if a new activation message reports the current state of what a prior one was about
+		/// @param[in] prior The message that was sent before
+		/// @param[in] current The message that is sent now
+		/// @returns true if the prior message is outdated
+		static bool is_replaced_by(const std::vector<std::uint8_t> &prior, const std::vector<std::uint8_t> &current);
+
+		/// @brief Checks if a response is about the objects of an activation message without a TAN (ISO 11783-6:2018 H.15, H.17 and H.19)
+		/// @param[in] message The activation message
+		/// @param[in] response A response with the same function code
+		/// @returns true if the object IDs match
+		static bool is_answered_by_object(const std::vector<std::uint8_t> &message, const std::vector<std::uint8_t> &response);
+
+		/// @brief Returns the TAN for a new activation message. The caller holds activationMessageMutex.
+		/// @param[in,out] state The activation messages of the working set
+		/// @returns The next number that no unanswered message uses, if there is one
+		static std::uint8_t get_next_transaction_number(ActivationMessageState &state);
+
+		/// @brief Updates the unanswered VT On User-Layout Hide/Show messages with the states in a new one, so a retry does
+		/// not report a prior state. The caller holds activationMessageMutex.
+		/// @param[in,out] state The activation messages of the working set
+		/// @param[in] current The new VT On User-Layout Hide/Show message
+		/// @returns The messages that changed. Each is a new message with its own TAN now, which the caller has to send
+		static std::vector<std::vector<std::uint8_t>> update_pending_visibility(ActivationMessageState &state, const std::vector<std::uint8_t> &current);
+
+		/// @brief Sends an activation message. If the VT and the working set are both version 6 or later, it gets a TAN
+		/// and is sent again until the working set answers (ISO 11783-6:2018 H.1).
+		/// @param[in] data The message in the format for VT version 6. Its TAN is filled in here
+		/// @param[in] destination The working set master to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_activation_message(std::vector<std::uint8_t> data, const std::shared_ptr<ControlFunction> &destination) const;
+
+		/// @brief Returns if activation messages to a working set use the VT version 6 format and need a response
+		/// @param[in] destination The working set master
+		/// @returns true if the VT and the working set both reported version 6 or later
+		bool get_uses_activation_responses(const std::shared_ptr<ControlFunction> &destination) const;
+
+		/// @brief Starts or stops waiting for responses of a working set, based on the version it reported
+		/// @param[in] master The working set master
+		/// @param[in] version The version of its Working Set Maintenance message, 0xFF for version 2 or prior
+		void update_activation_message_state(const std::shared_ptr<ControlFunction> &master, std::uint8_t version);
+
+		/// @brief Removes the activation message that a working set answered
+		/// @param[in] master The working set master
+		/// @param[in] response The response of the working set
+		void process_activation_response(const std::shared_ptr<ControlFunction> &master, const std::vector<std::uint8_t> &response);
+
+		/// @brief Sends unanswered activation messages again, and shuts down the working sets that did not answer the last retry
+		/// @param[in] drainTimestamp_ms When the received messages were last taken from the queue
+		void process_unanswered_activation_messages(std::uint32_t drainTimestamp_ms);
+
 		/// @brief Enumerates the different error bit indices that can be set in a delete version response
 		enum class DeleteVersionErrorBit : std::uint8_t
 		{
@@ -1659,6 +1752,20 @@ namespace isobus
 		static constexpr std::uint32_t ANIMATION_CHECK_INTERVAL_MS = 20; ///< The shortest time between two checks of the animations
 		std::vector<AnimationTimer> animationTimers; ///< The timers of the Animation objects of all working sets
 		std::uint32_t animationCheckTimestamp_ms = 0; ///< When the animations were last checked
+
+		/// @brief Answers a Select Active Working Set command and activates the working set (ISO 11783-6:2018 F.64 and F.65)
+		/// @param[in] message The command
+		/// @param[in] workingSet The working set that sent the command
+		void process_select_active_working_set_command(const CANMessage &message, const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Runs the macros of the active mask of a working set and of its Soft Key Mask, when the active working set changes
+		/// @param[in] workingSet The working set
+		/// @param[in] event On Show or On Hide
+		void process_active_mask_macros(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, EventID event);
+
+		/// @brief Answers a function this VT does not support, if its version defines a response for that (ISO 11783-6:2018 G.5)
+		/// @param[in] message The received message
+		void answer_unsupported_function(const CANMessage &message) const;
 
 		/// @brief Answers a Lock/Unlock Mask command (ISO 11783-6:2018 F.46 and F.47)
 		/// @param[in] message The command
@@ -2082,6 +2189,9 @@ namespace isobus
 		std::vector<AuxiliaryFunctionState> auxiliaryFunctionStates; ///< The assignment of each known Auxiliary Function
 		std::vector<AuxiliaryInputState> auxiliaryInputStates; ///< The enable state of each Auxiliary Input in use
 		std::vector<std::pair<AuxiliaryAssignment, AuxiliaryAssignmentEvent>> pendingAuxiliaryAssignmentEvents; ///< Events for update() to dispatch
+		mutable RecursiveMutex activationMessageSendMutex; ///< Keeps the activation messages in order. Locked before activationMessageMutex
+		mutable Mutex activationMessageMutex; ///< Protects activationMessageStates, as the application can send from any thread
+		mutable std::map<std::shared_ptr<ControlFunction>, ActivationMessageState> activationMessageStates; ///< The masters of the version 6 or later working sets
 		mutable Mutex auxiliaryAssignmentMutex; ///< Protects the auxiliary assignment state
 		bool auxiliaryAssignmentsHandledByApplication = false; ///< True if the application makes the auxiliary assignments itself
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events

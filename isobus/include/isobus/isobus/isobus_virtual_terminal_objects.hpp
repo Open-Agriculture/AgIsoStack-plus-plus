@@ -4055,7 +4055,8 @@ namespace isobus
 			ChangePolygonScale = 0xB7,
 			GraphicsContextCommand = 0xB8,
 			SelectColourMap = 0xBA,
-			ExecuteExtendedMacro = 0xBC
+			ExecuteExtendedMacro = 0xBC,
+			SelectActiveWorkingSet = 0x90
 		};
 
 		/// @brief Constructor for a macro object
@@ -4124,7 +4125,7 @@ namespace isobus
 
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
-		static const std::array<std::uint8_t, 28> ALLOWED_COMMANDS_LOOKUP_TABLE; ///< The list of all allowed commands in a table for easy lookup when validating macro content
+		static const std::array<std::uint8_t, 29> ALLOWED_COMMANDS_LOOKUP_TABLE; ///< The list of all allowed commands in a table for easy lookup when validating macro content
 		std::vector<std::vector<std::uint8_t>> commandPackets; ///< Macro command list
 	};
 
