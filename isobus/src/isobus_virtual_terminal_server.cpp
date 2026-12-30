@@ -256,6 +256,10 @@ namespace isobus
 					{
 						stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
 					}
+					else if (VirtualTerminalObjectType::ScaledGraphic == object->get_object_type())
+					{
+						stack.push_back(std::static_pointer_cast<ScaledGraphicObject>(object)->get_graphic_id());
+					}
 					else if (VirtualTerminalObjectType::DataMask == object->get_object_type())
 					{
 						stack.push_back(std::static_pointer_cast<DataMask>(object)->get_soft_key_mask());
@@ -3455,6 +3459,34 @@ namespace isobus
 							std::static_pointer_cast<ExternalObjectPointer>(lTargetObject)->set_external_object_id(referencedObjectID);
 							send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
 							// Todo: event dispatcher
+						}
+						break;
+
+						case VirtualTerminalObjectType::ScaledGraphic:
+						{
+							auto targetObject = std::static_pointer_cast<ScaledGraphicObject>(lTargetObject);
+							const std::uint16_t previousGraphicId = targetObject->get_graphic_id();
+							auto attributeError = VTObject::AttributeError::AnyOtherError;
+
+							if (targetObject->set_attribute(static_cast<std::uint8_t>(ScaledGraphicObject::AttributeName::Value), get_low_16_bits(value), managedWorkingSet->get_object_tree(), attributeError))
+							{
+								if (previousGraphicId != targetObject->get_graphic_id())
+								{
+									onRepaintEventDispatcher.call(managedWorkingSet);
+								}
+								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+								if (is_shown_on_active_mask(managedWorkingSet, objectId))
+								{
+									// An Object Pointer can lead to an object that is no graphic
+									request_shown_mask_validation(managedWorkingSet);
+								}
+							}
+							else
+							{
+								send_change_numeric_value_response(objectId, get_bit(static_cast<std::uint8_t>(ChangeNumericValueErrorBit::InvalidValue)), value, message.get_source_control_function());
+								LOG_WARNING("[VT Server]: Client %u change numeric value for scaled graphic %u refused, object %u is not a graphic", managedWorkingSet->get_control_function()->get_address(), objectId, get_low_16_bits(value));
+								logSuccess = false;
+							}
 						}
 						break;
 

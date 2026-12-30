@@ -3964,3 +3964,30 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2WithANullRefe
 	designator->set_auxiliary_object_id(99); // Missing object
 	EXPECT_FALSE(designator->get_is_valid(objects));
 }
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicIsAllowedInItsParents)
+{
+	// ISO 11783-6:2018 Table A.2
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	const auto add = [&objects](std::uint16_t id, const std::shared_ptr<VTObject> &object) {
+		object->set_id(id);
+		objects[id] = object;
+	};
+	add(1, std::make_shared<ScaledGraphicObject>());
+	add(2, std::make_shared<OutputString>());
+	add(3, std::make_shared<FillAttributes>());
+
+	const auto expectChildTypes = [&objects](const std::shared_ptr<VTObject> &parent) {
+		parent->set_id(100);
+		parent->add_child(1, 0, 0);
+		EXPECT_TRUE(parent->get_is_valid(objects)) << "Parent type " << static_cast<int>(parent->get_object_type());
+		parent->add_child(3, 0, 0);
+		EXPECT_FALSE(parent->get_is_valid(objects)) << "Parent type " << static_cast<int>(parent->get_object_type());
+	};
+	expectChildTypes(std::make_shared<WorkingSet>());
+	expectChildTypes(std::make_shared<DataMask>());
+	expectChildTypes(std::make_shared<AlarmMask>());
+	expectChildTypes(std::make_shared<Container>());
+	expectChildTypes(std::make_shared<Key>());
+	expectChildTypes(std::make_shared<Button>());
+}
