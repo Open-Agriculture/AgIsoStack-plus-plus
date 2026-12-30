@@ -204,59 +204,98 @@ namespace isobus
 
 	bool VirtualTerminalServer::is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID)
 	{
+		return is_shown_on_active_mask_of(workingSet, workingSet, objectID, {});
+	}
+
+	bool VirtualTerminalServer::is_shown_on_active_mask_of(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &maskOwner,
+	                                                       const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &objectOwner,
+	                                                       std::uint16_t objectID,
+	                                                       const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets)
+	{
+		/// @brief An object that is shown
+		struct ShownObject
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the object
+			std::uint16_t objectID; ///< The object
+			VirtualTerminalObjectType parentType; ///< The type of the parent that shows it, through any pointers
+		};
 		bool found = false;
-		const auto workingSetObject = workingSet->get_working_set_object();
+		const auto workingSetObject = maskOwner->get_working_set_object();
 
 		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
 		{
-			std::vector<std::uint16_t> stack;
-			std::set<std::uint16_t> visited;
-			stack.push_back(std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask());
+			std::vector<ShownObject> stack;
+			std::set<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> visited;
+			stack.push_back({ maskOwner, std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask(), VirtualTerminalObjectType::WorkingSet });
 
 			while ((!stack.empty()) && (!found))
 			{
-				const std::uint16_t id = stack.back();
+				const ShownObject shown = stack.back();
 				stack.pop_back();
 
-				if ((NULL_OBJECT_ID == id) || (!visited.insert(id).second))
+				if ((NULL_OBJECT_ID == shown.objectID) || (!visited.insert({ shown.workingSet, shown.objectID }).second))
 				{
 					continue;
 				}
 
-				if (objectID == id)
+				if ((objectID == shown.objectID) && (objectOwner == shown.workingSet))
 				{
 					found = true;
 				}
 				else
 				{
-					const auto object = workingSet->get_object_by_id(id);
+					const auto object = shown.workingSet->get_object_by_id(shown.objectID);
 
 					if ((nullptr == object) || ((VirtualTerminalObjectType::Container == object->get_object_type()) && std::static_pointer_cast<Container>(object)->get_hidden()))
 					{
 						continue;
 					}
 
-					if (VirtualTerminalObjectType::ObjectPointer == object->get_object_type())
+					const VirtualTerminalObjectType type = object->get_object_type();
+
+					if (VirtualTerminalObjectType::ObjectPointer == type)
 					{
-						stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
+						stack.push_back({ shown.workingSet, std::static_pointer_cast<ObjectPointer>(object)->get_value(), shown.parentType });
 					}
-					else if (VirtualTerminalObjectType::DataMask == object->get_object_type())
+					else if (VirtualTerminalObjectType::ExternalObjectPointer == type)
 					{
-						stack.push_back(std::static_pointer_cast<DataMask>(object)->get_soft_key_mask());
+						const auto pointer = std::static_pointer_cast<ExternalObjectPointer>(object);
+						ExternalObject externalObject;
+
+						// The default object is only shown while the reference is not valid (ISO 11783-6:2018 4.6.11.6)
+						if (get_external_object(shown.workingSet, *pointer, shown.parentType, workingSets, externalObject))
+						{
+							stack.push_back({ externalObject.workingSet, pointer->get_external_object_id(), shown.parentType });
+						}
+						else
+						{
+							stack.push_back({ shown.workingSet, pointer->get_default_object_id(), shown.parentType });
+						}
 					}
-					else if (VirtualTerminalObjectType::AlarmMask == object->get_object_type())
+					else if (VirtualTerminalObjectType::DataMask == type)
 					{
-						stack.push_back(std::static_pointer_cast<AlarmMask>(object)->get_soft_key_mask());
+						stack.push_back({ shown.workingSet, std::static_pointer_cast<DataMask>(object)->get_soft_key_mask(), type });
+					}
+					else if (VirtualTerminalObjectType::AlarmMask == type)
+					{
+						stack.push_back({ shown.workingSet, std::static_pointer_cast<AlarmMask>(object)->get_soft_key_mask(), type });
 					}
 
 					for (std::uint16_t i = 0; i < object->get_number_children(); i++)
 					{
-						stack.push_back(object->get_child_id(i));
+						stack.push_back({ shown.workingSet, object->get_child_id(i), type });
 					}
 				}
 			}
 		}
 		return found;
+	}
+
+	bool VirtualTerminalServer::is_object_shown(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const
+	{
+		return is_shown_on_active_mask_of(workingSet, workingSet, objectID, managedWorkingSetList) ||
+		  ((nullptr != activeWorkingSet) && (workingSet != activeWorkingSet) &&
+		   is_shown_on_active_mask_of(activeWorkingSet, workingSet, objectID, managedWorkingSetList));
 	}
 
 	bool VirtualTerminalServer::is_value_in_use_by_open_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId, bool includeReferencedVariable) const
@@ -345,9 +384,25 @@ namespace isobus
 		if ((NULL_OBJECT_ID != checked) &&
 		    ((poolWasParsed && workingSet->was_object_replaced(checked)) ||
 		     (nullptr == workingSet->get_object_by_id(checked)) ||
-		     (!is_shown_on_active_mask(workingSet, checked))))
+		     (!is_object_shown(workingSet, checked))))
 		{
 			notify_focus_lost(workingSet);
+		}
+
+		// The mask of the active working set can show objects of others, which lose their focus when it stops showing them
+		if ((workingSet == activeWorkingSet) && (!get_is_user_layout_shown()))
+		{
+			const auto workingSets = managedWorkingSetList; // A copy, as the application is called for each one
+			for (const auto &other : workingSets)
+			{
+				const std::uint16_t otherOpen = other->get_object_open_for_input();
+				const std::uint16_t otherChecked = (NULL_OBJECT_ID != otherOpen) ? otherOpen : other->get_object_focus();
+
+				if ((other != workingSet) && (NULL_OBJECT_ID != otherChecked) && (!is_object_shown(other, otherChecked)))
+				{
+					notify_focus_lost(other);
+				}
+			}
 		}
 	}
 
@@ -2307,7 +2362,7 @@ namespace isobus
 
 	/// @brief Checks if an Object Pointer can show an object of this type in a parent of a type
 	/// @details The allowed types depend on the parent of the Object Pointer (ISO 11783-6:2018, 4.6.11.5).
-	/// A Soft Key Mask shows Keys, every other parent the objects that can be drawn.
+	/// A Soft Key Mask and a Key Group show Keys, every other parent the objects that can be drawn.
 	/// @param[in] parentType The type of the object that holds the Object Pointer
 	/// @param[in] targetType The type of the object it points to
 	/// @returns true if the parent can show the object
@@ -2315,7 +2370,7 @@ namespace isobus
 	{
 		bool retVal = false;
 
-		if (VirtualTerminalObjectType::SoftKeyMask == parentType)
+		if ((VirtualTerminalObjectType::SoftKeyMask == parentType) || (VirtualTerminalObjectType::KeyGroup == parentType))
 		{
 			retVal = (VirtualTerminalObjectType::Key == targetType);
 		}
@@ -3558,6 +3613,7 @@ namespace isobus
 									onRepaintEventDispatcher.call(managedWorkingSet);
 								}
 								send_change_numeric_value_response(objectId, 0, value, message.get_source_control_function());
+								notify_focus_lost_if_removed(managedWorkingSet);
 							}
 							else
 							{
@@ -3855,6 +3911,7 @@ namespace isobus
 						if (previousActiveMaskObjectId != newActiveMaskObjectId)
 						{
 							notify_focus_lost(managedWorkingSet);
+							notify_focus_lost_if_removed(managedWorkingSet); // For the objects of other working sets on the old mask
 						}
 						send_change_active_mask_response(newActiveMaskObjectId, 0, message.get_source_control_function());
 						request_shown_mask_validation(managedWorkingSet);
@@ -4343,6 +4400,7 @@ namespace isobus
 									send_change_list_item_response(objectID, newObjectID, 0, listIndex, message.get_source_control_function());
 									LOG_DEBUG("[VT Server]: Client %u change list item command: Object ID: %u, New Object ID: %u, Index: %u", managedWorkingSet->get_control_function()->get_address(), objectID, newObjectID, listIndex);
 									onRepaintEventDispatcher.call(managedWorkingSet);
+									notify_focus_lost_if_removed(managedWorkingSet);
 								}
 								else
 								{
@@ -4752,7 +4810,7 @@ namespace isobus
 				{
 					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::ObjectIsDisabled));
 				}
-				else if ((NULL_OBJECT_ID != objectID) && (!is_shown_on_active_mask(managedWorkingSet, objectID)))
+				else if ((NULL_OBJECT_ID != objectID) && (!is_object_shown(managedWorkingSet, objectID)))
 				{
 					errorBitfield = get_bit(static_cast<std::uint8_t>(SelectInputObjectErrorBit::ObjectIsNotOnTheActiveMaskOrIsInAHiddenContainer));
 				}
@@ -7611,9 +7669,6 @@ namespace isobus
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
 						reset_external_references(*ws);
-					}
-					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
-					{
 						send_restored_object_pool_response(*ws, 0);
 					}
 					else

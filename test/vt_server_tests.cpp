@@ -8354,6 +8354,81 @@ TEST_F(VirtualTerminalServerExternalObjectTest, ReferencesAreResetWhenThePoolIsL
 	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
 }
 
+TEST_F(VirtualTerminalServerExternalObjectTest, FocusOnAnExternalObjectLastsWhileItIsShown)
+{
+	auto referencingPool = create_referencing_pool();
+	referencingPool[16] = 0x01; // The Data Mask shows the External Object Pointer 81
+	referencingPool.insert(referencingPool.begin() + 18, { 0x51, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	referencingPool[referencingPool.size() - 2] = 0x5A; // It references Input Boolean 90
+	auto ownerPool = create_owner_pool();
+	ownerPool[ownerPool.size() - 2] = 0x5A; // The definition allows it
+	ownerPool[ownerPool.size() - 1] = 0x00;
+	ownerPool.insert(ownerPool.end(), { 0x5A, 0x00, 0x07, 0x00, 0x14, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x5B, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(upload_pool(with_transfer_function(referencingPool), referencingClient));
+	ASSERT_TRUE(upload_pool(with_transfer_function(ownerPool)));
+	server->run_update();
+	const auto owner = working_set_of(client);
+	ASSERT_EQ(working_set_of(referencingClient), server->get_active_working_set());
+	ASSERT_EQ(90, shown_object());
+
+	// The owner can select its object, although it is not the active working set
+	EXPECT_EQ(0x00, error_of(client, { 0xA2, 0x5A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+	owner->set_object_focus(90);
+	// Change Attribute on an unrelated Output Rectangle
+	EXPECT_EQ(0x00, error_of(client, { 0xAF, 0x33, 0x00, 0x02, 0x07, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(90, owner->get_object_focus());
+
+	// The referencing working set disables its reference, so the default object is shown instead
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xAF, 0x50, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(NULL_OBJECT_ID, owner->get_object_focus());
+	EXPECT_EQ(0x04, error_of(client, { 0xA2, 0x5A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 4)); // No longer shown
+
+	// The owner takes the permission back
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xAF, 0x50, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00 }, 4));
+	owner->set_object_focus(90);
+	EXPECT_EQ(0x00, error_of(client, { 0xAF, 0x46, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 }, 4));
+	EXPECT_EQ(NULL_OBJECT_ID, owner->get_object_focus());
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, TheDefaultObjectCountsAsShownWhileTheReferenceIsNotValid)
+{
+	auto pool = create_referencing_pool();
+	pool[16] = 0x01; // The Data Mask shows the External Object Pointer 81
+	pool.insert(pool.begin() + 18, { 0x51, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	pool[pool.size() - 6] = 0x5A; // Its default object is Input Boolean 90
+	pool.insert(pool.end(), { 0x5A, 0x00, 0x07, 0x00, 0x14, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x5B, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	ASSERT_TRUE(upload_pool(with_transfer_function(pool), referencingClient));
+	server->run_update();
+	const auto workingSet = working_set_of(referencingClient);
+	ASSERT_EQ(NULL_OBJECT_ID, shown_object()); // The owner has no pool yet
+
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA2, 0x5A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+	ASSERT_TRUE(upload_pool(with_transfer_function(create_owner_pool())));
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x50, 0x00, 0xFF, 0xFF }, 3)); // References no object
+	workingSet->set_object_focus(90);
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x50, 0x00, 0x34, 0x00 }, 3));
+	EXPECT_EQ(51, shown_object());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_object_focus());
+	EXPECT_EQ(0x04, error_of(referencingClient, { 0xA2, 0x5A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 4));
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, AKeyGroupShowsOnlyKeys)
+{
+	auto ownerPool = create_owner_pool();
+	ownerPool[ownerPool.size() - 2] = 0x5A; // The definition allows Key 90
+	ownerPool[ownerPool.size() - 1] = 0x00;
+	ownerPool.insert(ownerPool.end(), { 0x5A, 0x00, 0x05, 0x00, 0x01, 0x00, 0x00 });
+	ASSERT_TRUE(upload_pool(with_transfer_function(create_referencing_pool()), referencingClient));
+	ASSERT_TRUE(upload_pool(with_transfer_function(ownerPool)));
+
+	EXPECT_EQ(51, shown_object()); // An Output Rectangle
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object(VirtualTerminalObjectType::KeyGroup));
+	EXPECT_EQ(0x00, error_of(referencingClient, { 0xA8, 0x51, 0x00, 0xFF, 0x50, 0x00, 0x5A, 0x00 }, 3));
+	EXPECT_EQ(90, shown_object(VirtualTerminalObjectType::KeyGroup));
+	EXPECT_EQ(90, shown_object(VirtualTerminalObjectType::SoftKeyMask));
+	EXPECT_EQ(NULL_OBJECT_ID, shown_object());
+}
+
 namespace
 {
 	/// @brief A test server that records when its own destructor runs
