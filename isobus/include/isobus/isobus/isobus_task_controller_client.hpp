@@ -226,7 +226,7 @@ namespace isobus
 		/// @param[in] reportToTCSupportsDocumentation Denotes if your app supports documentation
 		/// @param[in] reportToTCSupportsTCGEOWithoutPositionBasedControl Denotes if your app supports TC-GEO without position based control
 		/// @param[in] reportToTCSupportsTCGEOWithPositionBasedControl Denotes if your app supports TC-GEO with position based control
-		/// @param[in] reportToTCSupportsPeerControlAssignment Denotes if your app supports peer control assignment
+		/// @param[in] reportToTCSupportsPeerControlAssignment Denotes if your app supports peer control assignment. The client does not handle the assignments, so your app has to receive and answer them
 		/// @param[in] reportToTCSupportsImplementSectionControl Denotes if your app supports implement section control
 		void configure(std::shared_ptr<DeviceDescriptorObjectPool> DDOP,
 		               std::uint8_t maxNumberBoomsSupported,
@@ -251,7 +251,7 @@ namespace isobus
 		/// @param[in] reportToTCSupportsDocumentation Denotes if your app supports documentation
 		/// @param[in] reportToTCSupportsTCGEOWithoutPositionBasedControl Denotes if your app supports TC-GEO without position based control
 		/// @param[in] reportToTCSupportsTCGEOWithPositionBasedControl Denotes if your app supports TC-GEO with position based control
-		/// @param[in] reportToTCSupportsPeerControlAssignment Denotes if your app supports peer control assignment
+		/// @param[in] reportToTCSupportsPeerControlAssignment Denotes if your app supports peer control assignment. The client does not handle the assignments, so your app has to receive and answer them
 		/// @param[in] reportToTCSupportsImplementSectionControl Denotes if your app supports implement section control
 		void configure(std::uint8_t const *binaryDDOP,
 		               std::uint32_t DDOPSize,
@@ -276,7 +276,7 @@ namespace isobus
 		/// @param[in] reportToTCSupportsDocumentation Denotes if your app supports documentation
 		/// @param[in] reportToTCSupportsTCGEOWithoutPositionBasedControl Denotes if your app supports TC-GEO without position based control
 		/// @param[in] reportToTCSupportsTCGEOWithPositionBasedControl Denotes if your app supports TC-GEO with position based control
-		/// @param[in] reportToTCSupportsPeerControlAssignment Denotes if your app supports peer control assignment
+		/// @param[in] reportToTCSupportsPeerControlAssignment Denotes if your app supports peer control assignment. The client does not handle the assignments, so your app has to receive and answer them
 		/// @param[in] reportToTCSupportsImplementSectionControl Denotes if your app supports implement section control
 		void configure(std::shared_ptr<std::vector<std::uint8_t>> binaryDDOP,
 		               std::uint8_t maxNumberBoomsSupported,

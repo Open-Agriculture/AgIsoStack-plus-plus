@@ -1795,7 +1795,7 @@ namespace isobus
 				}
 				else if (currentRequest.ackRequested)
 				{
-					send_or_queue_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, currentRequest));
+					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, currentRequest));
 				}
 			}
 
@@ -2529,12 +2529,14 @@ namespace isobus
 						case ProcessDataCommands::Reserved1:
 						case ProcessDataCommands::Reserved2:
 						{
+							const auto command = static_cast<ProcessDataCommands>(messageData[0] & 0x0F);
 							const auto elementNumber = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
 							const auto ddi = static_cast<std::uint16_t>(messageData[2] | (static_cast<std::uint16_t>(messageData[3]) << 8));
+							const bool answeredByApplication = (ProcessDataCommands::PeerControlAssignment == command) && parentTC->get_supports_peer_control_assignment();
 
-							if (parentTC->get_is_connected())
+							if (parentTC->get_is_connected() && !answeredByApplication)
 							{
-								parentTC->send_or_queue_pdack(elementNumber, ddi, static_cast<ProcessDataCommands>(messageData[0] & 0x0F), static_cast<std::uint8_t>(ProcessDataErrorCodes::CommandNotSupported));
+								parentTC->send_or_queue_pdack(elementNumber, ddi, command, static_cast<std::uint8_t>(ProcessDataErrorCodes::CommandNotSupported));
 							}
 						}
 						break;

@@ -2967,6 +2967,7 @@ protected:
 	static bool report_current_value(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
 	{
 		const auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+		fixture->valueRequests++;
 		value = fixture->currentValue;
 		return fixture->hasCurrentValue;
 	}
@@ -3512,6 +3513,16 @@ TEST_F(TaskControllerClientConnectedTest, RefusedCommandsOutsideAConnectionAreIg
 	}
 }
 
+TEST_F(TaskControllerClientConnectedTest, PeerControlIsLeftToAnApplicationThatSupportsIt)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, true, true);
+	receive_version(4);
+	connect();
+	receive_command(0x09, 1);
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	expect_acknowledgement(4, 0x0B, 0, 0x8D, 0x01);
+}
+
 TEST_F(TaskControllerClientConnectedTest, OwnRequestsAreNotRefused)
 {
 	client->add_request_value_callback(report_current_value, this);
@@ -3570,6 +3581,25 @@ TEST_F(TaskControllerClientConnectedTest, WaitingAcknowledgementsKeepTheirOrder)
 	ASSERT_EQ(2u, acknowledgements.size());
 	EXPECT_EQ(0x03, acknowledgements[0].data[2]);
 	EXPECT_EQ(0x04, acknowledgements[1].data[2]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, NoRequestIsAnsweredBeforeAWaitingRefusal)
+{
+	client->add_request_value_callback(report_current_value, this);
+	hasCurrentValue = false;
+	connect();
+	queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	queue_message({ 0x42, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	fill_transmit_queue();
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	EXPECT_EQ(1u, valueRequests);
+
+	client->update();
+	const auto refusals = sent_frames(0x0D);
+	ASSERT_EQ(2u, refusals.size());
+	EXPECT_EQ(0x03, refusals[0].data[2]);
+	EXPECT_EQ(0x04, refusals[1].data[2]);
 }
 
 TEST_F(TaskControllerClientConnectedTest, ARestartDropsTheWaitingAnswers)
