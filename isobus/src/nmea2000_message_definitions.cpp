@@ -573,8 +573,8 @@ namespace isobus
 			{
 				retVal = set_sequence_id(receivedMessage.get_uint8_at(0));
 				retVal |= set_time_delta(receivedMessage.get_uint8_at(1));
-				retVal |= set_latitude_delta(receivedMessage.get_uint24_at(2));
-				retVal |= set_longitude_delta(receivedMessage.get_uint24_at(5));
+				retVal |= set_latitude_delta(receivedMessage.get_int24_at(2));
+				retVal |= set_longitude_delta(receivedMessage.get_int24_at(5));
 				set_timestamp(SystemTiming::get_timestamp_ms());
 			}
 			else
