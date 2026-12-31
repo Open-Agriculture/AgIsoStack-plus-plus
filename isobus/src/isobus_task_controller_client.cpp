@@ -49,6 +49,122 @@ namespace isobus
 		return retVal;
 	}
 
+	/// @brief Finds the device object in a binary DDOP
+	/// @param[in] binaryDDOP The DDOP, which does not have to be valid
+	/// @returns The index of the device object, or the size of the DDOP if there is none or an object before it can't be read
+	static std::uint32_t find_device_object(const CANDataSpan &binaryDDOP)
+	{
+		/// @brief The parts of an object's binary form that are needed to find its end
+		struct ObjectLayout
+		{
+			std::array<std::uint8_t, 3> tableID; ///< The object's type
+			std::uint8_t designatorLengthIndex; ///< Where the length of the designator is
+			std::uint8_t bytesAfterDesignator; ///< The size of what follows the designator, without the list of references
+			bool endsWithReferences; ///< If a list of object IDs follows, with their number in the two bytes before it
+		};
+		constexpr std::array<ObjectLayout, 4> OTHER_OBJECTS = { {
+			{ { { 'D', 'E', 'T' } }, 6, 6, true },
+			{ { { 'D', 'P', 'D' } }, 9, 2, false },
+			{ { { 'D', 'P', 'T' } }, 11, 2, false },
+			{ { { 'D', 'V', 'P' } }, 14, 0, false },
+		} };
+		constexpr std::array<std::uint8_t, 5> DEVICE_OBJECT_START = { 'D', 'V', 'C', 0, 0 }; // The table ID, then object ID 0
+		const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+		std::uint32_t objectStart = 0;
+		std::uint32_t retVal = ddopSize;
+
+		// Read object by object, because a designator and the number after it can look like the start of the device object.
+		while ((ddopSize == retVal) && ((objectStart + DEVICE_OBJECT_START.size()) < ddopSize))
+		{
+			if (std::equal(DEVICE_OBJECT_START.begin(), DEVICE_OBJECT_START.end(), binaryDDOP.begin() + objectStart))
+			{
+				retVal = objectStart;
+			}
+			else
+			{
+				std::uint32_t nextObjectStart = ddopSize;
+
+				for (const auto &layout : OTHER_OBJECTS)
+				{
+					const std::uint32_t designatorLengthIndex = objectStart + layout.designatorLengthIndex;
+
+					if ((designatorLengthIndex < ddopSize) &&
+					    std::equal(layout.tableID.begin(), layout.tableID.end(), binaryDDOP.begin() + objectStart))
+					{
+						nextObjectStart = designatorLengthIndex + 1 + binaryDDOP[designatorLengthIndex] + layout.bytesAfterDesignator;
+
+						if (layout.endsWithReferences && (nextObjectStart <= ddopSize))
+						{
+							const std::uint32_t numberOfReferences = binaryDDOP[nextObjectStart - 2] | (static_cast<std::uint32_t>(binaryDDOP[nextObjectStart - 1]) << 8);
+							nextObjectStart += 2 * numberOfReferences;
+						}
+					}
+				}
+				objectStart = nextObjectStart;
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief Finds the structure and localization labels of the device object in a binary DDOP
+	/// @param[in] binaryDDOP The DDOP, which does not have to be valid
+	/// @returns The index of the structure label, which the localization label follows, or the size of the DDOP if there is no readable device object
+	static std::uint32_t find_device_labels(const CANDataSpan &binaryDDOP)
+	{
+		// We don't control the content of this DDOP, and have no assurances that the schema is even valid,
+		// so every length is checked against what is left of the DDOP before it is used.
+		constexpr std::uint8_t DESIGNATOR_LENGTH_INDEX = 5; // After the table ID and the object ID
+		constexpr std::uint8_t CLIENT_NAME_LENGTH = 8;
+		constexpr std::uint32_t LABEL_LENGTH = task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
+		const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+		const std::uint32_t objectStart = find_device_object(binaryDDOP);
+		std::uint32_t retVal = ddopSize;
+
+		if (objectStart < ddopSize)
+		{
+			std::uint32_t index = objectStart + DESIGNATOR_LENGTH_INDEX;
+			index += binaryDDOP[index] + 1; // Designator
+			bool labelsFound = (index < ddopSize);
+
+			if (labelsFound)
+			{
+				index += binaryDDOP[index] + CLIENT_NAME_LENGTH + 1; // Software version and client NAME
+				labelsFound = (index < ddopSize);
+			}
+
+			if (labelsFound)
+			{
+				index += binaryDDOP[index] + 1; // Serial number
+
+				if ((index + 2 * LABEL_LENGTH) <= ddopSize)
+				{
+					retVal = index;
+				}
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief Finds which version's format a binary DDOP is in
+	/// @details A version 4 device object has the length of the extended structure label, 0 to 32, after its labels.
+	/// A version 3 pool ends there, or goes on with the table ID of the next object, which is a letter.
+	/// @param[in] binaryDDOP The DDOP, which does not have to be valid
+	/// @returns 3 or 4, and 4 if there is no readable device object
+	static std::uint8_t find_binary_ddop_version(const CANDataSpan &binaryDDOP)
+	{
+		const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+		const std::uint32_t labelsStart = find_device_labels(binaryDDOP);
+		const auto extendedLabelStart = static_cast<std::uint32_t>(labelsStart + 2 * task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH);
+		auto retVal = TaskControllerClient::Version::SecondPublishedEdition;
+
+		if ((labelsStart < ddopSize) &&
+		    ((extendedLabelStart >= ddopSize) || (binaryDDOP[extendedLabelStart] > task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH)))
+		{
+			retVal = TaskControllerClient::Version::SecondEditionDraft;
+		}
+		return static_cast<std::uint8_t>(retVal);
+	}
+
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 	/// @brief The client whose worker runs on this thread. Not get_id(): on ESP-IDF it aborts outside pthreads.
 	static thread_local const TaskControllerClient *workerThreadOwner = nullptr;
@@ -527,19 +643,17 @@ namespace isobus
 			{
 				// Need to parse the DDOP to know what the default process data is. This could fail if the DDOP is invalid
 				// so if it fails, you need to check your DDOP for issues and the log for [DDOP] events!
-				auto parsedPool = std::make_shared<DeviceDescriptorObjectPool>();
-				bool poolValid = false;
-
 				if (nullptr != vectorDDOP)
 				{
-					poolValid = parsedPool->deserialize_binary_object_pool(vectorDDOP->data(), static_cast<std::uint32_t>(vectorDDOP->size()), myControlFunction->get_NAME());
+					auto parsedPool = std::make_shared<DeviceDescriptorObjectPool>(find_binary_ddop_version(CANDataSpan(vectorDDOP->data(), vectorDDOP->size())));
+
+					if (parsedPool->deserialize_binary_object_pool(vectorDDOP->data(), static_cast<std::uint32_t>(vectorDDOP->size()), myControlFunction->get_NAME()))
+					{
+						pool = parsedPool;
+					}
 				}
 
-				if (poolValid)
-				{
-					pool = parsedPool;
-				}
-				else
+				if (nullptr == pool)
 				{
 					LOG_ERROR("[TC]: Cannot proceed with default process data request without a valid DDOP. Check log for [DDOP] events and fix any logged issues in your DDOP.");
 				}
@@ -604,6 +718,7 @@ namespace isobus
 				clear_measurements();
 				enableStatusMessage = false;
 				shouldReuploadAfterDDOPDeletion = false;
+				reportedDDOPVersion = 0;
 
 				if (get_was_ddop_supplied())
 				{
@@ -699,6 +814,7 @@ namespace isobus
 			{
 				if (send_request_version_response())
 				{
+					reportedDDOPVersion = get_ddop_version();
 					select_language_command_partner();
 					set_state(StateMachineState::RequestLanguage);
 				}
@@ -848,9 +964,17 @@ namespace isobus
 
 				if (poolProcessed)
 				{
-					// A replaced pool goes straight to the upload, because the TC deleted the old one already
-					set_state(shouldReuploadAfterDDOPDeletion ? StateMachineState::SendRequestTransferObjectPool : StateMachineState::RequestStructureLabel);
-					shouldReuploadAfterDDOPDeletion = false;
+					if ((0 != reportedDDOPVersion) && (get_ddop_version() != reportedDDOPVersion))
+					{
+						LOG_INFO("[TC]: The new DDOP is in another version than the one reported to the TC. Reconnecting to report it.");
+						set_state(StateMachineState::Disconnected);
+					}
+					else
+					{
+						// A replaced pool goes straight to the upload, because the TC deleted the old one already
+						set_state(shouldReuploadAfterDDOPDeletion ? StateMachineState::SendRequestTransferObjectPool : StateMachineState::RequestStructureLabel);
+						shouldReuploadAfterDDOPDeletion = false;
+					}
 				}
 			}
 			break;
@@ -1303,6 +1427,23 @@ namespace isobus
 		return static_cast<std::uint32_t>(get_binary_ddop().size());
 	}
 
+	std::uint8_t TaskControllerClient::get_ddop_version() const
+	{
+		std::uint8_t retVal = 0;
+		LOCK_GUARD(Mutex, clientMutex);
+
+		if ((DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode) && (nullptr != clientDDOP))
+		{
+			// Our Version message already uses fields that came with version 3
+			retVal = std::max(clientDDOP->get_task_controller_compatibility_level(), static_cast<std::uint8_t>(Version::SecondEditionDraft));
+		}
+		else
+		{
+			retVal = find_binary_ddop_version(get_binary_ddop());
+		}
+		return retVal;
+	}
+
 	bool TaskControllerClient::get_was_ddop_supplied() const
 	{
 		bool retVal = false;
@@ -1430,8 +1571,6 @@ namespace isobus
 
 	void TaskControllerClient::process_labels_from_ddop()
 	{
-		constexpr std::array<std::uint8_t, 5> DEVICE_OBJECT_START = { 'D', 'V', 'C', 0, 0 }; // The table ID, then object ID 0
-		constexpr std::uint8_t CLIENT_NAME_LENGTH = 8;
 		LOCK_GUARD(Mutex, clientMutex);
 
 		switch (ddopUploadMode)
@@ -1458,39 +1597,14 @@ namespace isobus
 			case DDOPUploadType::UserProvidedBinaryPointer:
 			case DDOPUploadType::UserProvidedVector:
 			{
-				// We don't control the content of this DDOP, and have no assurances that the schema is even valid,
-				// so every length is checked against what is left of the DDOP before it is used.
 				const CANDataSpan binaryDDOP = get_binary_ddop();
-				const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+				const std::uint32_t labelsStart = find_device_labels(binaryDDOP);
 				constexpr std::uint32_t LABEL_LENGTH = task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
-				bool labelsFound = false;
 
-				for (std::uint32_t objectStart = 0; (!labelsFound) && ((objectStart + DEVICE_OBJECT_START.size()) < ddopSize); objectStart++)
+				if (labelsStart < binaryDDOP.size())
 				{
-					if (std::equal(DEVICE_OBJECT_START.begin(), DEVICE_OBJECT_START.end(), binaryDDOP.begin() + objectStart))
-					{
-						std::uint32_t index = objectStart + static_cast<std::uint32_t>(DEVICE_OBJECT_START.size());
-						index += binaryDDOP[index] + 1; // Designator
-						labelsFound = (index < ddopSize);
-
-						if (labelsFound)
-						{
-							index += binaryDDOP[index] + CLIENT_NAME_LENGTH + 1; // Software version and client NAME
-							labelsFound = (index < ddopSize);
-						}
-
-						if (labelsFound)
-						{
-							index += binaryDDOP[index] + 1; // Serial number
-							labelsFound = ((index + 2 * LABEL_LENGTH) <= ddopSize);
-						}
-
-						if (labelsFound)
-						{
-							ddopStructureLabel.assign(binaryDDOP.begin() + index, binaryDDOP.begin() + index + LABEL_LENGTH);
-							std::copy_n(binaryDDOP.begin() + index + LABEL_LENGTH, LABEL_LENGTH, ddopLocalizationLabel.begin());
-						}
-					}
+					ddopStructureLabel.assign(binaryDDOP.begin() + labelsStart, binaryDDOP.begin() + labelsStart + LABEL_LENGTH);
+					std::copy_n(binaryDDOP.begin() + labelsStart + LABEL_LENGTH, LABEL_LENGTH, ddopLocalizationLabel.begin());
 				}
 			}
 			break;
@@ -2503,7 +2617,7 @@ namespace isobus
 	bool TaskControllerClient::send_request_version_response() const
 	{
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { (static_cast<std::uint8_t>(TechnicalDataMessageCommands::ParameterVersion) << 4),
-			                                                         static_cast<std::uint8_t>(Version::SecondPublishedEdition),
+			                                                         get_ddop_version(),
 			                                                         0xFF, // Must be 0xFF when a client sends it (boot time)
 			                                                         static_cast<std::uint8_t>(static_cast<std::uint8_t>(supportsDocumentation) |
 			                                                                                   (static_cast<std::uint8_t>(supportsTCGEOWithoutPositionBasedControl) << 1) |
