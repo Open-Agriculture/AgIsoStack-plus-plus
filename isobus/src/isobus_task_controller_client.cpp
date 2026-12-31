@@ -20,6 +20,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 #include <thread>
 #endif
@@ -1291,155 +1292,58 @@ namespace isobus
 		return (obj.callback == this->callback) && (obj.parent == this->parent);
 	}
 
-	void TaskControllerClient::add_measurement_change_threshold(ProcessDataCallbackInfo &info)
+	void TaskControllerClient::set_measurement(ProcessDataCommands command, const ProcessDataCallbackInfo &info)
 	{
-		auto previousCommand = std::find(measurementOnChangeThresholdCommands.begin(), measurementOnChangeThresholdCommands.end(), info);
-		if (measurementOnChangeThresholdCommands.end() == previousCommand)
-		{
-			measurementOnChangeThresholdCommands.push_back(info);
-			LOG_DEBUG("[TC]: New change threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " on change by at least: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
-		else
-		{
-			// Just update the existing one with the new value
-			previousCommand->processDataValue = info.processDataValue;
-			previousCommand->thresholdPassed = false;
-			LOG_DEBUG("[TC]: Altered change threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " new threshold: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
-	}
+		std::list<ProcessDataCallbackInfo> *measurements = &measurementTimeIntervalCommands;
+		std::int32_t stopValue = 0;
 
-	void TaskControllerClient::add_measurement_distance_interval(ProcessDataCallbackInfo &info)
-	{
-		bool isNewTrigger = false;
+		switch (command)
+		{
+			case ProcessDataCommands::MeasurementDistanceInterval:
+			{
+				measurements = &measurementDistanceIntervalCommands;
+			}
+			break;
+
+			case ProcessDataCommands::MeasurementMinimumWithinThreshold:
+			{
+				measurements = &measurementMinimumThresholdCommands;
+				stopValue = std::numeric_limits<std::int32_t>::max();
+			}
+			break;
+
+			case ProcessDataCommands::MeasurementMaximumWithinThreshold:
+			{
+				measurements = &measurementMaximumThresholdCommands;
+				stopValue = -std::numeric_limits<std::int32_t>::max();
+			}
+			break;
+
+			case ProcessDataCommands::MeasurementChangeThreshold:
+			{
+				measurements = &measurementOnChangeThresholdCommands;
+			}
+			break;
+
+			default:
+				break;
+		}
+
 		{
 			LOCK_GUARD(Mutex, clientMutex);
-			auto previousCommand = std::find(measurementDistanceIntervalCommands.begin(), measurementDistanceIntervalCommands.end(), info);
-			if (measurementDistanceIntervalCommands.end() == previousCommand)
+			measurements->remove(info);
+			if (stopValue != info.processDataValue)
 			{
-				measurementDistanceIntervalCommands.push_back(info);
-				isNewTrigger = true;
-			}
-			else
-			{
-				// Use the existing one and update the value
-				previousCommand->processDataValue = info.processDataValue;
+				measurements->push_back(info);
 			}
 		}
 
-		if (isNewTrigger)
-		{
-			LOG_DEBUG("[TC]: New distance interval trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " mm.");
-		}
-		else
-		{
-			LOG_DEBUG("[TC]: Altered distance interval trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " mm.");
-		}
-	}
-
-	void TaskControllerClient::add_measurement_time_interval(ProcessDataCallbackInfo &info)
-	{
-		auto previousCommand = std::find(measurementTimeIntervalCommands.begin(), measurementTimeIntervalCommands.end(), info);
-		if (measurementTimeIntervalCommands.end() == previousCommand)
-		{
-			measurementTimeIntervalCommands.push_back(info);
-			LOG_DEBUG("[TC]: New time interval trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " milliseconds.");
-		}
-		else
-		{
-			// Use the existing one and update the value
-			previousCommand->processDataValue = info.processDataValue;
-			LOG_DEBUG("[TC]: Altered time interval trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " milliseconds.");
-		}
-	}
-
-	void TaskControllerClient::add_measurement_maximum_threshold(ProcessDataCallbackInfo &info)
-	{
-		auto previousCommand = std::find(measurementMaximumThresholdCommands.begin(), measurementMaximumThresholdCommands.end(), info);
-		if (measurementMaximumThresholdCommands.end() == previousCommand)
-		{
-			measurementMaximumThresholdCommands.push_back(info);
-			LOG_DEBUG("[TC]: New maximum measurement threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is below the raw value: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
-		else
-		{
-			// Just update the existing one with the new value
-			previousCommand->processDataValue = info.processDataValue;
-			previousCommand->thresholdPassed = false;
-
-			LOG_DEBUG("[TC]: Altered maximum threshold trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " threshold: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
-	}
-
-	void TaskControllerClient::add_measurement_minimum_threshold(ProcessDataCallbackInfo &info)
-	{
-		auto previousCommand = std::find(measurementMinimumThresholdCommands.begin(), measurementMinimumThresholdCommands.end(), info);
-		if (measurementMinimumThresholdCommands.end() == previousCommand)
-		{
-			measurementMinimumThresholdCommands.push_back(info);
-			LOG_DEBUG("[TC]: New minimum measurement threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is above the raw value: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
-		else
-		{
-			// Just update the existing one with the new value
-			previousCommand->processDataValue = info.processDataValue;
-			previousCommand->thresholdPassed = false;
-
-			LOG_DEBUG("[TC]: Altered minimum threshold trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " threshold: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
+		LOG_DEBUG("[TC]: Measurement %s. Command: %d, element: %d, DDI: %d, value: %d",
+		          (stopValue != info.processDataValue) ? "started or changed" : "stopped",
+		          static_cast<int>(command),
+		          static_cast<int>(info.elementNumber),
+		          static_cast<int>(info.ddi),
+		          static_cast<int>(info.processDataValue));
 	}
 
 	void TaskControllerClient::clear_queues()
@@ -1546,8 +1450,8 @@ namespace isobus
 
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
-					triggerData.processDataValue = settings.changeThreshold;
-					add_measurement_change_threshold(triggerData);
+					triggerData.processDataValue = std::max<std::int32_t>(1, settings.changeThreshold); // 0, the default, would stop the measurement
+					set_measurement(ProcessDataCommands::MeasurementChangeThreshold, triggerData);
 				}
 				else
 				{
@@ -1565,7 +1469,7 @@ namespace isobus
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.distanceTriggerInterval_mm;
-					add_measurement_distance_interval(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementDistanceInterval, triggerData);
 				}
 				else
 				{
@@ -1581,7 +1485,7 @@ namespace isobus
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.maximumWithinThreshold;
-					add_measurement_maximum_threshold(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementMaximumWithinThreshold, triggerData);
 				}
 				else
 				{
@@ -1598,7 +1502,7 @@ namespace isobus
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.minimumWithinThreshold;
-					add_measurement_minimum_threshold(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementMinimumWithinThreshold, triggerData);
 				}
 				else
 				{
@@ -1616,7 +1520,7 @@ namespace isobus
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.timeTriggerInterval_ms;
-					add_measurement_time_interval(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementTimeInterval, triggerData);
 				}
 				else
 				{
@@ -2367,68 +2271,12 @@ namespace isobus
 						break;
 
 						case ProcessDataCommands::MeasurementTimeInterval:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							commandData.lastValue = static_cast<std::int32_t>(SystemTiming::get_timestamp_ms());
-							parentTC->add_measurement_time_interval(commandData);
-						}
-						break;
-
-						case ProcessDataCommands::MeasurementMaximumWithinThreshold:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_maximum_threshold(commandData);
-						}
-						break;
-
+						case ProcessDataCommands::MeasurementDistanceInterval:
 						case ProcessDataCommands::MeasurementMinimumWithinThreshold:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_minimum_threshold(commandData);
-						}
-						break;
-
+						case ProcessDataCommands::MeasurementMaximumWithinThreshold:
 						case ProcessDataCommands::MeasurementChangeThreshold:
 						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_change_threshold(commandData);
-						}
-						break;
-
-						case ProcessDataCommands::MeasurementDistanceInterval:
-						{
+							const auto command = static_cast<ProcessDataCommands>(messageData[0] & 0x0F);
 							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
 
 							commandData.elementNumber = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
@@ -2438,7 +2286,11 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_distance_interval(commandData);
+							if (ProcessDataCommands::MeasurementTimeInterval == command)
+							{
+								commandData.lastValue = static_cast<std::int32_t>(SystemTiming::get_timestamp_ms());
+							}
+							parentTC->set_measurement(command, commandData);
 						}
 						break;
 

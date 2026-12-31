@@ -2551,6 +2551,19 @@ protected:
 		AgIsoStackTestFixture::TearDown();
 	}
 
+	struct MeasurementKind
+	{
+		std::uint8_t command;
+		std::int32_t start;
+		std::int32_t stop;
+	};
+
+	// Time interval, distance interval, minimum, maximum and change
+	static constexpr std::array<MeasurementKind, 5> MEASUREMENTS = { { { 0x04, 100, 0 },
+		                                                                 { 0x05, 10, 0 },
+		                                                                 { 0x06, -1000, std::numeric_limits<std::int32_t>::max() },
+		                                                                 { 0x07, 1000, -std::numeric_limits<std::int32_t>::max() },
+		                                                                 { 0x08, 1, 0 } } };
 	static constexpr std::array<std::uint8_t, 4> WALKED_MEASUREMENTS = { 0x04, 0x06, 0x07, 0x08 }; // Time interval, minimum, maximum and change
 
 	class CallbackLogger : public CANStackLogger
@@ -2596,6 +2609,19 @@ protected:
 	{
 		queue_message(data);
 		client->test_wrapper_process_rx_messages();
+	}
+
+	void receive_command(std::uint8_t command, std::int32_t value, std::uint8_t element = 4, std::uint16_t ddi = 3)
+	{
+		const auto raw = static_cast<std::uint32_t>(value);
+		receive({ static_cast<std::uint8_t>(((element & 0x0F) << 4) | command),
+		          static_cast<std::uint8_t>(element >> 4),
+		          static_cast<std::uint8_t>(ddi),
+		          static_cast<std::uint8_t>(ddi >> 8),
+		          static_cast<std::uint8_t>(raw),
+		          static_cast<std::uint8_t>(raw >> 8),
+		          static_cast<std::uint8_t>(raw >> 16),
+		          static_cast<std::uint8_t>(raw >> 24) });
 	}
 
 	void queue_status()
@@ -2894,6 +2920,12 @@ protected:
 	{
 		settings.enableMinimumWithinThresholdTrigger = true;
 		settings.minimumWithinThreshold = 100;
+		return true;
+	}
+
+	static bool offer_change_trigger_without_threshold(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
+	{
+		settings.enableChangeThresholdTrigger = true;
 		return true;
 	}
 
@@ -3356,6 +3388,18 @@ TEST_F(TaskControllerClientConnectedTest, DefaultMinimumThresholdUsesTheConfigur
 	EXPECT_EQ(1u, values_sent_for(150));
 }
 
+TEST_F(TaskControllerClientConnectedTest, DefaultChangeTriggerWithoutAThresholdSendsEveryChange)
+{
+	client->add_default_process_data_requested_callback(offer_change_trigger_without_threshold, nullptr);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	request_default_data();
+	client->add_request_value_callback(report_current_value, this);
+
+	EXPECT_EQ(1u, values_sent_for(5));
+	EXPECT_EQ(1u, values_sent_for(6));
+	EXPECT_EQ(0u, values_sent_for(6));
+}
+
 TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheThreshold)
 {
 	constexpr std::int32_t MAX = std::numeric_limits<std::int32_t>::max();
@@ -3374,6 +3418,48 @@ TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheTh
 	EXPECT_EQ(1u, values_sent_for(MAX));
 	EXPECT_EQ(0u, values_sent_for(MAX - 9));
 	EXPECT_EQ(1u, values_sent_for(MIN));
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStopValueEndsTheMeasurement)
+{
+	std::uint32_t distance = 0;
+
+	client->add_request_value_callback(report_current_value, this);
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		const std::string label = "command " + std::to_string(measurement.command);
+		const auto drive = [&](std::int32_t value) {
+			distance += 10;
+			client->set_distance(distance);
+			time_source.simulate_delay_ms(100);
+			return values_sent_for(value);
+		};
+
+		connect();
+		receive_command(measurement.command, measurement.start);
+		EXPECT_LE(1u, drive(5)) << label;
+
+		receive_command(measurement.command, measurement.stop);
+		for (std::uint32_t i = 0; i < 20; i++)
+		{
+			EXPECT_EQ(0u, drive((0 == (i % 2)) ? std::numeric_limits<std::int32_t>::min() : std::numeric_limits<std::int32_t>::max())) << label << ", update " << i;
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStopValueLeavesTheOtherMeasurementsRunning)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x08, 1, 4);
+	receive_command(0x08, 1, 5);
+	receive_command(0x08, 0, 4);
+
+	currentValue = 5;
+	client->update();
+	const auto values = sent_frames(0x03);
+	ASSERT_EQ(1u, values.size());
+	EXPECT_EQ(0x53, values.front().data[0]) << "element 5";
 }
 
 TEST_F(TaskControllerClientConnectedTest, ReceivedMessagesAreHandledInUpdate)

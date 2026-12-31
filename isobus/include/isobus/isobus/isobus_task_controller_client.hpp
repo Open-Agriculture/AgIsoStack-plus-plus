@@ -531,25 +531,10 @@ namespace isobus
 		                                                         std::uint8_t *chunkBuffer,
 		                                                         void *parentPointer);
 
-		/// @brief Adds a measurement change threshold to the queue of maintained triggers, checks for duplicates.
-		/// @param[in] info The information to add to the queue
-		void add_measurement_change_threshold(ProcessDataCallbackInfo &info);
-
-		/// @brief Adds a measurement distance interval to the queue of maintained triggers, checks for duplicates.
-		/// @param[in] info The information to add to the queue
-		void add_measurement_distance_interval(ProcessDataCallbackInfo &info);
-
-		/// @brief Adds a measurement time interval to the queue of maintained triggers, checks for duplicates.
-		/// @param[in] info The information to add to the queue
-		void add_measurement_time_interval(ProcessDataCallbackInfo &info);
-
-		/// @brief Adds a measurement max threshold to the queue of maintained triggers, checks for duplicates.
-		/// @param[in] info The information to add to the queue
-		void add_measurement_maximum_threshold(ProcessDataCallbackInfo &info);
-
-		/// @brief Adds a measurement minimum threshold to the queue of maintained triggers, checks for duplicates.
-		/// @param[in] info The information to add to the queue
-		void add_measurement_minimum_threshold(ProcessDataCallbackInfo &info);
+		/// @brief Starts, changes or stops a measurement. Its stop value ends it.
+		/// @param[in] command The measurement command
+		/// @param[in] info The element, DDI and value of the command
+		void set_measurement(ProcessDataCommands command, const ProcessDataCallbackInfo &info);
 
 		/// @brief Clears the queued requests and commands and the distance measurements. Called with `clientMutex` held.
 		void clear_queues();
