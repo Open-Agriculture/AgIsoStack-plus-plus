@@ -9431,6 +9431,24 @@ TEST_F(VirtualTerminalServerExternalObjectTest, AnimationRunsWhileAnotherWorking
 	EXPECT_FALSE(is_animation_running(client));
 }
 
+TEST_F(VirtualTerminalServerExternalObjectTest, AnimationRunsIfOnlyOneParentOfThePointerCanShowIt)
+{
+	// The Soft Key Mask holds Key 60 and the pointer. It can only show a Key through the pointer, but Key 60 can show the animation.
+	std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+	pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xD0, 0x07, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0xD0, 0x07, 0x04, 0x00, 0x02, 0x00, 0x3C, 0x00, 0x51, 0x00 });
+	pool.insert(pool.end(), { 0x3C, 0x00, 0x05, 0x00, 0x01, 0x01, 0x00, 0x51, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	pool.insert(pool.end(), { 0x50, 0x00, 0x2A, 0x01 });
+	add_name(pool, client->get_NAME().get_full_name());
+	pool.insert(pool.end(), { 0x51, 0x00, 0x2B, 0xFF, 0xFF, 0x50, 0x00, 0x32, 0x00 });
+	ASSERT_TRUE(upload_pool(pool, referencingClient));
+	upload_animation_owner();
+	ASSERT_EQ(NULL_OBJECT_ID, shown_object(VirtualTerminalObjectType::SoftKeyMask));
+	ASSERT_EQ(50, shown_object(VirtualTerminalObjectType::Key));
+
+	EXPECT_TRUE(is_animation_running(client));
+}
+
 TEST_F(VirtualTerminalServerExternalObjectTest, DefaultAnimationRunsWhileTheReferenceIsNotValid)
 {
 	upload_animation_reference(50);

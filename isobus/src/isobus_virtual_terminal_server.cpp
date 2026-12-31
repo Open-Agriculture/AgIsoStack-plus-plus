@@ -22,6 +22,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -244,7 +245,7 @@ namespace isobus
 		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
 		{
 			std::vector<ShownObject> stack;
-			std::set<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> visited;
+			std::set<std::tuple<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, VirtualTerminalObjectType>> visited; // With the parent type, as it decides what an External Object Pointer can show
 			stack.push_back({ maskOwner, std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask(), VirtualTerminalObjectType::WorkingSet });
 
 			while ((!stack.empty()) && (!found))
@@ -252,7 +253,7 @@ namespace isobus
 				const ShownObject shown = stack.back();
 				stack.pop_back();
 
-				if ((NULL_OBJECT_ID == shown.objectID) || (!visited.insert({ shown.workingSet, shown.objectID }).second))
+				if ((NULL_OBJECT_ID == shown.objectID) || (!visited.insert(std::make_tuple(shown.workingSet, shown.objectID, shown.parentType)).second))
 				{
 					continue;
 				}
@@ -748,7 +749,7 @@ namespace isobus
 			VirtualTerminalObjectType parentType; ///< The type of the parent that draws it, through any pointers
 		};
 		std::vector<DrawnObject> stack;
-		std::set<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> visited;
+		std::set<std::tuple<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t, VirtualTerminalObjectType>> visited; // With the parent type, as it decides what an External Object Pointer can show
 		stack.push_back({ rootOwner, rootID, VirtualTerminalObjectType::WorkingSet });
 
 		while (!stack.empty())
@@ -756,7 +757,7 @@ namespace isobus
 			const DrawnObject drawn = stack.back();
 			stack.pop_back();
 
-			if ((NULL_OBJECT_ID == drawn.objectID) || (!visited.insert({ drawn.workingSet, drawn.objectID }).second))
+			if ((NULL_OBJECT_ID == drawn.objectID) || (!visited.insert(std::make_tuple(drawn.workingSet, drawn.objectID, drawn.parentType)).second))
 			{
 				continue;
 			}
