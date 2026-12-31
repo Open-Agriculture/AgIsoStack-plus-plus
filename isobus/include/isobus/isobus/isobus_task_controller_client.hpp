@@ -501,6 +501,15 @@ namespace isobus
 			ChangeDesignatorResponse = 0x0D ///< Sent in response to Change Designator message
 		};
 
+		/// @brief The error codes we send to refuse a measurement command, from ISO11783-10 B.7
+		enum class MeasurementErrorCodes : std::uint8_t
+		{
+			InvalidElementNumber = 0x02, ///< The object pool has no element with this number
+			DDINotSupportedByElement = 0x04, ///< The element has no process data with this DDI
+			TriggerMethodNotSupported = 0x08, ///< The process data does not offer this trigger method
+			InvalidOrUnsupportedIntervalOrThreshold = 0x20 ///< The interval can't be honoured
+		};
+
 		/// @brief Stores data related to requests and commands from the TC
 		struct ProcessDataCallbackInfo
 		{
@@ -514,6 +523,7 @@ namespace isobus
 			std::uint16_t ddi; ///< The DDI for the command
 			bool ackRequested; ///< Stores if the TC used the mux that also requires a PDACK
 			bool thresholdPassed; ///< Used when the structure is being used to track measurement command thresholds to know if the threshold has been passed
+			bool initialValuePending; ///< Used for measurements, true until the value at the start was sent
 		};
 
 		/// @brief The data callback passed to the network manger's send function for the transport layer messages
@@ -534,7 +544,19 @@ namespace isobus
 		/// @brief Starts, changes or stops a measurement. Its stop value ends it.
 		/// @param[in] command The measurement command
 		/// @param[in] info The element, DDI and value of the command
-		void set_measurement(ProcessDataCommands command, const ProcessDataCallbackInfo &info);
+		/// @param[in] isFromTC If the TC sent the command. A distance interval then starts at the current distance.
+		void set_measurement(ProcessDataCommands command, const ProcessDataCallbackInfo &info, bool isFromTC = false);
+
+		/// @brief Acknowledges a measurement command from the TC, and applies it unless it is refused
+		/// @param[in] command The measurement command
+		/// @param[in,out] info The element, DDI and value of the command
+		void process_measurement_command(ProcessDataCommands command, ProcessDataCallbackInfo &info);
+
+		/// @brief Checks a measurement command. An object pool supplied as bytes is not checked.
+		/// @param[in] command The measurement command
+		/// @param[in] info The element, DDI and value of the command
+		/// @returns The error codes to refuse the command with, or 0 to accept it
+		std::uint8_t get_measurement_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const;
 
 		/// @brief Clears the queued requests and commands and the distance measurements. Called with `clientMutex` held.
 		void clear_queues();
@@ -553,6 +575,10 @@ namespace isobus
 		/// @brief Returns the version whose format the DDOP is in, which is the one we report to the TC
 		/// @returns 3 or 4
 		std::uint8_t get_ddop_version() const;
+
+		/// @brief Returns the version both sides use, the lower of the TC's and our DDOP's
+		/// @returns The version, 0 if the TC's is not known yet
+		std::uint8_t get_connection_version() const;
 
 		/// @brief Checks if a DDOP was provided via one of the configure functions
 		/// @returns true if a DDOP was provided, otherwise false
