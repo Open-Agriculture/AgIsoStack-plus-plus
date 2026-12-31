@@ -203,7 +203,8 @@ namespace isobus
 
 		if ((nullptr != sourceControlFunction) &&
 		    (parameterGroupNumber != static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) &&
-		    sourceControlFunction->is_in_post_claim_quiet_period())
+		    (sourceControlFunction->is_in_post_claim_quiet_period() ||
+		     has_waiting_single_frame(parameterGroupNumber, dataLength, sourceControlFunction, destinationControlFunction)))
 		{
 			// Hold the message back until the source may send again, so that a response to a request is not lost
 			if ((nullptr != dataBuffer) &&
@@ -226,13 +227,32 @@ namespace isobus
 				}
 			}
 		}
-		else if (((nullptr != dataBuffer) ||
-		          (nullptr != frameChunkCallback)) &&
-		         (dataLength > 0) &&
-		         (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH) &&
-		         (nullptr != sourceControlFunction) &&
-		         ((parameterGroupNumber == static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) ||
-		          (sourceControlFunction->get_address_valid())))
+		else
+		{
+			retVal = transmit_can_message(parameterGroupNumber, dataBuffer, dataLength, sourceControlFunction, destinationControlFunction, priority, transmitCompleteCallback, parentPointer, frameChunkCallback);
+		}
+		return retVal;
+	}
+
+	bool CANNetworkManager::transmit_can_message(std::uint32_t parameterGroupNumber,
+	                                             const std::uint8_t *dataBuffer,
+	                                             std::uint32_t dataLength,
+	                                             std::shared_ptr<InternalControlFunction> sourceControlFunction,
+	                                             std::shared_ptr<ControlFunction> destinationControlFunction,
+	                                             CANIdentifier::CANPriority priority,
+	                                             TransmitCompleteCallback transmitCompleteCallback,
+	                                             void *parentPointer,
+	                                             DataChunkCallback frameChunkCallback)
+	{
+		bool retVal = false;
+
+		if (((nullptr != dataBuffer) ||
+		     (nullptr != frameChunkCallback)) &&
+		    (dataLength > 0) &&
+		    (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH) &&
+		    (nullptr != sourceControlFunction) &&
+		    ((parameterGroupNumber == static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) ||
+		     (sourceControlFunction->get_address_valid())))
 		{
 			std::unique_ptr<CANMessageData> messageData;
 			if (nullptr != frameChunkCallback)
@@ -298,6 +318,10 @@ namespace isobus
 			{
 				if (!message->source->is_in_post_claim_quiet_period())
 				{
+					if (message->data.size() <= CAN_DATA_LENGTH)
+					{
+						singleFramesBeingSent.emplace_back(message->source, message->destination, message->parameterGroupNumber);
+					}
 					messagesToSend.push_back(std::move(*message));
 					message = deferredMessages.erase(message);
 				}
@@ -307,35 +331,41 @@ namespace isobus
 				}
 			}
 		}
+		if (messagesToSend.empty())
+		{
+			return;
+		}
 
 		// Sent unlocked, as sending can call the transmit complete callback.
-		// The messages of one source keep their order: once one of them has to be tried again,
-		// the later ones of that source wait behind it.
+		// Once a message has to be tried again, the later ones of its source wait behind it, but only those to the same
+		// destination and of the same kind: a single frame never waits for a transport session.
 		std::vector<DeferredMessage> messagesToRetry;
-		std::vector<std::shared_ptr<InternalControlFunction>> waitingSources;
+		std::vector<std::tuple<std::shared_ptr<InternalControlFunction>, std::shared_ptr<ControlFunction>, bool>> waitingKeys;
 		for (auto &message : messagesToSend)
 		{
-			if (waitingSources.end() != std::find(waitingSources.begin(), waitingSources.end(), message.source))
+			const auto waitingKey = std::make_tuple(message.source, message.destination, message.data.size() > CAN_DATA_LENGTH);
+			if (waitingKeys.end() != std::find(waitingKeys.begin(), waitingKeys.end(), waitingKey))
 			{
 				messagesToRetry.push_back(std::move(message));
 				continue;
 			}
 
 			bool failed = false;
-			if (!send_can_message(message.parameterGroupNumber,
-			                      message.data.data(),
-			                      static_cast<std::uint32_t>(message.data.size()),
-			                      message.source,
-			                      message.destination,
-			                      message.priority,
-			                      message.transmitCompleteCallback,
-			                      message.parentPointer))
+			if (!transmit_can_message(message.parameterGroupNumber,
+			                          message.data.data(),
+			                          static_cast<std::uint32_t>(message.data.size()),
+			                          message.source,
+			                          message.destination,
+			                          message.priority,
+			                          message.transmitCompleteCallback,
+			                          message.parentPointer,
+			                          nullptr))
 			{
 				if (!message.source->holds_address())
 				{
 					failed = true;
 				}
-				else if (has_blocking_transport_session(message))
+				else if ((message.data.size() > CAN_DATA_LENGTH) && has_blocking_transport_session(message))
 				{
 					// A BAM of the same source, or an RTS/CTS session to the same destination, is still
 					// running (ISO 11783-3): wait for it, however long it takes, and count from its end.
@@ -352,7 +382,7 @@ namespace isobus
 
 				if (!failed)
 				{
-					waitingSources.push_back(message.source);
+					waitingKeys.push_back(waitingKey);
 					messagesToRetry.push_back(std::move(message));
 				}
 			}
@@ -368,14 +398,12 @@ namespace isobus
 			}
 		}
 
-		if (!messagesToRetry.empty())
-		{
-			// In front of the messages held back since, so the order of the messages is kept
-			LOCK_GUARD(Mutex, deferredMessagesMutex);
-			deferredMessages.insert(deferredMessages.begin(),
-			                        std::make_move_iterator(messagesToRetry.begin()),
-			                        std::make_move_iterator(messagesToRetry.end()));
-		}
+		// In front of the messages held back since, so the order of the messages is kept
+		LOCK_GUARD(Mutex, deferredMessagesMutex);
+		singleFramesBeingSent.clear();
+		deferredMessages.insert(deferredMessages.begin(),
+		                        std::make_move_iterator(messagesToRetry.begin()),
+		                        std::make_move_iterator(messagesToRetry.end()));
 	}
 
 	bool CANNetworkManager::has_blocking_transport_session(const DeferredMessage &message)
@@ -383,6 +411,23 @@ namespace isobus
 		const auto port = message.source->get_can_port();
 		return transportProtocols[port]->has_session(message.source, message.destination) ||
 		  extendedTransportProtocols[port]->has_session(message.source, message.destination);
+	}
+
+	bool CANNetworkManager::has_waiting_single_frame(std::uint32_t parameterGroupNumber,
+	                                                 std::uint32_t dataLength,
+	                                                 const std::shared_ptr<InternalControlFunction> &source,
+	                                                 const std::shared_ptr<ControlFunction> &destination)
+	{
+		if (dataLength > CAN_DATA_LENGTH)
+		{
+			return false;
+		}
+
+		LOCK_GUARD(Mutex, deferredMessagesMutex);
+		return std::any_of(deferredMessages.begin(), deferredMessages.end(), [&](const DeferredMessage &message) {
+			       return (message.source == source) && (message.destination == destination) && (message.parameterGroupNumber == parameterGroupNumber) && (message.data.size() <= CAN_DATA_LENGTH);
+		       }) ||
+		  (singleFramesBeingSent.end() != std::find(singleFramesBeingSent.begin(), singleFramesBeingSent.end(), std::make_tuple(source, destination, parameterGroupNumber)));
 	}
 
 	void CANNetworkManager::update()
