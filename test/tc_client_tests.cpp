@@ -2632,9 +2632,9 @@ protected:
 		receive({ 0x10, version, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
 	}
 
-	void queue_status()
+	void queue_status(std::uint8_t status = 0x01) // Task totals active
 	{
-		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0xFF }));
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, status, 0x00, 0x00, 0xFF }));
 		CANNetworkManager::CANNetwork.update();
 	}
 
@@ -3711,6 +3711,55 @@ TEST_F(TaskControllerClientConnectedTest, AnOlderTaskControllerGetsNoFirstValue)
 		receive_command(measurement.first, measurement.second);
 		EXPECT_EQ(0u, values_sent_for(0)) << "command " << static_cast<int>(measurement.first);
 	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsStopWhenTheTaskStartsOrStops)
+{
+	std::uint32_t distance = 0;
+
+	client->add_request_value_callback(report_current_value, this);
+	connect(); // In a task
+	for (const std::uint8_t status : { 0x00, 0x01 })
+	{
+		for (const auto &measurement : MEASUREMENTS)
+		{
+			receive_command(measurement.command, measurement.start);
+		}
+		queue_status(status);
+		client->test_wrapper_process_rx_messages();
+
+		distance += 10;
+		client->set_distance(distance);
+		time_source.simulate_delay_ms(100);
+		EXPECT_EQ(0u, values_sent_for(5)) << "status " << static_cast<int>(status);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsSurviveOtherStatusChanges)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start);
+	}
+	queue_status(0x09);
+	client->test_wrapper_process_rx_messages();
+
+	client->set_distance(10);
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(MEASUREMENTS.size(), values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADefaultDataRequestIsDroppedWhenTheTaskStops)
+{
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+	queue_status(0x00);
+	client->update();
+	EXPECT_TRUE(offeredDDIs.empty());
 }
 
 TEST_F(TaskControllerClientConnectedTest, ReceivedMessagesAreHandledInUpdate)

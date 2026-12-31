@@ -27,6 +27,8 @@
 
 namespace isobus
 {
+	constexpr std::uint8_t TASK_TOTALS_ACTIVE_BIT = 0x01; ///< In the status byte of the TC status message
+
 	/// @brief Takes the oldest command off a queue and copies the callbacks for it under one lock, so that a callback registered while handling an earlier command sees this one.
 	/// @param[in] mutex The mutex that guards the queue and the registry
 	/// @param[in,out] queue The queue to take the command from
@@ -561,7 +563,7 @@ namespace isobus
 
 	bool TaskControllerClient::get_is_task_active() const
 	{
-		return (get_is_connected() && (0 != (0x01 & tcStatusBitfield)));
+		return (get_is_connected() && (0 != (TASK_TOTALS_ACTIVE_BIT & tcStatusBitfield)));
 	}
 
 	bool TaskControllerClient::reupload_device_descriptor_object_pool(std::shared_ptr<std::vector<std::uint8_t>> binaryDDOP)
@@ -2317,6 +2319,11 @@ namespace isobus
 							// Many values in the status message were undefined in version 2 and before, so the
 							// standard explicitly tells us to ignore those attributes. The only things that really
 							// matter are that we got the mesesage, and bytes 5, 6 and 7.
+							if (0 != ((parentTC->tcStatusBitfield ^ messageData[4]) & TASK_TOTALS_ACTIVE_BIT))
+							{
+								parentTC->clear_measurements();
+								parentTC->shouldProcessAllDefaultProcessDataRequests = false;
+							}
 							parentTC->tcStatusBitfield = messageData[4];
 							parentTC->sourceAddressOfCommandBeingExecuted = messageData[5];
 							parentTC->commandBeingExecuted = messageData[6];
@@ -2701,7 +2708,7 @@ namespace isobus
 			                                                         0xFF, // Element number N/A
 			                                                         0xFF, // DDI N/A
 			                                                         0xFF, // DDI N/A
-			                                                         static_cast<std::uint8_t>(tcStatusBitfield & 0x01), // Actual TC or DL status
+			                                                         static_cast<std::uint8_t>(tcStatusBitfield & TASK_TOTALS_ACTIVE_BIT), // Actual TC or DL status
 			                                                         0x00, // Reserved (0)
 			                                                         0x00, // Reserved (0)
 			                                                         0x00 }; // Reserved (0)
