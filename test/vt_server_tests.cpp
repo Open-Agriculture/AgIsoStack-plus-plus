@@ -9364,9 +9364,84 @@ protected:
 		return poll_for_response(*server, testPlugin, *command.begin(), response) ? response.data[index] : 0xFF;
 	}
 
+	/// @brief Adds the enabled Animation 50, which loops through its three items every 200 ms, all of them Output Rectangle 51
+	static void add_animation(std::vector<std::uint8_t> &pool)
+	{
+		pool.insert(pool.end(), { 0x32, 0x00, 0x2C, 0x0A, 0x00, 0x0B, 0x00, 0xC8, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x01, 0x03, 0x00 });
+		for (std::uint8_t i = 0; i < 3; i++)
+		{
+			pool.insert(pool.end(), { 0x33, 0x00, 0x00, 0x00, 0x00, 0x00 });
+		}
+	}
+
+	/// @brief Uploads a pool whose Data Mask shows External Object Pointer 81 to Animation 50 of the other working set
+	/// @param[in] defaultObjectID The default object of the pointer, 50 for an own animation
+	void upload_animation_reference(std::uint8_t defaultObjectID)
+	{
+		std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x00, 0x51, 0x00, 0x00, 0x00, 0x00, 0x00 });
+		pool.insert(pool.end(), { 0x33, 0x00, 0x0E, 0xFF, 0xFF, 0x05, 0x00, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0x00 });
+		add_animation(pool);
+		pool.insert(pool.end(), { 0x50, 0x00, 0x2A, 0x01 });
+		add_name(pool, client->get_NAME().get_full_name());
+		pool.insert(pool.end(), { 0x51, 0x00, 0x2B, defaultObjectID, 0x00, 0x50, 0x00, 0x32, 0x00 });
+		ASSERT_TRUE(upload_pool(pool, referencingClient));
+	}
+
+	/// @brief Uploads the pool with the referenced Animation 50
+	void upload_animation_owner()
+	{
+		auto pool = create_base_pool();
+		add_animation(pool);
+		pool.insert(pool.end(), { 0x46, 0x00, 0x29, 0x01 });
+		add_name(pool, referencingClient->get_NAME().get_full_name());
+		pool.insert(pool.end(), { 0x01, 0x32, 0x00 });
+		ASSERT_TRUE(upload_pool(with_transfer_function(pool)));
+	}
+
+	/// @brief Tells if Animation 50 of a working set moves on in the time of two intervals, too short to get back to the same item
+	bool is_animation_running(const std::shared_ptr<ControlFunction> &owner)
+	{
+		const auto animation = std::static_pointer_cast<Animation>(working_set_of(owner)->get_object_by_id(50));
+		const auto value = animation->get_value();
+		for (std::uint32_t elapsed_ms = 0; elapsed_ms < 400; elapsed_ms += 20)
+		{
+			time_source.simulate_delay_ms(20);
+			server->run_update();
+		}
+		return value != animation->get_value();
+	}
+
 	std::shared_ptr<ControlFunction> referencingClient;
 	VirtualTerminalServer::ExternalObject external;
 };
+
+TEST_F(VirtualTerminalServerExternalObjectTest, AnimationRunsWhileAnotherWorkingSetShowsIt)
+{
+	upload_animation_reference(51);
+	upload_animation_owner();
+	ASSERT_EQ(50, shown_object());
+
+	EXPECT_TRUE(is_animation_running(client));
+	EXPECT_FALSE(is_animation_running(referencingClient)); // Not on the mask
+
+	// The pointer shows its default object again
+	std::static_pointer_cast<ExternalReferenceNAME>(working_set_of(referencingClient)->get_object_by_id(80))->set_enabled(false);
+	is_animation_running(client); // Until the server has noticed
+	EXPECT_FALSE(is_animation_running(client));
+}
+
+TEST_F(VirtualTerminalServerExternalObjectTest, DefaultAnimationRunsWhileTheReferenceIsNotValid)
+{
+	upload_animation_reference(50);
+	EXPECT_TRUE(is_animation_running(referencingClient));
+
+	upload_animation_owner();
+	ASSERT_EQ(50, shown_object());
+	is_animation_running(referencingClient); // Until the server has noticed
+	EXPECT_FALSE(is_animation_running(referencingClient));
+	EXPECT_TRUE(is_animation_running(client));
+}
 
 TEST_F(VirtualTerminalServerExternalObjectTest, ObjectsAreParsedWithAllAttributes)
 {

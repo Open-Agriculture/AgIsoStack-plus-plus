@@ -731,27 +731,46 @@ namespace isobus
 
 	bool VirtualTerminalServer::get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t objectID)
 	{
-		std::vector<std::uint16_t> stack = { rootID };
-		std::set<std::uint16_t> visited;
+		return get_is_drawn_by(workingSet, rootID, workingSet, objectID, {});
+	}
+
+	bool VirtualTerminalServer::get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &rootOwner,
+	                                            std::uint16_t rootID,
+	                                            const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &objectOwner,
+	                                            std::uint16_t objectID,
+	                                            const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets)
+	{
+		/// @brief An object that is drawn
+		struct DrawnObject
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the object
+			std::uint16_t objectID; ///< The object
+			VirtualTerminalObjectType parentType; ///< The type of the parent that draws it, through any pointers
+		};
+		std::vector<DrawnObject> stack;
+		std::set<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, std::uint16_t>> visited;
+		stack.push_back({ rootOwner, rootID, VirtualTerminalObjectType::WorkingSet });
 
 		while (!stack.empty())
 		{
-			const std::uint16_t id = stack.back();
+			const DrawnObject drawn = stack.back();
 			stack.pop_back();
 
-			if ((NULL_OBJECT_ID == id) || (!visited.insert(id).second))
+			if ((NULL_OBJECT_ID == drawn.objectID) || (!visited.insert({ drawn.workingSet, drawn.objectID }).second))
 			{
 				continue;
 			}
 
-			const auto object = workingSet->get_object_by_id(id);
+			const auto object = drawn.workingSet->get_object_by_id(drawn.objectID);
 			bool drawsAllChildren = true;
 
 			if (nullptr == object)
 			{
 				continue;
 			}
-			switch (object->get_object_type())
+			const VirtualTerminalObjectType type = object->get_object_type();
+
+			switch (type)
 			{
 				case VirtualTerminalObjectType::Container:
 				{
@@ -764,13 +783,30 @@ namespace isobus
 
 				case VirtualTerminalObjectType::ObjectPointer:
 				{
-					stack.push_back(std::static_pointer_cast<ObjectPointer>(object)->get_value());
+					stack.push_back({ drawn.workingSet, std::static_pointer_cast<ObjectPointer>(object)->get_value(), drawn.parentType });
+				}
+				break;
+
+				case VirtualTerminalObjectType::ExternalObjectPointer:
+				{
+					const auto pointer = std::static_pointer_cast<ExternalObjectPointer>(object);
+					ExternalObject externalObject;
+
+					// The default object is only shown while the reference is not valid (ISO 11783-6:2018 4.6.11.6)
+					if (get_external_object(drawn.workingSet, *pointer, drawn.parentType, workingSets, externalObject))
+					{
+						stack.push_back({ externalObject.workingSet, pointer->get_external_object_id(), drawn.parentType });
+					}
+					else
+					{
+						stack.push_back({ drawn.workingSet, pointer->get_default_object_id(), drawn.parentType });
+					}
 				}
 				break;
 
 				case VirtualTerminalObjectType::Animation:
 				{
-					stack.push_back(std::static_pointer_cast<Animation>(object)->get_shown_object_id());
+					stack.push_back({ drawn.workingSet, std::static_pointer_cast<Animation>(object)->get_shown_object_id(), type });
 					drawsAllChildren = false;
 				}
 				break;
@@ -779,12 +815,12 @@ namespace isobus
 				case VirtualTerminalObjectType::OutputList:
 				{
 					const auto list = std::static_pointer_cast<ListVTObject>(object);
-					const auto variable = (NULL_OBJECT_ID == list->get_variable_reference()) ? nullptr : workingSet->get_object_by_id(list->get_variable_reference());
+					const auto variable = (NULL_OBJECT_ID == list->get_variable_reference()) ? nullptr : drawn.workingSet->get_object_by_id(list->get_variable_reference());
 					const std::uint32_t index = ((nullptr != variable) && (VirtualTerminalObjectType::NumberVariable == variable->get_object_type())) ? std::static_pointer_cast<NumberVariable>(variable)->get_value() : list->get_value();
 
 					if (index < object->get_number_children())
 					{
-						stack.push_back(object->get_child_id(static_cast<std::uint16_t>(index)));
+						stack.push_back({ drawn.workingSet, object->get_child_id(static_cast<std::uint16_t>(index)), type });
 					}
 					drawsAllChildren = false;
 				}
@@ -794,7 +830,7 @@ namespace isobus
 					break;
 			}
 
-			if (objectID == id)
+			if ((objectID == drawn.objectID) && (objectOwner == drawn.workingSet))
 			{
 				return true;
 			}
@@ -802,7 +838,7 @@ namespace isobus
 			{
 				for (std::uint16_t i = 0; i < object->get_number_children(); i++)
 				{
-					stack.push_back(object->get_child_id(i));
+					stack.push_back({ drawn.workingSet, object->get_child_id(i), type });
 				}
 			}
 		}
@@ -811,16 +847,16 @@ namespace isobus
 
 	bool VirtualTerminalServer::get_is_animation_visible(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const
 	{
-		const auto workingSetObject = workingSet->get_working_set_object();
+		const auto workingSetObject = (nullptr == activeWorkingSet) ? nullptr : activeWorkingSet->get_working_set_object();
 		bool retVal = false;
 
-		if ((workingSet == activeWorkingSet) && (nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
 		{
 			const std::uint16_t activeMaskID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
-			const auto softKeyMask = get_soft_key_mask_of((NULL_OBJECT_ID == activeMaskID) ? nullptr : workingSet->get_object_by_id(activeMaskID), workingSet);
+			const auto softKeyMask = get_soft_key_mask_of((NULL_OBJECT_ID == activeMaskID) ? nullptr : activeWorkingSet->get_object_by_id(activeMaskID), activeWorkingSet);
 
-			retVal = get_is_drawn_by(workingSet, activeMaskID, objectID) ||
-			  ((nullptr != softKeyMask) && get_is_drawn_by(workingSet, softKeyMask->get_id(), objectID));
+			retVal = get_is_drawn_by(activeWorkingSet, activeMaskID, workingSet, objectID, managedWorkingSetList) ||
+			  ((nullptr != softKeyMask) && get_is_drawn_by(activeWorkingSet, softKeyMask->get_id(), workingSet, objectID, managedWorkingSetList));
 		}
 		return retVal;
 	}
