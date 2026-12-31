@@ -2667,6 +2667,31 @@ TEST_F(TaskControllerServerConnectedTest, GlobalMessagesAreNotRefused)
 	EXPECT_EQ(0x01, nack.front().at(0));
 }
 
+TEST_F(TaskControllerServerConnectedTest, AClientThatTimedOutIsToldWhenItsClientTaskMessageReturns)
+{
+	const std::initializer_list<std::uint8_t> clientTask = { 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 };
+	const Messages nack = { { 0x01, 0xFF, 0xFF, 0xFF, CLIENT_ADDRESS, 0x00, 0xCB, 0x00 } };
+	connect();
+
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "connected";
+
+	// Each message keeps the client connected for another 6 s
+	time_source.update_for_ms(5000);
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "after 5 s";
+	time_source.update_for_ms(5000);
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "after 10 s";
+
+	time_source.update_for_ms(6001);
+	server->update(); // Removes the client
+	EXPECT_EQ(Messages(), sent_messages());
+	EXPECT_EQ(Messages(), answers_to(clientTask, client, nullptr)) << "global";
+	EXPECT_EQ(nack, answers_to(clientTask)) << "timed out";
+
+	announce_working_set(client);
+	sent_messages(); // Drops the version request of the server
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "connected again";
+}
+
 TEST_F(TaskControllerServerConnectedTest, NothingIsSentToANullClient)
 {
 	connect();

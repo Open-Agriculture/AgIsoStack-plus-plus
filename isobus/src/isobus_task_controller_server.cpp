@@ -823,18 +823,22 @@ namespace isobus
 						{
 							if (CAN_DATA_LENGTH == rxMessage.get_data_length())
 							{
-								for (const auto &activeClient : activeClients)
+								const auto activeClient = get_active_client(rxMessage.get_source_control_function());
+
+								if (nullptr != activeClient)
 								{
-									if ((nullptr != activeClient) &&
-									    (activeClient->clientControlFunction == rxMessage.get_source_control_function()))
-									{
-										std::uint32_t status = rxData[4];
-										status |= static_cast<std::uint32_t>(rxData[5]) << 8;
-										status |= static_cast<std::uint32_t>(rxData[6]) << 16;
-										status |= static_cast<std::uint32_t>(rxData[7]) << 24;
-										activeClient->lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-										activeClient->statusBitfield = status;
-									}
+									std::uint32_t status = rxData[4];
+									status |= static_cast<std::uint32_t>(rxData[5]) << 8;
+									status |= static_cast<std::uint32_t>(rxData[6]) << 16;
+									status |= static_cast<std::uint32_t>(rxData[7]) << 24;
+									activeClient->lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+									activeClient->statusBitfield = status;
+								}
+								else if (!rxMessage.is_broadcast())
+								{
+									// The client thinks it is connected, for example after it timed out here. It still receives our
+									// status message, so without an answer it might never notice that it has to connect again.
+									nack_process_data_command(rxMessage.get_source_control_function());
 								}
 							}
 							else
