@@ -1402,9 +1402,34 @@ namespace isobus
 		if (((ProcessDataCommands::MeasurementTimeInterval == command) || (ProcessDataCommands::MeasurementDistanceInterval == command)) &&
 		    (info.processDataValue < 0))
 		{
-			return static_cast<std::uint8_t>(MeasurementErrorCodes::InvalidOrUnsupportedIntervalOrThreshold);
+			return static_cast<std::uint8_t>(ProcessDataErrorCodes::InvalidOrUnsupportedIntervalOrThreshold);
 		}
 
+		std::uint8_t retVal = 0;
+		const auto processData = find_process_data(info.elementNumber, info.ddi, retVal);
+
+		if ((nullptr != processData) && (0 == (processData->get_trigger_methods_bitfield() & triggerMethod)))
+		{
+			retVal = static_cast<std::uint8_t>(ProcessDataErrorCodes::TriggerMethodNotSupported);
+		}
+		return retVal;
+	}
+
+	std::uint8_t TaskControllerClient::get_value_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const
+	{
+		std::uint8_t retVal = 0;
+		find_process_data(info.elementNumber, info.ddi, retVal);
+
+		// Settable or not, a set value that nobody took is refused as not settable
+		if (0 == retVal)
+		{
+			retVal = static_cast<std::uint8_t>((ProcessDataCommands::RequestValue == command) ? ProcessDataErrorCodes::DDINotSupportedByElement : ProcessDataErrorCodes::ProcessDataNotSettable);
+		}
+		return retVal;
+	}
+
+	std::shared_ptr<task_controller_object::DeviceProcessDataObject> TaskControllerClient::find_process_data(std::uint16_t elementNumber, std::uint16_t ddi, std::uint8_t &errorCodes) const
+	{
 		std::shared_ptr<DeviceDescriptorObjectPool> pool;
 		{
 			LOCK_GUARD(Mutex, clientMutex);
@@ -1414,12 +1439,13 @@ namespace isobus
 			}
 		}
 
+		errorCodes = 0;
 		if (nullptr == pool)
 		{
-			return 0;
+			return nullptr;
 		}
 
-		auto retVal = static_cast<std::uint8_t>(MeasurementErrorCodes::InvalidElementNumber);
+		errorCodes = static_cast<std::uint8_t>(ProcessDataErrorCodes::InvalidElementNumber);
 
 		for (std::size_t i = 0; i < pool->size(); i++)
 		{
@@ -1429,9 +1455,9 @@ namespace isobus
 			{
 				const auto deviceElement = std::static_pointer_cast<task_controller_object::DeviceElementObject>(object);
 
-				if (info.elementNumber == deviceElement->get_element_number())
+				if (elementNumber == deviceElement->get_element_number())
 				{
-					retVal = static_cast<std::uint8_t>(MeasurementErrorCodes::DDINotSupportedByElement);
+					errorCodes = static_cast<std::uint8_t>(ProcessDataErrorCodes::DDINotSupportedByElement);
 
 					for (std::size_t j = 0; j < deviceElement->get_number_child_objects(); j++)
 					{
@@ -1442,16 +1468,17 @@ namespace isobus
 						{
 							const auto processData = std::static_pointer_cast<task_controller_object::DeviceProcessDataObject>(childObject);
 
-							if (info.ddi == processData->get_ddi())
+							if (ddi == processData->get_ddi())
 							{
-								return (0 != (processData->get_trigger_methods_bitfield() & triggerMethod)) ? 0 : static_cast<std::uint8_t>(MeasurementErrorCodes::TriggerMethodNotSupported);
+								errorCodes = 0;
+								return processData;
 							}
 						}
 					}
 				}
 			}
 		}
-		return retVal;
+		return nullptr;
 	}
 
 	void TaskControllerClient::clear_queues()
@@ -1714,32 +1741,37 @@ namespace isobus
 		while (transmitSuccessful && pop_queued_command(clientMutex, queuedValueRequests, currentRequest, requestValueCallbacks, requestCallbacks))
 		{
 			std::int32_t newValue = 0;
-			if (request_value(requestCallbacks, currentRequest.elementNumber, currentRequest.ddi, newValue))
+			const bool hasValue = request_value(requestCallbacks, currentRequest.elementNumber, currentRequest.ddi, newValue);
+
+			if (StateMachineState::Connected == currentState)
 			{
-				if (StateMachineState::Connected == currentState)
+				if (hasValue)
 				{
 					transmitSuccessful = send_value_command(currentRequest.elementNumber, currentRequest.ddi, newValue);
+				}
+				else if (currentRequest.ackRequested)
+				{
+					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, currentRequest));
 				}
 			}
 		}
 		while (transmitSuccessful && pop_queued_command(clientMutex, queuedValueCommands, currentRequest, valueCommandsCallbacks, commandCallbacks))
 		{
+			bool accepted = false;
 			for (const auto &currentCallback : commandCallbacks)
 			{
 				if (is_registered(clientMutex, valueCommandsCallbacks, currentCallback) &&
 				    currentCallback.callback(currentRequest.elementNumber, currentRequest.ddi, currentRequest.processDataValue, currentCallback.parent))
 				{
+					accepted = true;
 					break;
 				}
 			}
 
-			//! @todo process PDACKs better
-			if (currentRequest.ackRequested)
+			if ((StateMachineState::Connected == currentState) && (currentRequest.ackRequested || !accepted))
 			{
-				if (StateMachineState::Connected == currentState)
-				{
-					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::SetValueAndAcknowledge, 0);
-				}
+				const ProcessDataCommands command = currentRequest.ackRequested ? ProcessDataCommands::SetValueAndAcknowledge : ProcessDataCommands::Value;
+				transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, command, accepted ? 0 : get_value_error_codes(command, currentRequest));
 			}
 		}
 	}
@@ -2352,7 +2384,7 @@ namespace isobus
 						{
 							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false, false };
 
-							requestData.ackRequested = false;
+							requestData.ackRequested = true;
 							requestData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
 							requestData.ddi = static_cast<std::uint16_t>(messageData[2]) |
 							  (static_cast<std::uint16_t>(messageData[3]) << 8);
@@ -2437,6 +2469,20 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
 							parentTC->process_measurement_command(command, commandData);
+						}
+						break;
+
+						case ProcessDataCommands::PeerControlAssignment:
+						case ProcessDataCommands::Reserved1:
+						case ProcessDataCommands::Reserved2:
+						{
+							const auto elementNumber = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
+							const auto ddi = static_cast<std::uint16_t>(messageData[2] | (static_cast<std::uint16_t>(messageData[3]) << 8));
+
+							if (parentTC->get_is_connected())
+							{
+								parentTC->send_pdack(elementNumber, ddi, static_cast<ProcessDataCommands>(messageData[0] & 0x0F), static_cast<std::uint8_t>(ProcessDataErrorCodes::CommandNotSupported));
+							}
 						}
 						break;
 

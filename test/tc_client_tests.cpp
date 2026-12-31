@@ -2891,6 +2891,39 @@ protected:
 		expect_whole_upload_of(expected, label);
 	}
 
+	// Element 0 has DDI 0x8D that can't be set, DDI 0x90 that can, and the property 0x46
+	std::shared_ptr<DeviceDescriptorObjectPool> make_pool_with_a_settable_value_and_a_property()
+	{
+		const auto settable = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable);
+		auto pool = make_pool(0x8D);
+		auto element = std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1));
+
+		EXPECT_TRUE(pool->add_device_process_data("Settable", 0x90, NULL_OBJECT_ID, settable, THRESHOLD_AND_CHANGE_TRIGGERS, 3));
+		EXPECT_TRUE(pool->add_device_property("Property", 1, 0x46, NULL_OBJECT_ID, 4));
+		element->add_reference_to_child_object(3);
+		element->add_reference_to_child_object(4);
+		return pool;
+	}
+
+	void expect_acknowledgement(std::uint8_t version, std::uint8_t command, std::uint8_t element, std::uint16_t ddi, std::uint8_t errorCodes)
+	{
+		const std::string label = "TC version " + std::to_string(version) + ", command " + std::to_string(command) + ", element " + std::to_string(element) + ", DDI " + std::to_string(ddi);
+		const std::array<std::uint8_t, 8> expected = { static_cast<std::uint8_t>(((element & 0x0F) << 4) | 0x0D),
+			                                             static_cast<std::uint8_t>(element >> 4),
+			                                             static_cast<std::uint8_t>(ddi),
+			                                             static_cast<std::uint8_t>(ddi >> 8),
+			                                             errorCodes,
+			                                             static_cast<std::uint8_t>((4 == version) ? (0xF0 | command) : 0xFF),
+			                                             0xFF,
+			                                             0xFF };
+
+		receive_command(command, 1, element, ddi);
+		client->update();
+		const auto acknowledgements = sent_frames(0x0D);
+		ASSERT_EQ(1u, acknowledgements.size()) << label;
+		EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label << ", error " << static_cast<int>(acknowledgements.front().data[4]);
+	}
+
 	std::size_t values_sent_for(std::int32_t value)
 	{
 		currentValue = value;
@@ -2925,6 +2958,11 @@ protected:
 		const auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
 		value = fixture->currentValue;
 		return fixture->hasCurrentValue;
+	}
+
+	static bool take_value(std::uint16_t, std::uint16_t, std::int32_t, void *parentPointer)
+	{
+		return static_cast<TaskControllerClientConnectedTest *>(parentPointer)->acceptsValues;
 	}
 
 	static bool offer_minimum_threshold_of_100(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
@@ -3019,6 +3057,7 @@ protected:
 	std::vector<std::uint16_t> offeredDDIs;
 	std::int32_t currentValue = 0;
 	bool hasCurrentValue = true;
+	bool acceptsValues = true;
 	std::atomic<std::uint32_t> valueRequests{ 0 };
 	std::shared_ptr<std::vector<std::uint8_t>> replacementPool;
 	CallbackLogger lineCounter;
@@ -3368,6 +3407,7 @@ TEST_F(TaskControllerClientConnectedTest, SetValueIsAcknowledgedWithoutErrors)
 		const std::string label = "TC version " + std::to_string(versionAndCommand.first);
 
 		receive({ 0x10, versionAndCommand.first, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		client->add_value_command_callback(take_value, this);
 		connect();
 		receive({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Set value and acknowledge, element 4, DDI 3
 		client->update();
@@ -3378,6 +3418,100 @@ TEST_F(TaskControllerClientConnectedTest, SetValueIsAcknowledgedWithoutErrors)
 		const std::array<std::uint8_t, 8> expected = { 0x4D, 0x00, 0x03, 0x00, 0x00, versionAndCommand.second, 0xFF, 0xFF };
 		EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label;
 	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnansweredRequestsAreRefused)
+{
+	// Element, DDI, error codes
+	const std::vector<std::array<std::uint16_t, 3>> refusals = { { 4, 0x8D, 0x02 }, { 0, 0x03, 0x04 }, { 0, 0x8D, 0x04 }, { 0, 0x46, 0x04 } };
+
+	client->add_request_value_callback(report_current_value, this);
+	hasCurrentValue = false;
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_pool_with_a_settable_value_and_a_property(), 1, 32, 32, true, false, true, false, true);
+		receive_version(version);
+		connect();
+		for (const auto &refusal : refusals)
+		{
+			expect_acknowledgement(version, 0x02, static_cast<std::uint8_t>(refusal[0]), refusal[1], static_cast<std::uint8_t>(refusal[2]));
+		}
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+		connect();
+		expect_acknowledgement(version, 0x02, 4, 0x8D, 0x04);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnacceptedValuesAreRefused)
+{
+	// Element, DDI, error codes
+	const std::vector<std::array<std::uint16_t, 3>> refusals = { { 4, 0x8D, 0x02 }, { 0, 0x03, 0x04 }, { 0, 0x8D, 0x10 }, { 0, 0x90, 0x10 } };
+
+	client->add_value_command_callback(take_value, this);
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		acceptsValues = false;
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_pool_with_a_settable_value_and_a_property(), 1, 32, 32, true, false, true, false, true);
+		receive_version(version);
+		connect();
+		for (const std::uint8_t command : { 0x03, 0x0A })
+		{
+			for (const auto &refusal : refusals)
+			{
+				expect_acknowledgement(version, command, static_cast<std::uint8_t>(refusal[0]), refusal[1], static_cast<std::uint8_t>(refusal[2]));
+			}
+		}
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+		connect();
+		expect_acknowledgement(version, 0x03, 4, 0x8D, 0x10);
+		expect_acknowledgement(version, 0x0A, 4, 0x8D, 0x10);
+
+		acceptsValues = true;
+		expect_acknowledgement(version, 0x0A, 0, 0x90, 0x00);
+		receive_command(0x03, 1, 0, 0x90);
+		client->update();
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "TC version " << static_cast<int>(version);
+
+		// Peer control assignment and the reserved commands
+		for (const std::uint8_t command : { 0x09, 0x0B, 0x0C })
+		{
+			expect_acknowledgement(version, command, 0, 0x90, 0x01);
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, RefusedCommandsOutsideAConnectionAreIgnored)
+{
+	receive_version(4);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStartUpDelay);
+	for (const std::uint8_t command : { 0x09, 0x0B, 0x0C })
+	{
+		receive_command(command, 1);
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "command " << static_cast<int>(command);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, OwnRequestsAreNotRefused)
+{
+	client->add_request_value_callback(report_current_value, this);
+	hasCurrentValue = false;
+	receive_version(4);
+	connect();
+	receive_command(0x05, 10); // Asks for the first value
+	EXPECT_EQ(1u, sent_frames(0x0D).size());
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty()) << "first value";
+
+	client->on_value_changed_trigger(4, 3);
+	client->set_distance(10);
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty()) << "value changed and distance";
 }
 
 TEST_F(TaskControllerClientConnectedTest, MinimumThresholdSendsWhenTheValueRisesAboveIt)

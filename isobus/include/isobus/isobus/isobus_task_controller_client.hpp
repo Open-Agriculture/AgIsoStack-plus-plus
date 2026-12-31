@@ -122,7 +122,8 @@ namespace isobus
 			std::uint16_t faultyObjectID = NULL_OBJECT_ID; ///< ActivationRefused only: the faulty object, NULL_OBJECT_ID if the TC named none
 		};
 
-		/// @brief A callback for handling a value request command from the TC
+		/// @brief A callback for handling a value request command from the TC.
+		/// Return `false` if you don't supply this value. If no callback does, a TC that asked for it is told that the value isn't supported.
 		using RequestValueCommandCallback = bool (*)(std::uint16_t elementNumber,
 		                                             std::uint16_t DDI,
 		                                             std::int32_t &processVariableValue,
@@ -139,7 +140,8 @@ namespace isobus
 		                                                     DefaultProcessDataSettings &returnedSettings,
 		                                                     void *parentPointer);
 
-		/// @brief A callback for handling a set value command from the TC
+		/// @brief A callback for handling a set value command from the TC.
+		/// Return `false` if you don't accept this value. If no callback does, the TC is told that the value isn't supported.
 		using ValueCommandCallback = bool (*)(std::uint16_t elementNumber,
 		                                      std::uint16_t DDI,
 		                                      std::int32_t processVariableValue,
@@ -502,12 +504,14 @@ namespace isobus
 			ChangeDesignatorResponse = 0x0D ///< Sent in response to Change Designator message
 		};
 
-		/// @brief The error codes we send to refuse a measurement command, from ISO11783-10 B.7
-		enum class MeasurementErrorCodes : std::uint8_t
+		/// @brief The error codes we send to refuse a process data command, from ISO11783-10 B.7
+		enum class ProcessDataErrorCodes : std::uint8_t
 		{
+			CommandNotSupported = 0x01, ///< We don't support this command
 			InvalidElementNumber = 0x02, ///< The object pool has no element with this number
 			DDINotSupportedByElement = 0x04, ///< The element has no process data with this DDI
 			TriggerMethodNotSupported = 0x08, ///< The process data does not offer this trigger method
+			ProcessDataNotSettable = 0x10, ///< The value can't be set
 			InvalidOrUnsupportedIntervalOrThreshold = 0x20 ///< The interval can't be honoured
 		};
 
@@ -522,7 +526,7 @@ namespace isobus
 			std::int32_t lastValue; ///< Used for measurement commands to store timestamp or previous values
 			std::uint16_t elementNumber; ///< The element number for the command
 			std::uint16_t ddi; ///< The DDI for the command
-			bool ackRequested; ///< Stores if the TC used the mux that also requires a PDACK
+			bool ackRequested; ///< True if the TC waits for an answer: its value request, or its set value and acknowledge
 			bool thresholdPassed; ///< Used when the structure is being used to track measurement command thresholds to know if the threshold has been passed
 			bool initialValuePending; ///< Used for measurements, true until the value at the start was sent. For a distance interval, true whenever a value is due
 		};
@@ -558,6 +562,19 @@ namespace isobus
 		/// @param[in] info The element, DDI and value of the command
 		/// @returns The error codes to refuse the command with, or 0 to accept it
 		std::uint8_t get_measurement_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const;
+
+		/// @brief Gets the reason to refuse a value request or set value that no callback answered
+		/// @param[in] command The command to refuse
+		/// @param[in] info The element and DDI of the command
+		/// @returns The error codes to refuse the command with
+		std::uint8_t get_value_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const;
+
+		/// @brief Looks up process data in the object pool
+		/// @param[in] elementNumber The element number of the process data
+		/// @param[in] ddi The DDI of the process data
+		/// @param[out] errorCodes Why the pool doesn't have it, 0 if it does or if the pool was supplied as bytes and can't be searched
+		/// @returns The process data, or nullptr if it wasn't found or the pool can't be searched
+		std::shared_ptr<task_controller_object::DeviceProcessDataObject> find_process_data(std::uint16_t elementNumber, std::uint16_t ddi, std::uint8_t &errorCodes) const;
 
 		/// @brief Clears the queued requests and commands and the distance measurements. Called with `clientMutex` held.
 		void clear_queues();
