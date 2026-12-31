@@ -853,6 +853,7 @@ namespace isobus
 		std::atomic<std::uint8_t> tcStatusBitfield{ 0 }; ///< The last received TC/DL status from the status message
 		std::uint8_t sourceAddressOfCommandBeingExecuted = 0; ///< Source address of client for which the current command is being executed
 		std::uint8_t commandBeingExecuted = 0; ///< The current command the TC is executing as reported in the status message
+		std::uint8_t generatedDDOPVersion = 0; ///< The version generatedBinaryDDOP was generated for
 		std::uint8_t reportedDDOPVersion = 0; ///< The version our last Version message reported, 0 if the TC did not ask for it in this connection
 		std::atomic<std::uint8_t> serverVersion{ 0 }; ///< The detected version of the TC Server
 		std::atomic<std::uint8_t> maxServerBootTime_s{ 0 }; ///< Maximum number of seconds from a power cycle to transmission of first �Task Controller Status message� or 0xFF
