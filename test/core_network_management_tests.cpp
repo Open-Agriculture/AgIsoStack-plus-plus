@@ -3014,9 +3014,9 @@ TEST_F(CoreTest, SingleFramesBehindOneThatIsGivenUpFailWithIt)
 		}
 		if (15 == i)
 		{
-			// Only the frames of the same PGN failed with the first one, the other PGN has its own retry time
+			// The other PGN waited for the same time, so it is given up too
 			EXPECT_EQ(accepted, results[1]);
-			EXPECT_EQ(0u, otherResults[1]);
+			EXPECT_EQ(1u, otherResults[1]);
 		}
 		time_source.update_for_ms(100);
 	}
@@ -3034,6 +3034,64 @@ TEST_F(CoreTest, SingleFramesBehindOneThatIsGivenUpFailWithIt)
 	time_source.update_for_ms(20);
 	const std::vector<std::uint8_t> expected = { 99 };
 	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18EFBAA7));
+}
+
+TEST_F(CoreTest, SingleFramesOfSeveralPGNsAreGivenUpTogether)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA8, time_source);
+	const NAME lostName = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBB, lostName));
+	CANNetworkManager::CANNetwork.update();
+	const auto lostECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xBB);
+	ASSERT_NE(nullptr, lostECU);
+
+	const std::array<std::uint32_t, 3> parameterGroupNumbers = { 0xEF00, 0xE700, 0xE600 };
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::uint32_t accepted = 0;
+	std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	const auto send_all = [&]() {
+		std::uint32_t acceptedNow = 0;
+		for (const auto parameterGroupNumber : parameterGroupNumbers)
+		{
+			acceptedNow += CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber, data.data(), data.size(), internalECU, lostECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results) ? 1 : 0;
+		}
+		return acceptedNow;
+	};
+	accepted += send_all();
+	EXPECT_EQ(3u, accepted);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, lostName));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_FALSE(lostECU->get_address_valid());
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 20);
+
+	// The destination is away for 3 s, and the application keeps sending all of them every 100 ms
+	for (int i = 1; i <= 30; i++)
+	{
+		const std::uint32_t acceptedNow = send_all();
+		accepted += acceptedNow;
+		if (i < 10)
+		{
+			EXPECT_EQ(3u, acceptedNow) << i;
+		}
+		else if (i > 12)
+		{
+			EXPECT_EQ(0u, acceptedNow) << i;
+			EXPECT_EQ(accepted, results[1]) << i;
+		}
+		time_source.update_for_ms(100);
+	}
+	EXPECT_EQ(0u, results[0]);
+
+	// No old frame of any PGN goes out when the destination is back
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBB, lostName));
+	time_source.update_for_ms(100);
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(accepted, results[1]);
 }
 
 TEST_F(CoreTest, DeactivatedControlFunctionSendsNothing)

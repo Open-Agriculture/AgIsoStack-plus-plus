@@ -352,6 +352,11 @@ namespace isobus
 			const auto waitingKey = std::make_tuple(message.source, message.destination, !isSingleFrame);
 			if ((!failed) && (waitingKeys.end() != std::find(waitingKeys.begin(), waitingKeys.end(), waitingKey)))
 			{
+				if (isSingleFrame && (0 == message.firstFailedSendTimestamp_ms))
+				{
+					// Its time starts while it waits, or each PGN would only be given up long after the one in front of it
+					message.firstFailedSendTimestamp_ms = SystemTiming::get_timestamp_ms();
+				}
 				messagesToRetry.push_back(std::move(message));
 				continue;
 			}
