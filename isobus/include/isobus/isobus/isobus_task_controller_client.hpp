@@ -13,6 +13,7 @@
 #include "isobus/isobus/can_partnered_control_function.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_language_command_interface.hpp"
+#include "isobus/utility/event_dispatcher.hpp"
 #include "isobus/utility/processing_flags.hpp"
 
 #include <atomic>
@@ -99,6 +100,26 @@ namespace isobus
 			bool enableMinimumWithinThresholdTrigger = false; ///< Enable the minimum within threshold trigger
 			bool enableMaximumWithinThresholdTrigger = false; ///< Enable the maximum within threshold trigger
 			bool enableChangeThresholdTrigger = false; ///< Enable the change threshold trigger
+		};
+
+		/// @brief How an attempt to get the object pool active in the TC ended
+		struct ObjectPoolUploadResult
+		{
+			/// @brief Enumerates the ways an attempt can end
+			enum class Outcome : std::uint8_t
+			{
+				Activated, ///< The TC activated the pool. It may have had it stored already, so this doesn't prove a transfer
+				InvalidPool, ///< The pool could not be serialized or read, nothing was sent
+				NotEnoughMemory, ///< The TC refused the transfer because it has not enough memory
+				TransferRefused, ///< The TC reported an error after the transfer
+				ActivationRefused ///< The TC did not activate the pool, see the other members
+			};
+
+			Outcome outcome = Outcome::Activated; ///< How the attempt ended
+			std::uint8_t errorCodes = 0; ///< Byte 2 of the TC's answer: an error code for NotEnoughMemory and TransferRefused (ISO 11783-10 B.6.7 and B.6.9), bits for ActivationRefused (B.6.11)
+			std::uint8_t objectPoolErrorCodes = 0; ///< ActivationRefused only: the object pool error bits (ISO 11783-10 B.6.11 byte 7)
+			std::uint16_t parentObjectID = NULL_OBJECT_ID; ///< ActivationRefused only: the parent of the faulty object, NULL_OBJECT_ID if the TC named none
+			std::uint16_t faultyObjectID = NULL_OBJECT_ID; ///< ActivationRefused only: the faulty object, NULL_OBJECT_ID if the TC named none
 		};
 
 		/// @brief A callback for handling a value request command from the TC
@@ -396,6 +417,15 @@ namespace isobus
 		/// @param[in] DDOP The updated device descriptor object pool to upload to the TC
 		/// @returns true if the interface accepted the command to re-upload the pool, or false if the command cannot be handled right now
 		bool reupload_device_descriptor_object_pool(std::shared_ptr<DeviceDescriptorObjectPool> DDOP);
+
+		/// @brief Returns the event dispatcher that reports how an attempt to upload the object pool ended
+		/// @details The event comes once for every attempt the TC answered, also after a reconnect or a re-upload,
+		/// and once for a pool that can't be sent. Nothing comes for a timeout, a NACK or a broken transfer,
+		/// because the client then starts over by itself. After any outcome but Activated the client has stopped,
+		/// and initialize() starts it again. It is called on the thread that calls update() (the worker thread
+		/// if there is one), so a listener must not destroy the client or call initialize().
+		/// @returns The event dispatcher for the upload result
+		EventDispatcher<ObjectPoolUploadResult> &get_object_pool_upload_result_event_dispatcher();
 
 		/// @brief If your application has any distance triggers set up in the DDOP, you can call this function
 		/// to update the distance that the TC client uses to determine if it should send a process data value.
@@ -815,6 +845,7 @@ namespace isobus
 		std::vector<DefaultProcessDataRequestCallbackInfo> defaultProcessDataRequestedCallbacks; ///< A list of callbacks that will be called when the TC requests a process data value
 		std::vector<RequestValueCommandCallbackInfo> requestValueCallbacks; ///< A list of callbacks that will be called when the TC requests a process data value
 		std::vector<ValueCommandCallbackInfo> valueCommandsCallbacks; ///< A list of callbacks that will be called when the TC sets a process data value
+		EventDispatcher<ObjectPoolUploadResult> objectPoolUploadResultEventDispatcher; ///< Reports how an attempt to upload the object pool ended
 		std::list<ProcessDataCallbackInfo> queuedValueRequests; ///< A list of queued value requests that will be processed on the next update
 		std::list<ProcessDataCallbackInfo> queuedValueCommands; ///< A list of queued value commands that will be processed on the next update
 		std::list<ProcessDataCallbackInfo> measurementDistanceIntervalCommands; ///< A list of measurement commands that will be processed on a distance interval

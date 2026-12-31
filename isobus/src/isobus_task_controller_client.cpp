@@ -597,6 +597,11 @@ namespace isobus
 		return retVal;
 	}
 
+	EventDispatcher<TaskControllerClient::ObjectPoolUploadResult> &TaskControllerClient::get_object_pool_upload_result_event_dispatcher()
+	{
+		return objectPoolUploadResultEventDispatcher;
+	}
+
 	void TaskControllerClient::set_distance(std::uint32_t distance)
 	{
 		LOCK_GUARD(Mutex, clientMutex);
@@ -1018,6 +1023,14 @@ namespace isobus
 						set_state(shouldReuploadAfterDDOPDeletion ? StateMachineState::SendRequestTransferObjectPool : StateMachineState::RequestStructureLabel);
 						shouldReuploadAfterDDOPDeletion = false;
 					}
+				}
+				else
+				{
+					set_state(StateMachineState::Disconnected); // So that the application can configure another pool
+
+					ObjectPoolUploadResult result;
+					result.outcome = ObjectPoolUploadResult::Outcome::InvalidPool;
+					objectPoolUploadResultEventDispatcher.call(result);
 				}
 			}
 			break;
@@ -2093,7 +2106,13 @@ namespace isobus
 										else
 										{
 											LOG_ERROR("[TC]: Server states that there is not enough memory available for our DDOP. Client will terminate.");
+											parentTC->set_state(StateMachineState::Disconnected);
 											parentTC->request_termination(run);
+
+											ObjectPoolUploadResult result;
+											result.outcome = ObjectPoolUploadResult::Outcome::NotEnoughMemory;
+											result.errorCodes = messageData[1];
+											parentTC->objectPoolUploadResultEventDispatcher.call(result);
 										}
 									}
 									else
@@ -2111,18 +2130,24 @@ namespace isobus
 										{
 											LOG_INFO("[TC]: DDOP Activated without error.");
 											parentTC->set_state(StateMachineState::Connected);
+											parentTC->objectPoolUploadResultEventDispatcher.call(ObjectPoolUploadResult());
 										}
 										else
 										{
+											ObjectPoolUploadResult result;
+											result.outcome = ObjectPoolUploadResult::Outcome::ActivationRefused;
+											result.errorCodes = messageData[1];
+											result.objectPoolErrorCodes = messageData[6];
+											result.parentObjectID = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[2]) | static_cast<std::uint16_t>(messageData[3] << 8));
+											result.faultyObjectID = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[4]) | static_cast<std::uint16_t>(messageData[5] << 8));
+
 											LOG_ERROR("[TC]: DDOP was not activated.");
 											if (0x01 & messageData[1])
 											{
 												LOG_ERROR("[TC]: There are errors in the DDOP. Faulting parent ID: " +
-												          isobus::to_string(static_cast<int>(static_cast<std::uint16_t>(messageData[2]) |
-												                                             static_cast<std::uint16_t>(messageData[3] << 8))) +
+												          isobus::to_string(static_cast<int>(result.parentObjectID)) +
 												          " Faulting object: " +
-												          isobus::to_string(static_cast<int>(static_cast<std::uint16_t>(messageData[4]) |
-												                                             static_cast<std::uint16_t>(messageData[5] << 8))));
+												          isobus::to_string(static_cast<int>(result.faultyObjectID)));
 												if (0x01 & messageData[6])
 												{
 													LOG_ERROR("[TC]: Method or attribute not supported by the TC");
@@ -2163,6 +2188,7 @@ namespace isobus
 											parentTC->set_state(StateMachineState::Disconnected);
 											LOG_ERROR("[TC]: Client terminated.");
 											parentTC->request_termination(run);
+											parentTC->objectPoolUploadResultEventDispatcher.call(result);
 										}
 									}
 									else if (StateMachineState::WaitForObjectPoolDeactivateResponse == parentTC->get_state())
@@ -2220,7 +2246,13 @@ namespace isobus
 												LOG_ERROR("[TC]: DDOP upload completed but TC had some unknown error.");
 											}
 											LOG_ERROR("[TC]: Client terminated.");
+											parentTC->set_state(StateMachineState::Disconnected);
 											parentTC->request_termination(run);
+
+											ObjectPoolUploadResult result;
+											result.outcome = ObjectPoolUploadResult::Outcome::TransferRefused;
+											result.errorCodes = messageData[1];
+											parentTC->objectPoolUploadResultEventDispatcher.call(result);
 										}
 									}
 									else

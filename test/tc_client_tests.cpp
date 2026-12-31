@@ -2862,6 +2862,28 @@ protected:
 		return sent_frames(0x03).size();
 	}
 
+	void record_upload_results()
+	{
+		client->get_object_pool_upload_result_event_dispatcher().add_listener([this](const TaskControllerClient::ObjectPoolUploadResult &result) { uploadResults.push_back(result); });
+	}
+
+	// Expects one result since the last call, and forgets it
+	void expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome outcome,
+	                          const std::string &label,
+	                          std::uint8_t errorCodes = 0,
+	                          std::uint8_t objectPoolErrorCodes = 0,
+	                          std::uint16_t parentObjectID = NULL_OBJECT_ID,
+	                          std::uint16_t faultyObjectID = NULL_OBJECT_ID)
+	{
+		ASSERT_EQ(1u, uploadResults.size()) << label;
+		EXPECT_EQ(outcome, uploadResults.front().outcome) << label;
+		EXPECT_EQ(errorCodes, uploadResults.front().errorCodes) << label;
+		EXPECT_EQ(objectPoolErrorCodes, uploadResults.front().objectPoolErrorCodes) << label;
+		EXPECT_EQ(parentObjectID, uploadResults.front().parentObjectID) << label;
+		EXPECT_EQ(faultyObjectID, uploadResults.front().faultyObjectID) << label;
+		uploadResults.clear();
+	}
+
 	static bool report_current_value(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
 	{
 		value = static_cast<TaskControllerClientConnectedTest *>(parentPointer)->currentValue;
@@ -2957,6 +2979,7 @@ protected:
 	std::shared_ptr<std::vector<std::uint8_t>> replacementPool;
 	CallbackLogger lineCounter;
 	std::uint32_t matchingLines = 0;
+	std::vector<TaskControllerClient::ObjectPoolUploadResult> uploadResults;
 };
 
 TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
@@ -3239,7 +3262,7 @@ TEST_F(TaskControllerClientConnectedTest, MissingPoolIsRefused)
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
 	client->update();
 	EXPECT_TRUE(client->test_wrapper_get_termination_requested());
-	EXPECT_EQ(TaskControllerClient::StateMachineState::ProcessDDOP, client->test_wrapper_get_state());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
 }
 
 TEST_F(TaskControllerClientConnectedTest, ReplacedPoolIsUploadedWhole)
@@ -3718,4 +3741,130 @@ TEST_F(TaskControllerClientConnectedTest, AppCallsAndMessagesFromOtherThreads)
 	client->restart();
 	client->update();
 	EXPECT_FALSE(client->get_is_connected());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsAnActivatedPool)
+{
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::Activated, "activated");
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Connected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTheFaultyObject)
+{
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "faulty object", 0x01, 0x02, 1234, 789);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsEveryActivationError)
+{
+	const std::array<std::pair<std::uint8_t, std::uint8_t>, 4> errorBytes = { { { 0x02, 0x01 }, { 0x04, 0x04 }, { 0x08, 0x08 }, { 0x0F, 0x0F } } };
+
+	record_upload_results();
+	for (const auto &errors : errorBytes)
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+		receive({ 0x91, errors.first, 0xFF, 0xFF, 0xFF, 0xFF, errors.second, 0xFF });
+		expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "byte 2 " + std::to_string(errors.first), errors.first, errors.second);
+		client->initialize(false);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsARefusedTransfer)
+{
+	record_upload_results();
+	for (const std::uint8_t errorCode : { 0x01, 0x02 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolTransferResponse);
+		receive({ 0x71, errorCode, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::TransferRefused, "error " + std::to_string(errorCode), errorCode);
+		EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state()) << static_cast<int>(errorCode);
+		client->initialize(false);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTooLittleMemory)
+{
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForRequestTransferObjectPoolResponse);
+	receive({ 0x51, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::NotEnoughMemory, "not enough memory", 0x01);
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsAPoolThatCannotBeSerialized)
+{
+	const auto pool = make_pool(0x8D);
+	std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1))->set_parent_object(NULL_OBJECT_ID);
+
+	record_upload_results();
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::InvalidPool, "pool object");
+
+	client->initialize(false);
+	process_pool({ 'D', 'V', 'C' });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::InvalidPool, "supplied bytes");
+
+	client->initialize(false);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	EXPECT_TRUE(uploadResults.empty()) << "a corrected pool";
+	EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, IgnoresAnswersInTheWrongState)
+{
+	record_upload_results();
+	connect();
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	receive({ 0x71, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive({ 0x51, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(uploadResults.empty());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Connected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, UploadResultListenerCanCallTheClient)
+{
+	auto stateSeen = TaskControllerClient::StateMachineState::Connected;
+	bool connectedSeen = true;
+	bool returned = false;
+
+	client->get_object_pool_upload_result_event_dispatcher().add_listener([this, &stateSeen, &connectedSeen, &returned](const TaskControllerClient::ObjectPoolUploadResult &) {
+		stateSeen = client->get_state();
+		connectedSeen = client->get_is_connected();
+		client->restart();
+		returned = true;
+	});
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	EXPECT_TRUE(returned);
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, stateSeen);
+	EXPECT_FALSE(connectedSeen);
+	EXPECT_TRUE(client->get_is_initialized());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTheUploadResultAgainAfterAReupload)
+{
+	record_upload_results();
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::Activated, "first upload");
+
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(make_pool(0x01)));
+	let_the_tc_delete_the_pool();
+	client->update();
+	EXPECT_TRUE(uploadResults.empty()) << "deactivation and deletion";
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "re-upload", 0x01, 0x02, 1234, 789);
 }
