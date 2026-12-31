@@ -3039,6 +3039,27 @@ TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
 	EXPECT_EQ(expected, request_default_data()) << "pointer";
 }
 
+TEST_F(TaskControllerClientConnectedTest, TheDefaultDataRequestIsNotAskedAsAValue)
+{
+	client->add_request_value_callback(count_requests, this);
+	connect();
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+	receive({ 0x12, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 }); // From element 1
+	client->update();
+	EXPECT_EQ(0u, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, OnlyMarkedDataIsOffered)
+{
+	const auto pool = make_pool(0x8D);
+	EXPECT_TRUE(pool->add_device_process_data("Unmarked", 0x8E, NULL_OBJECT_ID, 0, THRESHOLD_AND_CHANGE_TRIGGERS, 3));
+	std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1))->add_reference_to_child_object(3);
+
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(std::vector<std::uint16_t>{ 0x8D }, request_default_data());
+}
+
 TEST_F(TaskControllerClientConnectedTest, DefaultDataFollowsASwitchFromAPoolObjectToBytes)
 {
 	client->add_default_process_data_requested_callback(record_offered_ddi, this);

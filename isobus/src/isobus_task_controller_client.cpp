@@ -723,6 +723,11 @@ namespace isobus
 								auto processData = std::static_pointer_cast<task_controller_object::DeviceProcessDataObject>(childObject);
 								DefaultProcessDataSettings settings;
 
+								if (0 == (processData->get_properties_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet)))
+								{
+									continue;
+								}
+
 								for (const auto &callback : defaultCallbacks)
 								{
 									if (is_registered(clientMutex, defaultProcessDataRequestedCallbacks, callback) &&
@@ -2353,11 +2358,6 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							{
-								LOCK_GUARD(Mutex, clientMutex);
-								parentTC->queuedValueRequests.push_back(requestData);
-							}
-
 							// Handle requests for default process data specially. Ask the app for all the defaults and send a response.
 							if (static_cast<std::uint16_t>(DataDescriptionIndex::RequestDefaultProcessData) == requestData.ddi)
 							{
@@ -2371,6 +2371,11 @@ namespace isobus
 								{
 									LOG_WARNING("[TC]: Server requested default process data from an illegal element.");
 								}
+							}
+							else
+							{
+								LOCK_GUARD(Mutex, clientMutex);
+								parentTC->queuedValueRequests.push_back(requestData);
 							}
 						}
 						break;

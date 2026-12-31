@@ -133,6 +133,7 @@ namespace isobus
 		/// when the TC requests the default process data from the client. When this callback is called, you should
 		/// edit the content of the `returnedSettings` parameter to set up the triggers you want to use by default for
 		/// this process data variable.
+		/// It is only called for process data the object pool marks as part of the default set.
 		using DefaultProcessDataRequestedCallback = bool (*)(std::uint16_t elementNumber,
 		                                                     std::uint16_t DDI,
 		                                                     DefaultProcessDataSettings &returnedSettings,
