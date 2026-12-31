@@ -3851,6 +3851,29 @@ TEST_F(TaskControllerClientConnectedTest, IgnoresAnswersInTheWrongState)
 	EXPECT_EQ(TaskControllerClient::StateMachineState::Connected, client->test_wrapper_get_state());
 }
 
+TEST_F(TaskControllerClientConnectedTest, IgnoresBroadcastsFromAnotherECU)
+{
+	const auto otherECU = test_helpers::force_claim_partnered_control_function(0xE3, 0);
+
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, otherECU, { 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF }));
+	CANNetworkManager::CANNetwork.update();
+	client->test_wrapper_process_rx_messages();
+	EXPECT_TRUE(uploadResults.empty());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse, client->test_wrapper_get_state());
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForServerStatusMessage);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, otherECU, { 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0xFF }));
+	CANNetworkManager::CANNetwork.update();
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForServerStatusMessage, client->test_wrapper_get_state());
+
+	queue_status();
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::SendWorkingSetMaster, client->test_wrapper_get_state()) << "our TC";
+}
+
 TEST_F(TaskControllerClientConnectedTest, UploadResultListenerCanCallTheClient)
 {
 	auto stateSeen = TaskControllerClient::StateMachineState::Connected;

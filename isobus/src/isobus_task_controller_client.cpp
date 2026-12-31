@@ -2274,19 +2274,16 @@ namespace isobus
 
 						case ProcessDataCommands::StatusMessage:
 						{
-							if (parentTC->partnerControlFunction == message.get_source_control_function())
+							// Many values in the status message were undefined in version 2 and before, so the
+							// standard explicitly tells us to ignore those attributes. The only things that really
+							// matter are that we got the mesesage, and bytes 5, 6 and 7.
+							parentTC->tcStatusBitfield = messageData[4];
+							parentTC->sourceAddressOfCommandBeingExecuted = messageData[5];
+							parentTC->commandBeingExecuted = messageData[6];
+							parentTC->serverStatusMessageTimestamp_ms = parentTC->rxMessageArrivalTimestamp_ms;
+							if (StateMachineState::WaitForServerStatusMessage == parentTC->currentState)
 							{
-								// Many values in the status message were undefined in version 2 and before, so the
-								// standard explicitly tells us to ignore those attributes. The only things that really
-								// matter are that we got the mesesage, and bytes 5, 6 and 7.
-								parentTC->tcStatusBitfield = messageData[4];
-								parentTC->sourceAddressOfCommandBeingExecuted = messageData[5];
-								parentTC->commandBeingExecuted = messageData[6];
-								parentTC->serverStatusMessageTimestamp_ms = parentTC->rxMessageArrivalTimestamp_ms;
-								if (StateMachineState::WaitForServerStatusMessage == parentTC->currentState)
-								{
-									parentTC->set_state(StateMachineState::SendWorkingSetMaster);
-								}
+								parentTC->set_state(StateMachineState::SendWorkingSetMaster);
 							}
 						}
 						break;
@@ -2478,9 +2475,11 @@ namespace isobus
 			auto parentTC = static_cast<TaskControllerClient *>(parentPointer);
 
 			// The partner's callbacks get destination-specific messages sent to any internal control function,
-			// so ignore those meant for another one. Broadcasts have no destination and still reach every client.
+			// so ignore those meant for another one. Broadcasts have no destination and still reach every client,
+			// but another ECU can send those too, and only the TC's count.
 			const auto destination = message.get_destination_control_function();
-			if ((nullptr != destination) && (destination != parentTC->myControlFunction))
+			if ((message.get_source_control_function() != parentTC->partnerControlFunction) ||
+			    ((nullptr != destination) && (destination != parentTC->myControlFunction)))
 			{
 				return;
 			}
