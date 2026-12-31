@@ -615,17 +615,13 @@ namespace isobus
 			// Check all defined distance triggers to see if we need to send a value to the TC
 			for (auto &distanceTrigger : measurementDistanceIntervalCommands)
 			{
-				// Ensures bit-wise correctness and prevents potential overflow.
-				std::uint32_t lastValueTemp = static_cast<std::uint32_t>(distanceTrigger.lastValue);
-				std::uint32_t processDataValueTemp = static_cast<std::uint32_t>(distanceTrigger.processDataValue);
+				const auto lastDistance = static_cast<std::uint32_t>(distanceTrigger.lastValue);
+				const std::uint32_t distanceDriven = totalMachineDistance - lastDistance; // Also right when the distance wraps
+				const bool movedBack = (totalMachineDistance < lastDistance) && (distanceDriven > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
 
-				if (totalMachineDistance >= (lastValueTemp + processDataValueTemp))
+				if (!movedBack && (distanceDriven >= static_cast<std::uint32_t>(distanceTrigger.processDataValue)))
 				{
-					ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false, false };
-
-					requestData.elementNumber = distanceTrigger.elementNumber;
-					requestData.ddi = distanceTrigger.ddi;
-					queuedValueRequests.push_back(requestData);
+					distanceTrigger.initialValuePending = true;
 					distanceTrigger.lastValue = static_cast<std::int32_t>(totalMachineDistance);
 				}
 			}
@@ -1343,16 +1339,9 @@ namespace isobus
 			{
 				measurements->push_back(info);
 
-				if (ProcessDataCommands::MeasurementDistanceInterval == command)
+				if (isFromTC && (ProcessDataCommands::MeasurementDistanceInterval == command))
 				{
-					if (isFromTC)
-					{
-						measurements->back().lastValue = static_cast<std::int32_t>(totalMachineDistance);
-					}
-					if (info.initialValuePending)
-					{
-						queuedValueRequests.push_back(info);
-					}
+					measurements->back().lastValue = static_cast<std::int32_t>(totalMachineDistance);
 				}
 			}
 		}
@@ -1434,7 +1423,7 @@ namespace isobus
 
 		for (std::size_t i = 0; i < pool->size(); i++)
 		{
-			const auto object = pool->get_object_by_index(i);
+			const auto object = pool->get_object_by_index(static_cast<std::uint16_t>(i));
 
 			if (task_controller_object::ObjectTypes::DeviceElement == object->get_object_type())
 			{
@@ -1708,6 +1697,19 @@ namespace isobus
 		std::vector<ValueCommandCallbackInfo> commandCallbacks;
 		bool transmitSuccessful = true;
 		ProcessDataCallbackInfo currentRequest = { 0, 0, 0, 0, false, false, false };
+
+		{
+			// Only queued now, so that stopping a measurement also drops the value it still had to send
+			LOCK_GUARD(Mutex, clientMutex);
+			for (auto &measurement : measurementDistanceIntervalCommands)
+			{
+				if (measurement.initialValuePending)
+				{
+					queuedValueRequests.push_back(measurement);
+					measurement.initialValuePending = false;
+				}
+			}
+		}
 
 		while (transmitSuccessful && pop_queued_command(clientMutex, queuedValueRequests, currentRequest, requestValueCallbacks, requestCallbacks))
 		{

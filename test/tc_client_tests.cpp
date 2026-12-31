@@ -2567,6 +2567,7 @@ protected:
 		                                                                 { 0x06, -1000, std::numeric_limits<std::int32_t>::max() },
 		                                                                 { 0x07, 1000, -std::numeric_limits<std::int32_t>::max() },
 		                                                                 { 0x08, 1, 0 } } };
+	static constexpr std::array<std::uint8_t, 4> TC_VERSIONS = { 0, 2, 3, 4 }; // 0 is also what the client has until the TC reports its version
 	static constexpr std::array<std::uint8_t, 4> WALKED_MEASUREMENTS = { 0x04, 0x06, 0x07, 0x08 }; // Time interval, minimum, maximum and change
 
 	class CallbackLogger : public CANStackLogger
@@ -3496,7 +3497,7 @@ TEST_F(TaskControllerClientConnectedTest, AStopValueLeavesTheOtherMeasurementsRu
 
 TEST_F(TaskControllerClientConnectedTest, MeasurementCommandsAreAcknowledged)
 {
-	for (const std::uint8_t version : { 3, 4 })
+	for (const std::uint8_t version : TC_VERSIONS)
 	{
 		receive_version(version);
 		connect();
@@ -3557,7 +3558,7 @@ TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalStartsAtTheCurrentDis
 	std::uint32_t distance = 1000;
 
 	client->add_request_value_callback(report_current_value, this);
-	for (const std::uint8_t version : { 3, 4 })
+	for (const std::uint8_t version : TC_VERSIONS)
 	{
 		const std::string label = "TC version " + std::to_string(version);
 
@@ -3574,6 +3575,54 @@ TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalStartsAtTheCurrentDis
 		receive_command(0x05, 0);
 		distance += 1000;
 	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalContinuesWhenTheDistanceWraps)
+{
+	const std::uint32_t distance = std::numeric_limits<std::uint32_t>::max() - 5;
+
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(distance);
+	connect();
+	receive_command(0x05, 100);
+	values_sent_for(0); // The first value
+
+	for (const std::uint32_t driven : { 1, 2, 99, 100, 101, 199, 200 })
+	{
+		client->set_distance(distance + driven);
+		EXPECT_EQ((0 == (driven % 100)) ? 1u : 0u, values_sent_for(0)) << "after " << driven << " mm";
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceThatGoesBackSendsNoValue)
+{
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(5000);
+	connect();
+	receive_command(0x05, 100);
+	values_sent_for(0); // The first value
+
+	for (const std::uint32_t distance : { 4999, 0, 5099, 5100 })
+	{
+		client->set_distance(distance);
+		EXPECT_EQ((5100 == distance) ? 1u : 0u, values_sent_for(0)) << "at " << distance << " mm";
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStoppedDistanceIntervalDropsItsWaitingValue)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x05, 10);
+	client->set_distance(10);
+	receive_command(0x05, 0);
+	EXPECT_EQ(0u, values_sent_for(5)) << "stop command";
+
+	receive_command(0x05, 10);
+	client->set_distance(20);
+	queue_status(0x00);
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(0u, values_sent_for(5)) << "task stopped";
 }
 
 TEST_F(TaskControllerClientConnectedTest, UnsupportedMeasurementsAreRefused)
@@ -3601,7 +3650,7 @@ TEST_F(TaskControllerClientConnectedTest, UnsupportedMeasurementsAreRefused)
 
 	client->configure(make_pool(0x8D, 4, 0), 1, 32, 32, true, false, true, false, true);
 	client->add_request_value_callback(report_current_value, this);
-	for (const std::uint8_t version : { 3, 4 })
+	for (const std::uint8_t version : TC_VERSIONS)
 	{
 		receive_version(version);
 		connect();

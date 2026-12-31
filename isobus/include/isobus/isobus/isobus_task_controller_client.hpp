@@ -524,7 +524,7 @@ namespace isobus
 			std::uint16_t ddi; ///< The DDI for the command
 			bool ackRequested; ///< Stores if the TC used the mux that also requires a PDACK
 			bool thresholdPassed; ///< Used when the structure is being used to track measurement command thresholds to know if the threshold has been passed
-			bool initialValuePending; ///< Used for measurements, true until the value at the start was sent
+			bool initialValuePending; ///< Used for measurements, true until the value at the start was sent. For a distance interval, true whenever a value is due
 		};
 
 		/// @brief The data callback passed to the network manger's send function for the transport layer messages
