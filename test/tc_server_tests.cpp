@@ -13,6 +13,7 @@
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool_helpers.hpp"
+#include "isobus/isobus/isobus_task_controller_client.hpp"
 #include "isobus/isobus/isobus_task_controller_server.hpp"
 #include "isobus/utility/system_timing.hpp"
 
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <thread>
 
 using namespace isobus;
 
@@ -2767,4 +2769,85 @@ TEST_F(TaskControllerServerConnectedTest, StatusNamesNoClientBeforeTheFirstComma
 	const auto frames = read_sent_frames();
 	ASSERT_EQ(1u, frames.size());
 	EXPECT_EQ(0x00, frames.front().data[5]);
+}
+
+class TaskControllerClientServerTest : public AgIsoStackTestFixture
+{
+protected:
+	void SetUp() override
+	{
+		AgIsoStackTestFixture::SetUp();
+		// Earlier tests leave their plugins assigned, and an assigned channel refuses a new one
+		CANHardwareInterface::set_number_of_can_channels(0);
+		CANHardwareInterface::set_number_of_can_channels(2);
+		CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>("tc_client_server"));
+		CANHardwareInterface::assign_can_channel_frame_handler(1, std::make_shared<VirtualCANPlugin>("tc_client_server"));
+		CANHardwareInterface::start(false);
+	}
+
+	void TearDown() override
+	{
+		AgIsoStackTestFixture::TearDown();
+		CANHardwareInterface::set_number_of_can_channels(0);
+	}
+
+	void wait_for_upload_results(std::size_t count, TaskControllerClient &client, DerivedTcServer &server)
+	{
+		constexpr std::uint32_t STEP_MS = 5;
+		constexpr std::uint32_t LIMIT_MS = 60000;
+
+		for (std::uint32_t elapsed = 0; (results.size() < count) && (elapsed < LIMIT_MS); elapsed += STEP_MS)
+		{
+			time_source.update_for_ms(STEP_MS);
+			client.update();
+			server.update();
+			// Each virtual channel receives on its own thread, which runs in real time
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+
+	std::vector<TaskControllerClient::ObjectPoolUploadResult> results;
+};
+
+TEST_F(TaskControllerClientServerTest, AClientLearnsHowTheServerAnswered)
+{
+	const auto clientECU = test_helpers::claim_internal_control_function(0x2A, 0, time_source);
+	const auto serverECU = test_helpers::claim_internal_control_function(0x2B, 1, time_source);
+	const std::vector<NAMEFilter> serverFilters = {
+		NAMEFilter(NAME::NAMEParameters::IdentityNumber, serverECU->get_NAME().get_identity_number()),
+		NAMEFilter(NAME::NAMEParameters::EcuInstance, serverECU->get_NAME().get_ecu_instance())
+	};
+	const auto serverPartner = CANNetworkManager::CANNetwork.create_partnered_control_function(0, serverFilters);
+
+	const auto pool = std::make_shared<DeviceDescriptorObjectPool>();
+	ASSERT_TRUE(pool->add_device("Sprayer", "1.0", "1", "label01", { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF }, {}, clientECU->get_NAME().get_full_name()));
+	ASSERT_TRUE(pool->add_device_element("Sprayer", 0, 0, task_controller_object::DeviceElementObject::Type::Device, 1));
+	ASSERT_TRUE(pool->add_device_process_data("Work state", 0x008D, NULL_OBJECT_ID, 0x01, 0x08, 2));
+
+	DerivedTcServer server(serverECU, 1, 1, 1, TaskControllerOptions());
+	// Without a language code the client waits six seconds for a language command that never comes
+	server.get_language_command_interface().set_language_code("en");
+	server.initialize();
+
+	TaskControllerClient client(serverPartner, clientECU, nullptr);
+	client.configure(pool, 1, 1, 1, false, false, false, false, false);
+	client.get_object_pool_upload_result_event_dispatcher().add_listener([this](const TaskControllerClient::ObjectPoolUploadResult &result) { results.push_back(result); });
+	client.initialize(false);
+
+	wait_for_upload_results(1, client, server);
+	ASSERT_EQ(1u, results.size());
+	EXPECT_EQ(TaskControllerClient::ObjectPoolUploadResult::Outcome::Activated, results.at(0).outcome);
+	EXPECT_TRUE(client.get_is_connected());
+
+	server.failActivations = true;
+	client.restart();
+
+	wait_for_upload_results(2, client, server);
+	ASSERT_EQ(2u, results.size());
+	EXPECT_EQ(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, results.at(1).outcome);
+	EXPECT_EQ(0x01, results.at(1).errorCodes);
+	EXPECT_EQ(0x02, results.at(1).objectPoolErrorCodes);
+	EXPECT_EQ(1234, results.at(1).parentObjectID);
+	EXPECT_EQ(789, results.at(1).faultyObjectID);
+	EXPECT_FALSE(client.get_is_connected());
 }
