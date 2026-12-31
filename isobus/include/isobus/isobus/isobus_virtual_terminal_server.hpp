@@ -18,6 +18,7 @@
 #include "isobus/utility/event_dispatcher.hpp"
 #include "isobus/utility/thread_synchronization.hpp"
 
+#include <atomic>
 #include <deque>
 #include <map>
 #include <string>
@@ -137,7 +138,8 @@ namespace isobus
 		/// @brief Checks if an object is shown on the active mask of a working set
 		/// @param[in] workingSet The working set that owns the object
 		/// @param[in] objectID The object to look for
-		/// @returns true if the object is drawn on the working set's active mask or its soft key mask, following object pointers and skipping hidden containers, otherwise false
+		/// @returns true if the object is drawn on the working set's active mask or its soft key mask, following object pointers and skipping hidden containers, otherwise false.
+		/// The other working sets are not known here, so an External Object Pointer counts as showing its default object
 		static bool is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
 
 		/// @brief Checks if a working set has locked a mask with the Lock/Unlock Mask command (ISO 11783-6:2018 F.46)
@@ -524,6 +526,29 @@ namespace isobus
 		/// @param[in] workingSet The working set that can become active
 		virtual void select_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
+		/// @brief Checks if an object is drawn when another object is drawn
+		/// @details Follows Object Pointers, visible Containers, and the shown item of lists and animations.
+		/// @param[in] workingSet The working set that owns the objects
+		/// @param[in] rootID The object to start at, like a mask
+		/// @param[in] objectID The object to look for
+		/// @returns True if the object is drawn, otherwise false
+		static bool get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t objectID);
+
+		/// @brief Tells if an Animation object is visible, called from update() for each enabled Animation object with a refresh interval
+		/// @details The server only advances visible animations (ISO 11783-6:2018 B.25). By default an animation is visible when
+		/// the active mask of the active working set shows it. Override this if the application shows objects in other places too,
+		/// like a User-Layout Data Mask.
+		/// @param[in] workingSet The working set that owns the animation
+		/// @param[in] objectID The object ID of the animation
+		/// @returns True if the animation is visible, otherwise false
+		virtual bool get_is_animation_visible(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const;
+
+		/// @brief This function is called from update() when an Animation object has moved on to its next item
+		/// @details By default it raises a repaint event for the working set. Override it to redraw only the animation.
+		/// @param[in] workingSet The working set that owns the animation
+		/// @param[in] objectID The object ID of the animation
+		virtual void animation_advanced(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
+
 		/// @brief This function is called when the active working set asks the VT to activate another one (ISO 11783-6:2018 F.64)
 		/// @details The server has already checked the command: the working set has an object pool whose active mask is a Data Mask,
 		/// and no Alarm Mask is shown. The Working Set object may be one the operator can't select.
@@ -599,6 +624,44 @@ namespace isobus
 		/// thread that calls update() can hold, because update() waits for the parsing threads to end. See ~VirtualTerminalServer()
 		/// for the order to shut down in.
 		virtual void on_update_needed();
+
+		/// @brief An object of another working set that an External Object Pointer shows
+		struct ExternalObject
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the object. Its pool gives all attributes, and it gets all messages about the object
+			std::shared_ptr<VTObject> object; ///< The object, after the Object Pointers that follow directly
+			std::uint16_t definitionObjectID = NULL_OBJECT_ID; ///< The External Object Definition that allows it, sent as the parent object ID in messages about the object
+		};
+
+		/// @brief Finds the object an External Object Pointer shows (ISO 11783-6:2018 4.6.11.6)
+		/// @details If there is none, the pointer shows its default object, which is in its own object pool. The result can change with
+		/// every command to either working set and when one of them disconnects, so look it up each time the object is drawn.
+		/// The repaint event names the working set that sent the command: also redraw a mask that shows objects of that working set.
+		/// Call this from the thread that calls update(), or hold the object tree locks of the working sets passed to it
+		/// (VirtualTerminalServerManagedWorkingSet::lock_object_tree()).
+		/// @param[in] workingSet The working set that owns the pointer
+		/// @param[in] pointer The External Object Pointer
+		/// @param[in] parentType The type of the object that holds the pointer. A Soft Key Mask and a Key Group show only Keys, other parents no Keys
+		/// @param[in] workingSets The working sets to search
+		/// @param[out] externalObject The object, unchanged if there is none
+		/// @returns True if the reference is valid
+		static bool get_external_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                                const ExternalObjectPointer &pointer,
+		                                VirtualTerminalObjectType parentType,
+		                                const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets,
+		                                ExternalObject &externalObject);
+
+		/// @brief Finds the object an External Object Pointer shows, searching all working sets of this server
+		/// @details Only for the thread that calls update(), as it reads the list of working sets
+		/// @param[in] workingSet The working set that owns the pointer
+		/// @param[in] pointer The External Object Pointer
+		/// @param[in] parentType The type of the object that holds the pointer
+		/// @param[out] externalObject The object, unchanged if there is none
+		/// @returns True if the reference is valid
+		bool get_external_object(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                         const ExternalObjectPointer &pointer,
+		                         VirtualTerminalObjectType parentType,
+		                         ExternalObject &externalObject) const;
 
 		//-------------- Callbacks/Event driven interface ---------------------
 
@@ -735,6 +798,32 @@ namespace isobus
 		/// @brief Returns the event dispatcher for auxiliary assignment events, called from update()
 		/// @returns The event dispatcher for auxiliary assignment events
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> &get_on_auxiliary_assignment_event_dispatcher();
+
+		/// @brief The status of an Auxiliary Input, as sent to the VT in learn mode
+		struct AuxiliaryInputStatus
+		{
+			std::shared_ptr<VirtualTerminalServerManagedWorkingSet> inputWorkingSet; ///< The working set of the input
+			std::uint16_t inputObjectID = NULL_OBJECT_ID; ///< The Auxiliary Input object ID
+			std::uint16_t value1 = 0; ///< Value 1, its meaning depends on the function type
+			std::uint16_t value2 = 0; ///< Value 2, its meaning depends on the function type
+			bool isActivated = false; ///< True if the operator activated the input
+			bool isLocked = false; ///< True if the input is locked (VT 6+)
+			bool isInteractionDetectedWhileLocked = false; ///< True if operated while locked (VT 6+)
+		};
+
+		/// @brief Turns the auxiliary controls learn mode on or off
+		/// @details Only turn it on while the assignment screen is shown. It can be called from any thread,
+		/// update() then sends the VT Status message.
+		/// @param[in] active True to turn learn mode on, false to turn it off
+		void set_auxiliary_learn_mode(bool active);
+
+		/// @brief Returns if the auxiliary controls learn mode is on
+		/// @returns True if learn mode is on
+		bool get_auxiliary_learn_mode() const;
+
+		/// @brief Returns the event dispatcher for learn mode input statuses, called from update()
+		/// @returns The event dispatcher for auxiliary input status events
+		EventDispatcher<AuxiliaryInputStatus> &get_on_auxiliary_input_status_event_dispatcher();
 
 		//----------------- Other Server Settings -----------------------------
 
@@ -1449,6 +1538,12 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_auxiliary_input_status_enable_command(std::uint16_t inputObjectID, bool enable, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends an Auxiliary Capabilities response
+		/// @param[in] requestType 0 for input units, 1 for function units, others list none
+		/// @param[in] destination The control function that sent the request
+		/// @returns True if the message was sent, otherwise false
+		bool send_auxiliary_capabilities_response(std::uint8_t requestType, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends a response to the select input object command
 		/// @param[in] objectID The object ID for the object
 		/// @param[in] errorBitfield An error bitfield
@@ -1588,6 +1683,9 @@ namespace isobus
 		/// @returns The current content
 		StatusContent get_status_content() const;
 
+		/// @brief Reads the masks and the learn mode that the next VT Status message reports
+		void update_reported_status();
+
 		/// @brief Stores the content and the time of the VT Status message that was just sent
 		void remember_sent_status();
 
@@ -1712,8 +1810,26 @@ namespace isobus
 		/// @param[in] objectId The object returned by abort_input(), nothing runs for NULL_OBJECT_ID
 		void process_esc_macros(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectId);
 
-		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown on the active mask,
-		/// or replaced by the pool parse that just finished
+		/// @brief Checks if the active mask of a working set shows an object, which can belong to another working set
+		/// @param[in] maskOwner The working set whose active mask is searched
+		/// @param[in] objectOwner The working set that owns the object
+		/// @param[in] objectID The object to look for
+		/// @param[in] workingSets The working sets that External Object Pointers can reference
+		/// @returns true if the object is drawn on the active mask or its soft key mask, otherwise false
+		static bool is_shown_on_active_mask_of(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &maskOwner,
+		                                       const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &objectOwner,
+		                                       std::uint16_t objectID,
+		                                       const std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> &workingSets);
+
+		/// @brief Checks if an object is shown on the active mask of its working set, or on that of the active working set
+		/// through an External Object Pointer (ISO 11783-6:2018 B.24)
+		/// @param[in] workingSet The working set that owns the object
+		/// @param[in] objectID The object to look for
+		/// @returns true if the object is shown, otherwise false
+		bool is_object_shown(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t objectID) const;
+
+		/// @brief Calls notify_focus_lost() if the object open for input, or else the focused object, is gone, no longer shown,
+		/// or replaced by the pool parse that just finished. For the active working set also for the objects of others its mask showed.
 		/// @param[in] workingSet The working set to check
 		/// @param[in] poolWasParsed True right after a pool parse, so that an object the parse replaced counts as removed
 		void notify_focus_lost_if_removed(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool poolWasParsed = false);
@@ -1726,6 +1842,33 @@ namespace isobus
 			std::uint16_t timeout_ms; ///< The lock timeout from the command, 0 for none
 			std::uint32_t lockTimestamp_ms; ///< When the lock started
 		};
+
+		/// @brief The timer of an Animation object
+		struct AnimationTimer
+		{
+			std::weak_ptr<VirtualTerminalServerManagedWorkingSet> workingSet; ///< The working set that owns the animation
+			std::weak_ptr<Animation> animation; ///< The animation, expired when the pool was deleted or the object replaced
+			std::uint32_t stepTimestamp_ms; ///< When the current refresh interval started
+			std::uint32_t visibilityTimestamp_ms; ///< When the animation was last looked for on the mask
+			bool running; ///< False while the timer is suspended, the interval starts again when the animation can run
+			bool isRestarted; ///< The interval was started by a command, so the next update checks if the animation is visible
+		};
+
+		/// @brief Sets up the timers of the Animation objects of a working set after its pool was parsed
+		/// @param[in] workingSet The working set
+		void collect_animations(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
+
+		/// @brief Starts the refresh interval of an animation again
+		/// @param[in] animation The animation
+		void restart_animation_timer(const std::shared_ptr<Animation> &animation);
+
+		/// @brief Advances the visible animations whose refresh interval has expired
+		void advance_animations();
+
+		static constexpr std::uint32_t ANIMATION_VISIBILITY_INTERVAL_MS = 100; ///< How often an animation is checked for being visible
+		static constexpr std::uint32_t ANIMATION_CHECK_INTERVAL_MS = 20; ///< The shortest time between two checks of the animations
+		std::vector<AnimationTimer> animationTimers; ///< The timers of the Animation objects of all working sets
+		std::uint32_t animationCheckTimestamp_ms = 0; ///< When the animations were last checked
 
 		/// @brief Answers a Select Active Working Set command and activates the working set (ISO 11783-6:2018 F.64 and F.65)
 		/// @param[in] message The command
@@ -1855,6 +1998,11 @@ namespace isobus
 		/// @param[in] message The response
 		/// @param[in] workingSet The working set that sent it
 		void process_auxiliary_input_status_enable_response(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Handles an Auxiliary Input Type 2 Status message sent to the VT in learn mode
+		/// @param[in] message The status message
+		/// @param[in] workingSet The working set that sent it
+		void process_auxiliary_input_status_message(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
 
 		/// @brief Sends due auxiliary commands, handles timeouts and reports events. Called from update().
 		void update_auxiliary_assignments();
@@ -2060,6 +2208,10 @@ namespace isobus
 		/// @param[in] workingSet The working set whose object pool was parsed
 		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
 
+		/// @brief Puts the external object references of an object pool into the reset state, after it was loaded from non-volatile memory (ISO 11783-6:2018 4.6.11.6)
+		/// @param[in] workingSet The working set
+		static void reset_external_references(VirtualTerminalServerManagedWorkingSet &workingSet);
+
 		/// @brief Stops managing a working set whose master shut down unexpectedly (ISO 11783-6 4.6.9),
 		/// and queues it for report_shut_down_working_sets()
 		/// @param[in] workingSet The working set to stop managing
@@ -2171,6 +2323,9 @@ namespace isobus
 		mutable Mutex auxiliaryAssignmentMutex; ///< Protects the auxiliary assignment state
 		bool auxiliaryAssignmentsHandledByApplication = false; ///< True if the application makes the auxiliary assignments itself
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events
+		EventDispatcher<AuxiliaryInputStatus> onAuxiliaryInputStatusEventDispatcher; ///< Event dispatcher for learn mode input statuses
+		std::atomic<bool> isAuxiliaryLearnModeActive = { false }; ///< True while the auxiliary controls learn mode is on
+		bool isAuxiliaryLearnModeReported = false; ///< The learn mode that the next VT Status message reports, only used on the thread that calls update()
 		std::vector<MaskLock> maskLocks; ///< The mask locks, at most one per working set
 
 		/// @brief A received message and the time it arrived

@@ -427,6 +427,28 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::Animation:
+			{
+				const auto &animation = static_cast<const Animation &>(object);
+				set_record_value(record, recordLength, 3, 2, animation.get_width());
+				set_record_value(record, recordLength, 5, 2, animation.get_height());
+				set_record_value(record, recordLength, 7, 2, animation.get_refresh_interval());
+				set_record_value(record, recordLength, 9, 1, animation.get_value());
+				set_record_value(record, recordLength, 10, 1, animation.get_enabled());
+				set_record_value(record, recordLength, 11, 1, animation.get_first_child_index());
+				set_record_value(record, recordLength, 12, 1, animation.get_last_child_index());
+				set_record_value(record, recordLength, 13, 1, animation.get_default_child_index());
+				set_record_value(record, recordLength, 14, 1, animation.get_options());
+				if (record[15] == animation.get_number_children())
+				{
+					for (std::uint16_t i = 0; i < animation.get_number_children(); i++)
+					{
+						set_record_value(record, recordLength, 17U + (6U * i), 2, animation.get_child_id(i));
+					}
+				}
+			}
+			break;
+
 			case VirtualTerminalObjectType::OutputLine:
 			{
 				const auto &outputLine = static_cast<const OutputLine &>(object);
@@ -595,6 +617,41 @@ namespace isobus
 			}
 			break;
 
+			case VirtualTerminalObjectType::ExternalObjectDefinition:
+			{
+				const auto &definition = static_cast<const ExternalObjectDefinition &>(object);
+				const auto &objectIDs = definition.get_object_ids();
+				set_record_attribute(record, recordLength, 3, 1, definition, ExternalObjectDefinition::AttributeName::Options);
+				set_record_attribute(record, recordLength, 4, 4, definition, ExternalObjectDefinition::AttributeName::NAME0);
+				set_record_attribute(record, recordLength, 8, 4, definition, ExternalObjectDefinition::AttributeName::NAME1);
+				if (record[12] == objectIDs.size())
+				{
+					for (std::uint32_t i = 0; i < objectIDs.size(); i++)
+					{
+						set_record_value(record, recordLength, 13U + (2U * i), 2, objectIDs[i]);
+					}
+				}
+			}
+			break;
+
+			case VirtualTerminalObjectType::ExternalReferenceNAME:
+			{
+				const auto &reference = static_cast<const ExternalReferenceNAME &>(object);
+				set_record_attribute(record, recordLength, 3, 1, reference, ExternalReferenceNAME::AttributeName::Options);
+				set_record_attribute(record, recordLength, 4, 4, reference, ExternalReferenceNAME::AttributeName::NAME0);
+				set_record_attribute(record, recordLength, 8, 4, reference, ExternalReferenceNAME::AttributeName::NAME1);
+			}
+			break;
+
+			case VirtualTerminalObjectType::ExternalObjectPointer:
+			{
+				const auto &pointer = static_cast<const ExternalObjectPointer &>(object);
+				set_record_value(record, recordLength, 3, 2, pointer.get_default_object_id());
+				set_record_value(record, recordLength, 5, 2, pointer.get_external_reference_name_id());
+				set_record_value(record, recordLength, 7, 2, pointer.get_external_object_id());
+			}
+			break;
+
 			case VirtualTerminalObjectType::WorkingSetSpecialControls:
 			{
 				set_record_value(record, recordLength, 5, 2, static_cast<const WorkingSetSpecialControlsObject &>(object).get_colour_map_object_id());
@@ -721,6 +778,28 @@ namespace isobus
 		return vtObjectTree;
 	}
 
+	bool VirtualTerminalWorkingSetBase::check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType, bool isPoolActive)
+	{
+		const bool isSameType = (existingType == newType);
+		const bool isWorkingSet = (VirtualTerminalObjectType::WorkingSet == existingType) || (VirtualTerminalObjectType::WorkingSet == newType);
+		const bool isObjectPointer = (VirtualTerminalObjectType::ObjectPointer == existingType) || (VirtualTerminalObjectType::ObjectPointer == newType);
+
+		// During an upload the later object replaces the earlier one (ISO 11783-6:2018 C.2.1). At run-time the types shall be
+		// the same (4.6.10.3), and the Object Pointer is a deliberate exception, as some ECUs blank objects with it.
+		// The server reads the object with the Working Set's ID as the Working Set, so that one never changes its type.
+		const bool retVal = isSameType || ((!isWorkingSet) && ((!isPoolActive) || isObjectPointer));
+
+		if (!retVal)
+		{
+			LOG_ERROR("[WS]: Object %u of type %u can't be replaced by an object of type %u", objectID, static_cast<std::uint8_t>(existingType), static_cast<std::uint8_t>(newType));
+		}
+		else if (!isSameType)
+		{
+			LOG_WARNING("[WS]: Object %u of type %u is replaced by an object of type %u", objectID, static_cast<std::uint8_t>(existingType), static_cast<std::uint8_t>(newType));
+		}
+		return retVal;
+	}
+
 	bool VirtualTerminalWorkingSetBase::add_or_replace_object(std::shared_ptr<VTObject> objectToAdd)
 	{
 		bool retVal = false;
@@ -729,18 +808,12 @@ namespace isobus
 		{
 			const auto existingObject = vtObjectTree.find(objectToAdd->get_id());
 
-			// A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3). Objects refer to each other by ID,
-			// and the server reads the object with the Working Set's ID as the Working Set
 			if ((vtObjectTree.end() == existingObject) ||
 			    (nullptr == existingObject->second) ||
-			    (existingObject->second->get_object_type() == objectToAdd->get_object_type()))
+			    check_object_replacement(objectToAdd->get_id(), existingObject->second->get_object_type(), objectToAdd->get_object_type(), false))
 			{
 				vtObjectTree[objectToAdd->get_id()] = objectToAdd;
 				retVal = true;
-			}
-			else
-			{
-				LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", objectToAdd->get_id());
 			}
 		}
 		return retVal;
@@ -2073,7 +2146,50 @@ namespace isobus
 
 				case VirtualTerminalObjectType::Animation:
 				{
-					LOG_ERROR("[WS]: Animation not supported yet (todo)");
+					auto tempObject = std::make_shared<Animation>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_width(get_little_endian_uint16(iopData, 3));
+						tempObject->set_height(get_little_endian_uint16(iopData, 5));
+						tempObject->set_refresh_interval(get_little_endian_uint16(iopData, 7));
+						tempObject->set_value(iopData[9]);
+						tempObject->set_enabled(0 != iopData[10]);
+						tempObject->set_first_child_index(iopData[11]);
+						tempObject->set_last_child_index(iopData[12]);
+						tempObject->set_default_child_index(iopData[13]);
+						tempObject->set_options(iopData[14]);
+
+						const std::uint8_t numberOfItems = iopData[15];
+						const std::uint8_t numberOfMacrosToFollow = iopData[16];
+						iopData += 17;
+						iopLength -= 17;
+
+						if (iopLength >= (6U * numberOfItems))
+						{
+							for (std::uint_fast8_t i = 0; i < numberOfItems; i++)
+							{
+								tempObject->add_child(get_little_endian_uint16(iopData, 0), get_little_endian_int16(iopData, 2), get_little_endian_int16(iopData, 4));
+								iopLength -= 6;
+								iopData += 6;
+							}
+							retVal = parse_object_macro_reference(tempObject, numberOfMacrosToFollow, iopData, iopLength);
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse children for animation object " + isobus::to_string(static_cast<int>(decodedID)));
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse animation object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
@@ -2726,19 +2842,92 @@ namespace isobus
 
 				case VirtualTerminalObjectType::ExternalObjectDefinition:
 				{
-					LOG_ERROR("[WS]: External object definition not supported yet (todo)");
+					auto tempObject = std::make_shared<ExternalObjectDefinition>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_enabled(0 != (iopData[3] & 0x01));
+						tempObject->set_name(get_little_endian_uint32(iopData, 4) | (static_cast<std::uint64_t>(get_little_endian_uint32(iopData, 8)) << 32));
+						const std::uint8_t numberOfObjects = iopData[12];
+						iopData += 13;
+						iopLength -= 13;
+
+						if (iopLength >= (2U * numberOfObjects))
+						{
+							for (std::uint_fast8_t i = 0; i < numberOfObjects; i++)
+							{
+								tempObject->add_object_id(get_little_endian_uint16(iopData, 0));
+								iopData += 2;
+								iopLength -= 2;
+							}
+							retVal = true;
+						}
+						else
+						{
+							LOG_ERROR("[WS]: Not enough IOP data to parse the objects of external object definition " + isobus::to_string(static_cast<int>(decodedID)));
+						}
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse external object definition object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
 				case VirtualTerminalObjectType::ExternalReferenceNAME:
 				{
-					LOG_ERROR("[WS]: External reference name not supported yet (todo)");
+					auto tempObject = std::make_shared<ExternalReferenceNAME>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_enabled(0 != (iopData[3] & 0x01));
+						tempObject->set_name(get_little_endian_uint32(iopData, 4) | (static_cast<std::uint64_t>(get_little_endian_uint32(iopData, 8)) << 32));
+						iopData += 12;
+						iopLength -= 12;
+						retVal = true;
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse external reference NAME object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
 				case VirtualTerminalObjectType::ExternalObjectPointer:
 				{
-					LOG_ERROR("[WS]: External object pointer not supported yet (todo)");
+					auto tempObject = std::make_shared<ExternalObjectPointer>();
+
+					if (iopLength >= tempObject->get_minumum_object_length())
+					{
+						tempObject->set_id(decodedID);
+						tempObject->set_default_object_id(get_little_endian_uint16(iopData, 3));
+						tempObject->set_external_reference_name_id(get_little_endian_uint16(iopData, 5));
+						tempObject->set_external_object_id(get_little_endian_uint16(iopData, 7));
+						iopData += 9;
+						iopLength -= 9;
+						retVal = true;
+					}
+					else
+					{
+						LOG_ERROR("[WS]: Not enough IOP data to parse external object pointer object");
+					}
+
+					if (retVal)
+					{
+						retVal = add_or_replace_object(tempObject);
+					}
 				}
 				break;
 
