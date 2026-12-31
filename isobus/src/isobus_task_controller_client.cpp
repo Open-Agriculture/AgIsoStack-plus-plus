@@ -757,7 +757,8 @@ namespace isobus
 				shouldReuploadAfterDDOPDeletion = false;
 				reportedDDOPVersion = 0;
 
-				if (get_was_ddop_supplied())
+				// A client that has stopped waits here, the only state in which configure() takes another pool
+				if ((!shouldTerminate) && get_was_ddop_supplied())
 				{
 					set_state(StateMachineState::WaitForStartUpDelay);
 				}

@@ -3819,6 +3819,27 @@ TEST_F(TaskControllerClientConnectedTest, ReportsAPoolThatCannotBeSerialized)
 	EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state());
 }
 
+TEST_F(TaskControllerClientConnectedTest, AStoppedClientTakesACorrectedPool)
+{
+	const auto correctedPool = make_binary_pool(0x01);
+
+	record_upload_results();
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	queue_message({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	client->update();
+	time_source.simulate_delay_ms(6001); // Over the start up delay
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "refused pool", 0x01, 0x02, 1234, 789);
+
+	client->configure(correctedPool, 1, 32, 32, true, false, true, false, true);
+	client->initialize(false);
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+	expect_whole_upload_of(*correctedPool, "corrected pool");
+}
+
 TEST_F(TaskControllerClientConnectedTest, IgnoresAnswersInTheWrongState)
 {
 	record_upload_results();
