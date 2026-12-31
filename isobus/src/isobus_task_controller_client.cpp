@@ -1335,6 +1335,11 @@ namespace isobus
 		{
 			LOCK_GUARD(Mutex, clientMutex);
 			measurements->remove(info);
+			if (ProcessDataCommands::MeasurementDistanceInterval == command)
+			{
+				// A value that could not be sent waits here, only those of a distance interval are marked as pending
+				queuedValueRequests.remove_if([&info](const ProcessDataCallbackInfo &request) { return request.initialValuePending && (request == info); });
+			}
 			if (stopValue != info.processDataValue)
 			{
 				measurements->push_back(info);
@@ -1354,6 +1359,24 @@ namespace isobus
 		          static_cast<int>(info.processDataValue));
 	}
 
+	void TaskControllerClient::send_or_queue_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes)
+	{
+		bool othersWaiting = false;
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			othersWaiting = !pendingAcknowledgements.empty();
+		}
+
+		if (othersWaiting || !send_pdack(elementNumber, ddi, command, errorCodes))
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			if (StateMachineState::Connected == currentState)
+			{
+				pendingAcknowledgements.push_back({ elementNumber, ddi, command, errorCodes });
+			}
+		}
+	}
+
 	void TaskControllerClient::process_measurement_command(ProcessDataCommands command, ProcessDataCallbackInfo &info)
 	{
 		if (StateMachineState::Connected != currentState)
@@ -1366,7 +1389,7 @@ namespace isobus
 
 		if (isVersion4 || (0 != errorCodes))
 		{
-			send_pdack(info.elementNumber, info.ddi, command, errorCodes);
+			send_or_queue_pdack(info.elementNumber, info.ddi, command, errorCodes);
 		}
 
 		if (0 == errorCodes)
@@ -1485,6 +1508,7 @@ namespace isobus
 	{
 		queuedValueRequests.clear();
 		queuedValueCommands.clear();
+		pendingAcknowledgements.clear();
 		measurementDistanceIntervalCommands.clear();
 	}
 
@@ -1497,6 +1521,7 @@ namespace isobus
 
 		LOCK_GUARD(Mutex, clientMutex);
 		measurementDistanceIntervalCommands.clear();
+		queuedValueRequests.remove_if([](const ProcessDataCallbackInfo &request) { return request.initialValuePending; });
 	}
 
 	CANDataSpan TaskControllerClient::get_binary_ddop() const
@@ -1725,9 +1750,28 @@ namespace isobus
 		bool transmitSuccessful = true;
 		ProcessDataCallbackInfo currentRequest = { 0, 0, 0, 0, false, false, false };
 
+		std::list<PendingAcknowledgement> waitingAcknowledgements;
 		{
-			// Only queued now, so that stopping a measurement also drops the value it still had to send
 			LOCK_GUARD(Mutex, clientMutex);
+			waitingAcknowledgements.swap(pendingAcknowledgements);
+		}
+
+		for (const auto &pending : waitingAcknowledgements)
+		{
+			if (StateMachineState::Connected == currentState)
+			{
+				send_or_queue_pdack(pending.elementNumber, pending.ddi, pending.command, pending.errorCodes);
+			}
+		}
+
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			if (!pendingAcknowledgements.empty())
+			{
+				return;
+			}
+
+			// Only queued now, so that stopping a measurement also drops the value it still had to send
 			for (auto &measurement : measurementDistanceIntervalCommands)
 			{
 				if (measurement.initialValuePending)
@@ -1751,7 +1795,16 @@ namespace isobus
 				}
 				else if (currentRequest.ackRequested)
 				{
-					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, currentRequest));
+					send_or_queue_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, currentRequest));
+				}
+			}
+
+			if (!transmitSuccessful)
+			{
+				LOCK_GUARD(Mutex, clientMutex);
+				if (StateMachineState::Connected == currentState)
+				{
+					queuedValueRequests.push_front(currentRequest);
 				}
 			}
 		}
@@ -1771,7 +1824,7 @@ namespace isobus
 			if ((StateMachineState::Connected == currentState) && (currentRequest.ackRequested || !accepted))
 			{
 				const ProcessDataCommands command = currentRequest.ackRequested ? ProcessDataCommands::SetValueAndAcknowledge : ProcessDataCommands::Value;
-				transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, command, accepted ? 0 : get_value_error_codes(command, currentRequest));
+				send_or_queue_pdack(currentRequest.elementNumber, currentRequest.ddi, command, accepted ? 0 : get_value_error_codes(command, currentRequest));
 			}
 		}
 	}
@@ -2481,7 +2534,7 @@ namespace isobus
 
 							if (parentTC->get_is_connected())
 							{
-								parentTC->send_pdack(elementNumber, ddi, static_cast<ProcessDataCommands>(messageData[0] & 0x0F), static_cast<std::uint8_t>(ProcessDataErrorCodes::CommandNotSupported));
+								parentTC->send_or_queue_pdack(elementNumber, ddi, static_cast<ProcessDataCommands>(messageData[0] & 0x0F), static_cast<std::uint8_t>(ProcessDataErrorCodes::CommandNotSupported));
 							}
 						}
 						break;

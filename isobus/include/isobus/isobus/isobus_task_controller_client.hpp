@@ -124,6 +124,7 @@ namespace isobus
 
 		/// @brief A callback for handling a value request command from the TC.
 		/// Return `false` if you don't supply this value. If no callback does, a TC that asked for it is told that the value isn't supported.
+		/// It can be called again for the same request, if the answer could not be sent.
 		using RequestValueCommandCallback = bool (*)(std::uint16_t elementNumber,
 		                                             std::uint16_t DDI,
 		                                             std::int32_t &processVariableValue,
@@ -552,6 +553,13 @@ namespace isobus
 		/// @param[in] isFromTC If the TC sent the command. A distance interval then starts at the current distance.
 		void set_measurement(ProcessDataCommands command, const ProcessDataCallbackInfo &info, bool isFromTC = false);
 
+		/// @brief Sends a PDACK, or queues it for the next update() if it can't be sent or if others are already waiting
+		/// @param[in] elementNumber The element number being acked
+		/// @param[in] ddi The DDI being acked
+		/// @param[in] command The command of the message being acknowledged
+		/// @param[in] errorCodes The process data error codes of the acknowledgement, 0 for no error
+		void send_or_queue_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes);
+
 		/// @brief Acknowledges a measurement command from the TC, and applies it unless it is refused
 		/// @param[in] command The measurement command
 		/// @param[in,out] info The element, DDI and value of the command
@@ -576,7 +584,7 @@ namespace isobus
 		/// @returns The process data, or nullptr if it wasn't found or the pool can't be searched
 		std::shared_ptr<task_controller_object::DeviceProcessDataObject> find_process_data(std::uint16_t elementNumber, std::uint16_t ddi, std::uint8_t &errorCodes) const;
 
-		/// @brief Clears the queued requests and commands and the distance measurements. Called with `clientMutex` held.
+		/// @brief Clears the queued requests and commands, the waiting acknowledgements and the distance measurements. Called with `clientMutex` held.
 		void clear_queues();
 
 		/// @brief Clears all measurements the TC asked for. Only called by update(), which walks them without a lock.
@@ -831,6 +839,15 @@ namespace isobus
 			void *parent; ///< The parent pointer, generic context value
 		};
 
+		/// @brief A PDACK that could not be sent yet
+		struct PendingAcknowledgement
+		{
+			std::uint16_t elementNumber; ///< The element number being acked
+			std::uint16_t ddi; ///< The DDI being acked
+			ProcessDataCommands command; ///< The command of the message being acknowledged
+			std::uint8_t errorCodes; ///< The process data error codes, 0 for no error
+		};
+
 		/// @brief A received message and the time it arrived
 		struct QueuedMessage
 		{
@@ -877,12 +894,13 @@ namespace isobus
 		EventDispatcher<ObjectPoolUploadResult> objectPoolUploadResultEventDispatcher; ///< Reports how an attempt to upload the object pool ended
 		std::list<ProcessDataCallbackInfo> queuedValueRequests; ///< A list of queued value requests that will be processed on the next update
 		std::list<ProcessDataCallbackInfo> queuedValueCommands; ///< A list of queued value commands that will be processed on the next update
+		std::list<PendingAcknowledgement> pendingAcknowledgements; ///< PDACKs that could not be sent, in the order to send them
 		std::list<ProcessDataCallbackInfo> measurementDistanceIntervalCommands; ///< A list of measurement commands that will be processed on a distance interval
 		std::list<ProcessDataCallbackInfo> measurementTimeIntervalCommands; ///< A list of measurement commands that will be processed on a time interval
 		std::list<ProcessDataCallbackInfo> measurementMinimumThresholdCommands; ///< A list of measurement commands that will be processed when the value rises above a threshold
 		std::list<ProcessDataCallbackInfo> measurementMaximumThresholdCommands; ///< A list of measurement commands that will be processed when the value drops below a threshold
 		std::list<ProcessDataCallbackInfo> measurementOnChangeThresholdCommands; ///< A list of measurement commands that will be processed when the value changes by the specified amount
-		mutable Mutex clientMutex; ///< Guards the callbacks, the pool, the queued requests and commands, the distance measurements and changes of the state. Never held while a callback runs, a line is logged or a message is sent.
+		mutable Mutex clientMutex; ///< Guards the callbacks, the pool, the queued requests and commands, the waiting acknowledgements, the distance measurements and changes of the state. Never held while a callback runs, a line is logged or a message is sent.
 		std::deque<QueuedMessage> rxMessageQueue; ///< Messages received on the CAN thread that update() has not processed yet
 		Mutex rxMessageQueueMutex; ///< Guards the queue, its size, its limit and the dropped count only
 		std::uint32_t rxMessageQueueSize_bytes = 0; ///< Bytes held by rxMessageQueue, counted as sizeof(QueuedMessage) plus the data length

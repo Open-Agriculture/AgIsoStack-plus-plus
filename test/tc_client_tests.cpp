@@ -2711,6 +2711,17 @@ protected:
 		return mixedChunks;
 	}
 
+	void fill_transmit_queue()
+	{
+		CANMessageFrame frame = {};
+		frame.identifier = 0x18FF00B1;
+		frame.isExtendedFrame = true;
+		frame.dataLength = 8;
+		while (CANHardwareInterface::transmit_can_frame(frame))
+		{
+		}
+	}
+
 	std::vector<CANMessageFrame> read_sent_frames()
 	{
 		std::vector<CANMessageFrame> frames;
@@ -2962,7 +2973,10 @@ protected:
 
 	static bool take_value(std::uint16_t, std::uint16_t, std::int32_t, void *parentPointer)
 	{
-		return static_cast<TaskControllerClientConnectedTest *>(parentPointer)->acceptsValues;
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->valueCommands++;
+		return fixture->acceptsValues;
 	}
 
 	static bool offer_minimum_threshold_of_100(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
@@ -3058,6 +3072,7 @@ protected:
 	std::int32_t currentValue = 0;
 	bool hasCurrentValue = true;
 	bool acceptsValues = true;
+	std::uint32_t valueCommands = 0;
 	std::atomic<std::uint32_t> valueRequests{ 0 };
 	std::shared_ptr<std::vector<std::uint8_t>> replacementPool;
 	CallbackLogger lineCounter;
@@ -3514,6 +3529,65 @@ TEST_F(TaskControllerClientConnectedTest, OwnRequestsAreNotRefused)
 	EXPECT_TRUE(sent_frames(0x0D).empty()) << "value changed and distance";
 }
 
+TEST_F(TaskControllerClientConnectedTest, AnAnswerWaitsForTheTransmitQueue)
+{
+	// Command, command of the answer: request value, set value and acknowledge, time interval
+	const std::vector<std::pair<std::uint8_t, std::uint8_t>> commandsAndAnswers = { { 0x02, 0x03 }, { 0x0A, 0x0D }, { 0x04, 0x0D } };
+
+	client->add_request_value_callback(count_requests, this);
+	client->add_value_command_callback(take_value, this);
+	receive_version(4);
+	for (const auto &commandAndAnswer : commandsAndAnswers)
+	{
+		const std::string label = "command " + std::to_string(commandAndAnswer.first);
+
+		connect();
+		queue_message({ static_cast<std::uint8_t>(0x40 | commandAndAnswer.first), 0x00, 0x03, 0x00, 0x64, 0x00, 0x00, 0x00 });
+		fill_transmit_queue();
+		client->update();
+		EXPECT_TRUE(sent_frames(commandAndAnswer.second).empty()) << label;
+		client->update();
+		EXPECT_EQ(1u, sent_frames(commandAndAnswer.second).size()) << label;
+		client->update();
+		EXPECT_TRUE(sent_frames(commandAndAnswer.second).empty()) << label;
+	}
+	EXPECT_EQ(1u, valueCommands);
+}
+
+TEST_F(TaskControllerClientConnectedTest, WaitingAcknowledgementsKeepTheirOrder)
+{
+	client->add_value_command_callback(take_value, this);
+	connect();
+	queue_message({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 });
+	queue_message({ 0x4A, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00 });
+	fill_transmit_queue();
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	EXPECT_EQ(2u, valueCommands);
+
+	client->update();
+	const auto acknowledgements = sent_frames(0x0D);
+	ASSERT_EQ(2u, acknowledgements.size());
+	EXPECT_EQ(0x03, acknowledgements[0].data[2]);
+	EXPECT_EQ(0x04, acknowledgements[1].data[2]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARestartDropsTheWaitingAnswers)
+{
+	client->add_value_command_callback(take_value, this);
+	connect();
+	queue_message({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 });
+	fill_transmit_queue();
+	client->update();
+	read_sent_frames();
+
+	client->restart();
+	client->update();
+	connect();
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+}
+
 TEST_F(TaskControllerClientConnectedTest, MinimumThresholdSendsWhenTheValueRisesAboveIt)
 {
 	client->add_request_value_callback(report_current_value, this);
@@ -3754,6 +3828,28 @@ TEST_F(TaskControllerClientConnectedTest, AStoppedDistanceIntervalDropsItsWaitin
 
 	receive_command(0x05, 10);
 	client->set_distance(20);
+	queue_status(0x00);
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(0u, values_sent_for(5)) << "task stopped";
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStoppedDistanceIntervalDropsAValueThatCouldNotBeSent)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x05, 10);
+	client->set_distance(10);
+	fill_transmit_queue();
+	client->update();
+	read_sent_frames();
+	receive_command(0x05, 0);
+	EXPECT_EQ(0u, values_sent_for(5)) << "stop command";
+
+	receive_command(0x05, 10);
+	client->set_distance(20);
+	fill_transmit_queue();
+	client->update();
+	read_sent_frames();
 	queue_status(0x00);
 	client->test_wrapper_process_rx_messages();
 	EXPECT_EQ(0u, values_sent_for(5)) << "task stopped";
