@@ -251,8 +251,8 @@ TEST_F(NMEA2000Test, PositionDeltaHighPrecisionRapidUpdateDataInterface)
 	EXPECT_FALSE(messageDataUnderTest.set_time_delta(7));
 
 	EXPECT_EQ(nullptr, messageDataUnderTest.get_control_function());
-	EXPECT_EQ(-5000 * 1E-6, messageDataUnderTest.get_latitude_delta());
-	EXPECT_EQ(-9000 * 1E-6, messageDataUnderTest.get_longitude_delta());
+	EXPECT_DOUBLE_EQ(-0.05 / 3600.0, messageDataUnderTest.get_latitude_delta());
+	EXPECT_DOUBLE_EQ(-0.09 / 3600.0, messageDataUnderTest.get_longitude_delta());
 	EXPECT_EQ(-5000, messageDataUnderTest.get_raw_latitude_delta());
 	EXPECT_EQ(-9000, messageDataUnderTest.get_raw_longitude_delta());
 	EXPECT_EQ(7, messageDataUnderTest.get_raw_time_delta());
@@ -287,6 +287,12 @@ TEST_F(NMEA2000Test, PositionDeltaHighPrecisionRapidUpdateDataInterface)
 		deltaLongitude |= static_cast<std::int32_t>(0xFF000000);
 	}
 	EXPECT_EQ(-9000, deltaLongitude);
+
+	// PGN 129027 encodes one arcsecond as 100000 counts.
+	messageDataUnderTest.set_latitude_delta(100000);
+	messageDataUnderTest.set_longitude_delta(-100000);
+	EXPECT_DOUBLE_EQ(1.0 / 3600.0, messageDataUnderTest.get_latitude_delta());
+	EXPECT_DOUBLE_EQ(-1.0 / 3600.0, messageDataUnderTest.get_longitude_delta());
 }
 
 TEST_F(NMEA2000Test, ReceivedPositionDeltasKeepTheirSign)
@@ -862,8 +868,8 @@ TEST_F(NMEA2000Test, NMEA2KInterface)
 		CANNetworkManager::CANNetwork.update();
 		auto delta = interfaceUnderTest.get_received_position_delta_high_precision_rapid_update_message(0);
 
-		EXPECT_NEAR(delta->get_latitude_delta(), 2E-6, 0.0001);
-		EXPECT_NEAR(delta->get_longitude_delta(), 2.3E-5, 0.0001);
+		EXPECT_DOUBLE_EQ(0.00002 / 3600.0, delta->get_latitude_delta());
+		EXPECT_DOUBLE_EQ(0.00023 / 3600.0, delta->get_longitude_delta());
 		EXPECT_NEAR(delta->get_time_delta(), 0.95, 0.001);
 	}
 

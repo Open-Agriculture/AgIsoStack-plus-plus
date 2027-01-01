@@ -395,29 +395,29 @@ namespace isobus
 			/// @returns True if the value that was set differed from the stored value, otherwise false
 			bool set_timestamp(std::uint32_t timestamp);
 
-			/// @brief Returns the latitude delta relative to our last position in 1x10E-16 degrees
-			/// @returns Latitude delta relative to our last position in 1x10E-16 degrees
+			/// @brief Returns the latitude delta relative to our last position in units of 0.00001 arcseconds
+			/// @returns Latitude delta relative to our last position in units of 0.00001 arcseconds
 			std::int32_t get_raw_latitude_delta() const;
 
 			/// @brief Returns the latitude delta relative to our last position in degrees
 			/// @returns Latitude delta relative to our last position in degrees
 			double get_latitude_delta() const;
 
-			/// @brief Sets the current latitude delta in units of 1x10E-16 degrees
-			/// @param[in] delta Latitude delta to set in units of 1x10E-16 degrees
+			/// @brief Sets the current latitude delta in units of 0.00001 arcseconds
+			/// @param[in] delta Latitude delta to set in units of 0.00001 arcseconds
 			/// @returns True if the value that was set differed from the stored value, otherwise false
 			bool set_latitude_delta(std::int32_t delta);
 
-			/// @brief Returns the longitude delta relative to our last position in 1x10E-16 degrees
-			/// @returns Longitude delta relative to our last position in 1x10E-16 degrees
+			/// @brief Returns the longitude delta relative to our last position in units of 0.00001 arcseconds
+			/// @returns Longitude delta relative to our last position in units of 0.00001 arcseconds
 			std::int32_t get_raw_longitude_delta() const;
 
 			/// @brief Returns the longitude delta relative to our last position in degrees
 			/// @returns Longitude delta relative to our last position in degrees
 			double get_longitude_delta() const;
 
-			/// @brief Sets the current longitude delta relative to our last position in 1x10E-16 degrees
-			/// @param[in] delta Longitude delta to set in units of 1x10E-16 degrees
+			/// @brief Sets the current longitude delta relative to our last position in units of 0.00001 arcseconds
+			/// @param[in] delta Longitude delta to set in units of 0.00001 arcseconds
 			/// @returns True if the value that was set differed from the stored value, otherwise false
 			bool set_longitude_delta(std::int32_t delta);
 
@@ -458,11 +458,12 @@ namespace isobus
 
 		private:
 			static constexpr std::uint32_t CYCLIC_MESSAGE_RATE_MS = 250; ///< The transmit interval for this message as specified in NMEA2000
+			static constexpr double COUNTS_PER_DEGREE = 3600.0 * 100000.0; ///< PGN 129027 encodes 100000 counts per arcsecond.
 
 			std::shared_ptr<ControlFunction> senderControlFunction; ///< The sender of the message data
 			std::uint32_t messageTimestamp_ms = 0; ///< A timestamp in milliseconds when this message was last sent or received
-			std::int32_t latitudeDelta = 0; ///< The latitude delta in 1x10E-16 degrees
-			std::int32_t longitudeDelta = 0; ///< The longitude delta in 1x10E-16 degrees
+			std::int32_t latitudeDelta = 0; ///< The latitude delta in units of 0.00001 arcseconds
+			std::int32_t longitudeDelta = 0; ///< The longitude delta in units of 0.00001 arcseconds
 			std::uint8_t sequenceID = 0; ///< The sequence identifier field is used to tie related PGNs together. In this case, ties back to GNSS Position Data sequence ID most likely.
 			std::uint8_t timeDelta = 0; ///< The time delta in 5x10e-3 seconds
 		};
