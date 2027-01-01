@@ -4477,6 +4477,7 @@ TEST_F(TaskControllerClientConnectedTest, AppCallsAndMessagesFromOtherThreads)
 			client->restart();
 			client->configure(pool, 1, 32, 32, true, false, true, false, true);
 			client->reupload_device_descriptor_object_pool(pool);
+			client->deactivate();
 			static_cast<void>(client->test_wrapper_get_state());
 			static_cast<void>(client->get_is_task_active());
 			static_cast<void>(client->get_connected_tc_version());
@@ -4667,4 +4668,143 @@ TEST_F(TaskControllerClientConnectedTest, ReportsTheUploadResultAgainAfterAReupl
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
 	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
 	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "re-upload", 0x01, 0x02, 1234, 789);
+}
+
+TEST_F(TaskControllerClientConnectedTest, DeactivateStaysDisconnectedWhateverTheAnswer)
+{
+	const std::array<std::uint8_t, 8> deactivate = { 0x81, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+
+	// Unanswered first (-1), so the later answers show that the client still receives after a timeout
+	for (const int errorByte : { -1, 0, 1 })
+	{
+		client->restart();
+		client->update();
+		EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state()) << errorByte;
+		connect();
+
+		EXPECT_TRUE(client->deactivate()) << errorByte;
+		EXPECT_FALSE(client->deactivate()) << errorByte;
+		client->update();
+		const auto frames = sent_frames(0x01);
+		ASSERT_EQ(1u, frames.size()) << errorByte;
+		EXPECT_TRUE(std::equal(deactivate.begin(), deactivate.end(), frames.front().data)) << errorByte;
+
+		if (errorByte < 0)
+		{
+			time_source.simulate_delay_ms(1994); // sent_frames() took 5 ms already
+			client->update();
+			EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForObjectPoolDeactivateResponse, client->test_wrapper_get_state());
+			time_source.simulate_delay_ms(1);
+		}
+		else
+		{
+			receive({ 0x91, static_cast<std::uint8_t>(errorByte), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		}
+
+		for (std::uint32_t i = 0; i < 3; i++)
+		{
+			client->update();
+			EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state()) << errorByte;
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, DeactivateWhileConnectingStaysDisconnected)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->update();
+
+	EXPECT_FALSE(client->deactivate());
+	client->update();
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+
+	client->restart();
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, DeactivateThatCannotBeSentKeepsTheClientRunning)
+{
+	connect();
+	EXPECT_TRUE(client->deactivate());
+
+	CANHardwareInterface::stop();
+	time_source.simulate_delay_ms(1999);
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::DeactivateObjectPool, client->test_wrapper_get_state());
+	time_source.simulate_delay_ms(1);
+	client->update();
+	CANHardwareInterface::start(false);
+
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+	EXPECT_FALSE(client->test_wrapper_get_termination_requested());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARestartWhileTheDeactivateTimesOutIsKept)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	EXPECT_TRUE(client->deactivate());
+
+	CallbackLogger logger;
+	logger.onLog = [this](const std::string &text) {
+		if (std::string::npos != text.find("Timeout sending object pool deactivate"))
+		{
+			client->restart();
+		}
+	};
+	CANHardwareInterface::stop();
+	time_source.simulate_delay_ms(2001);
+	CANStackLogger::set_can_stack_logger_sink(&logger);
+	client->update();
+	CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+	CANHardwareInterface::start(false);
+
+	EXPECT_FALSE(client->test_wrapper_get_termination_requested());
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, AReuploadThatCannotBeStartedReconnects)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(make_pool(0x01)));
+
+	CANHardwareInterface::stop();
+	time_source.simulate_delay_ms(2001);
+	client->update();
+	CANHardwareInterface::start(false);
+
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+	EXPECT_FALSE(client->test_wrapper_get_termination_requested());
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, DeactivateAfterTerminateDoesNothing)
+{
+	connect();
+	client->terminate();
+	EXPECT_FALSE(client->deactivate());
+}
+
+TEST_F(TaskControllerClientConnectedTest, InitializeEndsADeactivation)
+{
+	DerivedTestTCClient otherClient(partnerTC, internalECU);
+	otherClient.configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+
+	EXPECT_FALSE(otherClient.deactivate()); // Not initialized yet
+	otherClient.initialize(false);
+	otherClient.update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, otherClient.test_wrapper_get_state());
+
+	EXPECT_FALSE(otherClient.deactivate());
+	otherClient.terminate();
+	otherClient.initialize(false);
+	otherClient.update();
+	otherClient.update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, otherClient.test_wrapper_get_state());
 }
