@@ -194,6 +194,7 @@ public:
 	/// @param[in] DDI The ddi of the value in the element being requested
 	/// @param[in,out] value The value to report back to the TC client
 	/// @param[in] parentPointer A pointer to the class instance this callback is for
+	/// @returns true if the value is known, otherwise false
 	static bool request_value_command_callback(std::uint16_t elementNumber,
 	                                           std::uint16_t DDI,
 	                                           std::int32_t &value,
@@ -204,7 +205,7 @@ public:
 	/// @param[in] DDI The DDI being commanded for the specified element number
 	/// @param[in] processVariableValue The value being commanded
 	/// @param[in] parentPointer the pointer to the class instance the callback is for
-	/// @returns true
+	/// @returns true if the value was accepted, otherwise false
 	static bool value_command_callback(std::uint16_t elementNumber,
 	                                   std::uint16_t DDI,
 	                                   std::int32_t processVariableValue,
@@ -219,6 +220,8 @@ private:
 	std::uint32_t targetRate = 12000; ///< The target rate, default of 12k seeds per hectare
 	bool setpointWorkState = true; ///< The overall work state desired
 	bool isAutoMode = true; ///< Stores auto vs manual mode setting
+	std::int32_t totalTime = 0; ///< The task's total time, which the TC can set to continue counting from
+	std::int32_t totalArea = 0; ///< The task's total area, which the TC can set to continue counting from
 };
 
 #endif // SECTION_CONTROL_IMPLEMENT_SIM_HPP

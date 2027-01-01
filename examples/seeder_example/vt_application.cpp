@@ -185,7 +185,7 @@ void SeederVtApplication::handle_vt_key_events(const isobus::VirtualTerminalClie
 					update_section_objects(i);
 				}
 				TCClientInterface.on_value_changed_trigger(static_cast<std::uint16_t>(SectionControlImplementSimulator::ImplementDDOPElementNumbers::BoomElement),
-				                                           static_cast<std::uint16_t>(isobus::DataDescriptionIndex::RequestDefaultProcessData));
+				                                           static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SectionControlState));
 			}
 			break;
 

@@ -95,6 +95,7 @@ int main(int argc, char **argv)
 				TestTCClient->configure(myDDOP, 1, NUMBER_OF_SECTIONS_TO_CREATE, 1, true, false, true, false, true);
 				TestTCClient->add_request_value_callback(SectionControlImplementSimulator::request_value_command_callback, &rateController);
 				TestTCClient->add_value_command_callback(SectionControlImplementSimulator::value_command_callback, &rateController);
+				TestTCClient->add_default_process_data_requested_callback(SectionControlImplementSimulator::default_process_data_request_callback, &rateController);
 				TestTCClient->initialize(true);
 				tcClientStarted = true;
 			}

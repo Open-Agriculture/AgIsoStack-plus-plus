@@ -11,6 +11,7 @@
 
 #include "isobus/isobus/can_NAME.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
+#include "isobus/isobus/isobus_task_controller_client.hpp"
 
 /// @brief Simulates a sprayer rate controller with section control
 /// @note This is just an example. A real rate controller will obviously need to control rate and section
@@ -140,11 +141,11 @@ public:
 	void set_target_work_state(bool value);
 
 	/// @brief Returns the current prescription control state
-	/// @returns The current prescription control state (always 1)
+	/// @returns 1 for automatic, 0 for manual
 	std::uint32_t get_prescription_control_state() const;
 
 	/// @brief Returns the current section control state
-	/// @returns The current section control state (always 1)
+	/// @returns 1 for automatic, 0 for manual
 	std::uint32_t get_section_control_state() const;
 
 	/// @brief Generates a DDOP to send to the TC
@@ -153,11 +154,23 @@ public:
 	/// @returns true if the DDOP was successfully created, otherwise false
 	bool create_ddop(std::shared_ptr<isobus::DeviceDescriptorObjectPool> poolToPopulate, isobus::NAME clientName) const;
 
+	/// @brief Sets up default triggers for various elements in the DDOP when the TC requests it.
+	/// @param[in] elementNumber The element number to set up triggers for if applicable
+	/// @param[in] DDI The DDI to set up triggers for if applicable
+	/// @param[out] returnedSettings The settings to return to the TC
+	/// @param[in] parentPointer A pointer to the class instance this callback is for
+	/// @returns true if the triggers were set up successfully, otherwise false if no triggers needed to be configured
+	static bool default_process_data_request_callback(std::uint16_t elementNumber,
+	                                                  std::uint16_t DDI,
+	                                                  isobus::TaskControllerClient::DefaultProcessDataSettings &returnedSettings,
+	                                                  void *parentPointer);
+
 	/// @brief A callback that will be used by the TC client to read values
 	/// @param[in] elementNumber The element number associated to the value being requested
 	/// @param[in] DDI The ddi of the value in the element being requested
 	/// @param[in,out] value The value to report back to the TC client
 	/// @param[in] parentPointer A pointer to the class instance this callback is for
+	/// @returns true if the value is known, otherwise false
 	static bool request_value_command_callback(std::uint16_t elementNumber,
 	                                           std::uint16_t DDI,
 	                                           std::int32_t &value,
@@ -168,7 +181,7 @@ public:
 	/// @param[in] DDI The DDI being commanded for the specified element number
 	/// @param[in] processVariableValue The value being commanded
 	/// @param[in] parentPointer the pointer to the class instance the callback is for
-	/// @returns true
+	/// @returns true if the value was accepted, otherwise false
 	static bool value_command_callback(std::uint16_t elementNumber,
 	                                   std::uint16_t DDI,
 	                                   std::int32_t processVariableValue,
@@ -176,10 +189,14 @@ public:
 
 private:
 	static constexpr std::uint8_t NUMBER_SECTIONS_PER_CONDENSED_MESSAGE = 16; ///< Number of section states in a condensed working state message
+	static constexpr std::int32_t BOOM_WIDTH = 36576; ///< The width of the boom in mm, 120ft
 
 	std::vector<bool> sectionStates; ///< Stores the commanded section states as a set of boolean values
 	std::uint32_t targetRate = 0; ///< The target rate
 	bool setpointWorkState = true; ///< The overall work state
+	bool isAutoMode = true; ///< If section control and prescription control are in automatic mode
+	std::int32_t totalTime = 0; ///< The task's total time, which the TC can set to continue counting from
+	std::int32_t totalArea = 0; ///< The task's total area, which the TC can set to continue counting from
 };
 
 #endif // SECTION_CONTROL_IMPLEMENT_SIM_HPP
