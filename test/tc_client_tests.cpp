@@ -3212,6 +3212,7 @@ TEST_F(TaskControllerClientConnectedTest, DefaultDataCallbackCanRestartTheClient
 	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
 	request_default_data();
 	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+	EXPECT_TRUE(sent_frames(0x0D).empty());
 }
 
 TEST_F(TaskControllerClientConnectedTest, EveryKindOfPoolIsUploadedWhole)
@@ -3461,6 +3462,39 @@ TEST_F(TaskControllerClientConnectedTest, UnansweredRequestsAreRefused)
 	}
 }
 
+TEST_F(TaskControllerClientConnectedTest, DefaultDataRequestsThatStartNothingAreRefused)
+{
+	constexpr std::uint16_t REQUEST_DEFAULT_DATA = 0xDFFF;
+	const auto pool = make_pool(0x8D);
+	EXPECT_TRUE(pool->add_device_element("Function", 1, 1, task_controller_object::DeviceElementObject::Type::Function, 3));
+
+	client->add_default_process_data_requested_callback(record_offered_ddi, this); // Declines all of it
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(pool, 1, 32, 32, true, false, true, false, true);
+		receive_version(version);
+		connect();
+		expect_acknowledgement(version, 0x02, 0, REQUEST_DEFAULT_DATA, 0x04);
+		expect_acknowledgement(version, 0x02, 1, REQUEST_DEFAULT_DATA, 0x04);
+		expect_acknowledgement(version, 0x02, 2, REQUEST_DEFAULT_DATA, 0x02); // The pool has no element 2
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(std::make_shared<std::vector<std::uint8_t>>(std::vector<std::uint8_t>{ 'D', 'V', 'C' }), 1, 32, 32, true, false, true, false, true);
+		connect();
+		expect_acknowledgement(version, 0x02, 0, REQUEST_DEFAULT_DATA, 0x04);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADefaultDataRequestThatStartsSomethingIsNotRefused)
+{
+	client->add_default_process_data_requested_callback(offer_minimum_threshold_of_100, nullptr);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true); // Without an object for the request itself
+	receive_version(4);
+	request_default_data();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+}
+
 TEST_F(TaskControllerClientConnectedTest, UnacceptedValuesAreRefused)
 {
 	// Element, DDI, error codes
@@ -3510,6 +3544,12 @@ TEST_F(TaskControllerClientConnectedTest, RefusedCommandsOutsideAConnectionAreIg
 	{
 		receive_command(command, 1);
 		EXPECT_TRUE(sent_frames(0x0D).empty()) << "command " << static_cast<int>(command);
+	}
+	for (const std::uint8_t element : { 0, 1 })
+	{
+		receive_command(0x02, 0, element, 0xDFFF);
+		client->update();
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "default data of element " << static_cast<int>(element);
 	}
 }
 

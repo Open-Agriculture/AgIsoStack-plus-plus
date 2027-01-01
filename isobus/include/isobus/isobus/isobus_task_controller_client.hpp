@@ -136,6 +136,7 @@ namespace isobus
 		/// edit the content of the `returnedSettings` parameter to set up the triggers you want to use by default for
 		/// this process data variable.
 		/// It is only called for process data the object pool marks as part of the default set.
+		/// Return `false` to leave this process data out. If all of it is left out, the TC is told that the request isn't supported.
 		using DefaultProcessDataRequestedCallback = bool (*)(std::uint16_t elementNumber,
 		                                                     std::uint16_t DDI,
 		                                                     DefaultProcessDataSettings &returnedSettings,
@@ -576,6 +577,10 @@ namespace isobus
 		/// @param[in] info The element and DDI of the command
 		/// @returns The error codes to refuse the command with
 		std::uint8_t get_value_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const;
+
+		/// @brief Tells the TC that its request for the default process data started nothing
+		/// @param[in] elementNumber The element the TC asked
+		void refuse_default_process_data_request(std::uint16_t elementNumber);
 
 		/// @brief Looks up process data in the object pool
 		/// @param[in] elementNumber The element number of the process data

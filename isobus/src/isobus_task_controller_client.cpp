@@ -654,6 +654,7 @@ namespace isobus
 		{
 			shouldProcessAllDefaultProcessDataRequests = false;
 
+			bool hasDefaultData = false;
 			std::vector<DefaultProcessDataRequestCallbackInfo> defaultCallbacks;
 			std::shared_ptr<DeviceDescriptorObjectPool> pool;
 			std::shared_ptr<std::vector<std::uint8_t>> vectorDDOP;
@@ -730,6 +731,7 @@ namespace isobus
 									    callback.callback(deviceElement->get_element_number(), processData->get_ddi(), settings, callback.parent))
 									{
 										populate_any_triggers_from_settings(processData, deviceElement->get_element_number(), processData->get_ddi(), settings);
+										hasDefaultData = true;
 										break;
 									}
 								}
@@ -737,6 +739,11 @@ namespace isobus
 						}
 					}
 				}
+			}
+
+			if (!hasDefaultData)
+			{
+				refuse_default_process_data_request(0);
 			}
 		}
 
@@ -1449,6 +1456,18 @@ namespace isobus
 			retVal = static_cast<std::uint8_t>((ProcessDataCommands::RequestValue == command) ? ProcessDataErrorCodes::DDINotSupportedByElement : ProcessDataErrorCodes::ProcessDataNotSettable);
 		}
 		return retVal;
+	}
+
+	void TaskControllerClient::refuse_default_process_data_request(std::uint16_t elementNumber)
+	{
+		if (StateMachineState::Connected == currentState)
+		{
+			ProcessDataCallbackInfo request = { 0, 0, 0, 0, false, false, false };
+
+			request.elementNumber = elementNumber;
+			request.ddi = static_cast<std::uint16_t>(DataDescriptionIndex::RequestDefaultProcessData);
+			send_or_queue_pdack(request.elementNumber, request.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, request));
+		}
 	}
 
 	std::shared_ptr<task_controller_object::DeviceProcessDataObject> TaskControllerClient::find_process_data(std::uint16_t elementNumber, std::uint16_t ddi, std::uint8_t &errorCodes) const
@@ -2457,6 +2476,7 @@ namespace isobus
 								else
 								{
 									LOG_WARNING("[TC]: Server requested default process data from an illegal element.");
+									parentTC->refuse_default_process_data_request(requestData.elementNumber);
 								}
 							}
 							else
