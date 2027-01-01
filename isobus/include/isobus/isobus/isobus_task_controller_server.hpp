@@ -467,6 +467,13 @@ namespace isobus
 			bool isVersionRequested = false; ///< Whether or not we have requested the client's version.
 		};
 
+		/// @brief Stores that a control function which is not an active client sent us a client task message.
+		struct UnknownClientTask
+		{
+			std::shared_ptr<ControlFunction> source; ///< The control function that sent the message.
+			std::uint32_t timestamp_ms; ///< When the message was processed.
+		};
+
 		/// @brief Stores messages received from task controller clients for processing later.
 		/// @details This is used to avoid processing messages on the CAN stack's thread.
 		/// Messages are actually processed in process_rx_messages which is called by update().
@@ -520,6 +527,16 @@ namespace isobus
 		/// @param[in] clientControlFunction The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
 		bool nack_process_data_command(std::shared_ptr<ControlFunction> clientControlFunction) const;
+
+		/// @brief Handles a client task message sent to us by a control function that is not an active client.
+		/// @details The first message is only remembered, since some clients send it just before their working set master message.
+		/// A second one within the client task timeout is answered with a NACK, so that the client connects again.
+		/// @param[in] clientControlFunction The control function that sent the message
+		void process_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction);
+
+		/// @brief Forgets the client task message that a control function sent before it was an active client.
+		/// @param[in] clientControlFunction The control function to forget the message of
+		void forget_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction);
 
 		/// @brief Sends a response to a request structure label command.
 		/// @param[in] clientControlFunction The control function to send the message to
@@ -605,11 +622,13 @@ namespace isobus
 
 		static constexpr std::uint32_t STATUS_MESSAGE_RATE_MS = 2000; ///< The rate at which status messages are sent to the clients in milliseconds.
 		static constexpr std::uint32_t MIN_STATUS_MESSAGE_INTERVAL_MS = 200; ///< Minimum interval between status messages in milliseconds.
+		static constexpr std::uint32_t CLIENT_TASK_TIMEOUT_MS = 6000; ///< How long a client may be silent before it is removed (ISO 11783-10:2015 6.6.3).
 
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface used to communicate with the client which language/units are in use.
 		std::shared_ptr<InternalControlFunction> serverControlFunction; ///< The control function used to communicate with the clients.
 		std::deque<CANMessage> rxMessageQueue; ///< A queue of messages received from the clients which will be processed when update is called.
 		std::deque<std::shared_ptr<ActiveClient>> activeClients; ///< A list of clients that are currently being communicated with.
+		std::deque<UnknownClientTask> unknownClientTasks; ///< The control functions that may get a NACK for their next client task message.
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 		std::condition_variable updateWakeupCondition; ///< A condition variable you can optionally use to update the interface when messages are received
 		std::mutex messagesMutex; ///< A mutex used to protect the rxMessageQueue.
