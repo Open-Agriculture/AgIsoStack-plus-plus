@@ -2667,6 +2667,105 @@ TEST_F(TaskControllerServerConnectedTest, GlobalMessagesAreNotRefused)
 	EXPECT_EQ(0x01, nack.front().at(0));
 }
 
+TEST_F(TaskControllerServerConnectedTest, AClientThatTimedOutIsToldWhenItsClientTaskMessageReturns)
+{
+	const std::initializer_list<std::uint8_t> clientTask = { 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 };
+	const Messages nack = { { 0x01, 0xFF, 0xFF, 0xFF, CLIENT_ADDRESS, 0x00, 0xCB, 0x00 } };
+	connect();
+
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "connected";
+
+	// Each message keeps the client connected for another 6 s
+	time_source.update_for_ms(5000);
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "after 5 s";
+	time_source.update_for_ms(5000);
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "after 10 s";
+
+	time_source.update_for_ms(6001);
+	server->update(); // Removes the client
+	EXPECT_EQ(Messages(), sent_messages());
+	EXPECT_EQ(Messages(), answers_to(clientTask, client, nullptr)) << "global";
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "first after the timeout";
+	time_source.update_for_ms(2000);
+	EXPECT_EQ(nack, answers_to(clientTask)) << "second after the timeout";
+
+	announce_working_set(client);
+	sent_messages(); // Drops the version request of the server
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "connected again";
+	EXPECT_EQ(Messages(), answers_to(clientTask)) << "still connected";
+}
+
+TEST_F(TaskControllerServerConnectedTest, AClientTaskMessageJustBeforeTheWorkingSetMasterIsNotRefused)
+{
+	const auto newcomer = test_helpers::force_claim_partnered_control_function(0xBB, 0);
+	const std::initializer_list<std::uint8_t> clientTask = { 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 };
+	const Messages nack = { { 0x01, 0xFF, 0xFF, 0xFF, 0xBB, 0x00, 0xCB, 0x00 } };
+	connect();
+
+	// Two messages that are too far apart are not a client that thinks it is connected
+	EXPECT_EQ(Messages(), answers_to(clientTask, newcomer, serverECU)) << "first";
+	time_source.update_for_ms(6000);
+	EXPECT_EQ(Messages(), answers_to(clientTask, newcomer, serverECU)) << "6 s later";
+
+	announce_working_set(newcomer);
+	sent_messages(); // Drops the version request of the server
+	time_source.update_for_ms(2000);
+	EXPECT_EQ(Messages(), answers_to(clientTask, newcomer, serverECU)) << "connected";
+
+	// The message from before the connection no longer counts
+	time_source.update_for_ms(6001);
+	server->update(); // Removes the client
+	EXPECT_EQ(Messages(), sent_messages());
+	EXPECT_EQ(Messages(), answers_to(clientTask, newcomer, serverECU)) << "first after the timeout";
+	EXPECT_EQ(nack, answers_to(clientTask, newcomer, serverECU)) << "second after the timeout";
+}
+
+TEST_F(TaskControllerServerConnectedTest, ANewControlFunctionWithTheSameNameDoesNotKeepTheOldOneConnected)
+{
+	const std::initializer_list<std::uint8_t> clientTask = { 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 };
+	const Messages nack = { { 0x01, 0xFF, 0xFF, 0xFF, CLIENT_ADDRESS, 0x00, 0xCB, 0x00 } };
+	connect();
+
+	// The same device claims its address again after its control function was removed
+	const std::uint64_t name = client->get_NAME().get_full_name();
+	CANNetworkManager::CANNetwork.deactivate_control_function(client);
+	CANMessageFrame claim = {};
+	claim.identifier = 0x18EEFF00 | CLIENT_ADDRESS;
+	claim.isExtendedFrame = true;
+	claim.dataLength = 8;
+	for (std::uint8_t i = 0; i < 8; i++)
+	{
+		claim.data[i] = static_cast<std::uint8_t>(name >> (8 * i));
+	}
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(claim);
+	CANNetworkManager::CANNetwork.update();
+
+	std::shared_ptr<ControlFunction> replacement;
+	for (const auto &controlFunction : CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (controlFunction->get_NAME().get_full_name() == name)
+		{
+			replacement = controlFunction;
+		}
+	}
+	ASSERT_NE(nullptr, replacement);
+	ASSERT_NE(client, replacement);
+
+	time_source.update_for_ms(4000);
+	EXPECT_EQ(Messages(), answers_to(clientTask, replacement, serverECU)) << "after 4 s";
+
+	time_source.update_for_ms(2000);
+	server->update(); // Removes the old control function
+	EXPECT_EQ(Messages(), sent_messages());
+	EXPECT_EQ(Messages(), answers_to(clientTask, replacement, serverECU)) << "first after the timeout";
+	EXPECT_EQ(nack, answers_to(clientTask, replacement, serverECU)) << "second after the timeout";
+
+	announce_working_set(replacement);
+	sent_messages(); // Drops the version request of the server
+	EXPECT_EQ(Messages(), answers_to(clientTask, replacement, serverECU)) << "connected again";
+	EXPECT_EQ(Messages(), answers_to(clientTask, replacement, serverECU)) << "still connected";
+}
+
 TEST_F(TaskControllerServerConnectedTest, NothingIsSentToANullClient)
 {
 	connect();

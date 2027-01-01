@@ -16,6 +16,7 @@
 #include "isobus/isobus/isobus_data_dictionary.hpp"
 #include "isobus/utility/system_timing.hpp"
 
+#include <algorithm>
 #include <cassert>
 
 namespace isobus
@@ -269,7 +270,6 @@ namespace isobus
 		activeClients.erase(std::remove_if(activeClients.begin(),
 		                                   activeClients.end(),
 		                                   [this](std::shared_ptr<ActiveClient> clientInfo) {
-			                                   constexpr std::uint32_t CLIENT_TASK_TIMEOUT_MS = 6000;
 			                                   if (SystemTiming::time_expired_ms(clientInfo->lastStatusMessageTimestamp_ms, CLIENT_TASK_TIMEOUT_MS))
 			                                   {
 				                                   LOG_WARNING("[TC Server]: Client %hhu has timed out. Removing from active client list.", clientInfo->clientControlFunction->get_address());
@@ -823,18 +823,27 @@ namespace isobus
 						{
 							if (CAN_DATA_LENGTH == rxMessage.get_data_length())
 							{
-								for (const auto &activeClient : activeClients)
+								const auto activeClient = get_active_client(rxMessage.get_source_control_function());
+
+								if (nullptr != activeClient)
 								{
-									if ((nullptr != activeClient) &&
-									    (activeClient->clientControlFunction == rxMessage.get_source_control_function()))
+									// A new control function with the same NAME must not keep the old one connected,
+									// so that the old one times out and the client is told to connect again.
+									if (activeClient->clientControlFunction != rxMessage.get_source_control_function())
 									{
-										std::uint32_t status = rxData[4];
-										status |= static_cast<std::uint32_t>(rxData[5]) << 8;
-										status |= static_cast<std::uint32_t>(rxData[6]) << 16;
-										status |= static_cast<std::uint32_t>(rxData[7]) << 24;
-										activeClient->lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-										activeClient->statusBitfield = status;
+										break;
 									}
+
+									std::uint32_t status = rxData[4];
+									status |= static_cast<std::uint32_t>(rxData[5]) << 8;
+									status |= static_cast<std::uint32_t>(rxData[6]) << 16;
+									status |= static_cast<std::uint32_t>(rxData[7]) << 24;
+									activeClient->lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+									activeClient->statusBitfield = status;
+								}
+								else if (!rxMessage.is_broadcast())
+								{
+									process_unknown_client_task(rxMessage.get_source_control_function());
 								}
 							}
 							else
@@ -885,6 +894,7 @@ namespace isobus
 						if (nullptr == get_active_client(rxMessage.get_source_control_function()))
 						{
 							activeClients.push_back(std::make_shared<ActiveClient>(rxMessage.get_source_control_function()));
+							forget_unknown_client_task(rxMessage.get_source_control_function());
 							LOG_INFO("[TC Server]: New client 0x%02X detected via WorkingSetMaster.", rxMessage.get_source_control_function()->get_address());
 						}
 					}
@@ -1022,6 +1032,44 @@ namespace isobus
 			}
 		}
 		return nullptr;
+	}
+
+	void TaskControllerServer::process_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction)
+	{
+		unknownClientTasks.erase(std::remove_if(unknownClientTasks.begin(),
+		                                        unknownClientTasks.end(),
+		                                        [](const UnknownClientTask &task) {
+			                                        return SystemTiming::time_expired_ms(task.timestamp_ms, CLIENT_TASK_TIMEOUT_MS);
+		                                        }),
+		                         unknownClientTasks.end());
+
+		const bool isRepeated = std::any_of(unknownClientTasks.begin(),
+		                                    unknownClientTasks.end(),
+		                                    [&clientControlFunction](const UnknownClientTask &task) {
+			                                    return task.source == clientControlFunction;
+		                                    });
+
+		if (isRepeated)
+		{
+			// The client thinks it is connected, for example after it timed out here. It still receives our
+			// status message, so without an answer it might never notice that it has to connect again.
+			forget_unknown_client_task(clientControlFunction);
+			nack_process_data_command(clientControlFunction);
+		}
+		else
+		{
+			unknownClientTasks.push_back({ clientControlFunction, SystemTiming::get_timestamp_ms() });
+		}
+	}
+
+	void TaskControllerServer::forget_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction)
+	{
+		unknownClientTasks.erase(std::remove_if(unknownClientTasks.begin(),
+		                                        unknownClientTasks.end(),
+		                                        [&clientControlFunction](const UnknownClientTask &task) {
+			                                        return task.source == clientControlFunction;
+		                                        }),
+		                         unknownClientTasks.end());
 	}
 
 	bool TaskControllerServer::nack_process_data_command(std::shared_ptr<ControlFunction> clientControlFunction) const
