@@ -2294,6 +2294,7 @@ TEST_F(VirtualTerminalTest, ObjectMetadataTests)
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ObjectPointer));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::Macro));
 	EXPECT_EQ(5, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourMap));
+	EXPECT_EQ(6, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::ColourPalette));
 	EXPECT_EQ(34, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::GraphicsContext));
 	EXPECT_EQ(6, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::AuxiliaryControlDesignatorType2));
 	EXPECT_EQ(8, clientUnderTest.test_wrapper_get_minimum_object_length(VirtualTerminalObjectType::GraphicData));
@@ -3341,6 +3342,10 @@ TEST_F(VirtualTerminalTest, TestNumberBytesInVariableLengthObjects)
 	// Colour Map with 2 indexes
 	std::uint8_t colourMap[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourMap), 0x02, 0x00, 0x00, 0x01 };
 	EXPECT_EQ(7, clientUnderTest.test_wrapper_get_number_bytes_in_object(colourMap, sizeof(colourMap)));
+
+	// Colour Palette with 2 colours
+	std::uint8_t colourPalette[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::ColourPalette), 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	EXPECT_EQ(14, clientUnderTest.test_wrapper_get_number_bytes_in_object(colourPalette, sizeof(colourPalette)));
 
 	// Auxiliary Control Designator Type 2 Object Pointer
 	std::uint8_t auxiliaryDesignator[] = { 0x01, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::AuxiliaryControlDesignatorType2), 0x00, 0x02, 0x00 };

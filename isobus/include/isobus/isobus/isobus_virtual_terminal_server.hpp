@@ -2182,7 +2182,7 @@ namespace isobus
 		/// @returns true if this VT can show the font, false if it is proportional and this VT can't
 		bool get_is_font_supported(std::uint8_t fontSize, std::uint8_t fontStyle) const;
 
-		/// @brief Answers a Select Colour Map command, and selects the Colour Map object for the working set (ISO 11783-6:2018 F.60 and F.61)
+		/// @brief Answers a Select Colour Map or Palette command, and selects the Colour Map or Colour Palette object for the working set (ISO 11783-6:2018 F.60 and F.61)
 		/// @param[in] message The command
 		/// @param[in] workingSet The working set that sent the command
 		void process_select_colour_map_command(const CANMessage &message, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
@@ -2193,10 +2193,16 @@ namespace isobus
 		/// @returns The error bits of the Select Colour Map response, 0 if the colour map was selected
 		std::uint8_t select_colour_map(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const;
 
-		/// @brief Selects the Colour Map object that the working set's Working Set Special Controls object names,
-		/// so that the first rendering of the object pool already uses it. Only from VT version 6 on.
+		/// @brief Selects a Colour Palette object for a working set, NULL_OBJECT_ID selects the VT standard colour palette
+		/// @param[in] objectID The Colour Palette object to select
+		/// @param[in] workingSet The working set to select it for
+		/// @returns The error bits of the Select Colour Map or Palette response, 0 if the colour palette was selected
+		std::uint8_t select_colour_palette(std::uint16_t objectID, VirtualTerminalServerManagedWorkingSet &workingSet) const;
+
+		/// @brief Selects the Colour Map and Colour Palette objects that the working set's Working Set Special Controls object names,
+		/// so that the first rendering of the object pool already uses them. Only from VT version 6 on.
 		/// @param[in] workingSet The working set whose object pool was parsed
-		void select_initial_colour_map(VirtualTerminalServerManagedWorkingSet &workingSet) const;
+		void select_initial_colours(VirtualTerminalServerManagedWorkingSet &workingSet) const;
 
 		/// @brief Puts the external object references of an object pool into the reset state, after it was loaded from non-volatile memory (ISO 11783-6:2018 4.6.11.6)
 		/// @param[in] workingSet The working set

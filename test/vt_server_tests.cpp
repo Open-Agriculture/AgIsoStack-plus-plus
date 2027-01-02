@@ -7855,6 +7855,131 @@ TEST_F(VirtualTerminalServerInitialColourMapTest, AStoredVersionKeepsTheDefaultM
 	EXPECT_EQ(0, workingSet->get_mapped_colour_index(0));
 }
 
+// Adds the Colour Palettes 30 (colour 0 is a half transparent red) and 31 (colours 0 and 1 are blue) to the pool
+class VirtualTerminalServerColourPaletteTest : public VirtualTerminalServerInitialColourMapTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerInitialColourMapTest::SetUp();
+		server->version = VirtualTerminalBase::VTVersion::Version6;
+	}
+
+	// Special Controls 20 names initialPaletteID, or the pool has no Special Controls object
+	std::vector<std::uint8_t> create_palette_pool(std::uint16_t initialPaletteID, bool withSpecialControls = true) const
+	{
+		auto pool = create_pool(NULL_OBJECT_ID, false);
+		if (withSpecialControls)
+		{
+			pool.insert(pool.end(), { 0x14, 0x00, 0x2F, 0x05, 0x00, 0xFF, 0xFF, static_cast<std::uint8_t>(initialPaletteID & 0xFF), static_cast<std::uint8_t>(initialPaletteID >> 8), 0x00 });
+		}
+		pool.insert(pool.end(), { 0x1E, 0x00, 0x2D, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0x80 });
+		pool.insert(pool.end(), { 0x1F, 0x00, 0x2D, 0x00, 0x02, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF });
+		return pool;
+	}
+
+	std::uint16_t special_controls_colour_palette()
+	{
+		return std::static_pointer_cast<WorkingSetSpecialControlsObject>(workingSet->get_object_by_id(20))->get_colour_palette_object_id();
+	}
+
+	void expect_colour(std::uint8_t index, float red, float green, float blue, float alpha = 1.0f)
+	{
+		SCOPED_TRACE(static_cast<int>(index));
+		const auto colour = workingSet->get_colour(index);
+		EXPECT_FLOAT_EQ(red, colour.r);
+		EXPECT_FLOAT_EQ(green, colour.g);
+		EXPECT_FLOAT_EQ(blue, colour.b);
+		EXPECT_FLOAT_EQ(alpha, colour.a);
+	}
+};
+
+TEST_F(VirtualTerminalServerColourPaletteTest, TheSpecialControlsPaletteIsUsedFromTheFirstRenderingOn)
+{
+	std::uint16_t paletteWhenParsed = NULL_OBJECT_ID;
+	server->onObjectPoolParseFinished = [&paletteWhenParsed](std::shared_ptr<VirtualTerminalServerManagedWorkingSet> parsed) { paletteWhenParsed = parsed->get_selected_colour_palette(); };
+	ASSERT_TRUE(upload_pool(create_palette_pool(30)));
+	workingSet = server->get_active_working_set();
+	ASSERT_NE(nullptr, workingSet);
+
+	EXPECT_EQ(30, paletteWhenParsed);
+	expect_colour(0, 1.0f, 0.0f, 0.0f, 128.0f / 255.0f);
+	expect_colour(1, 1.0f, 1.0f, 1.0f); // Not in the palette, so it stays the standard white
+}
+
+TEST_F(VirtualTerminalServerColourPaletteTest, AVersion5VTIgnoresPalettes)
+{
+	server->version = VirtualTerminalBase::VTVersion::Version5;
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_palette_pool(30)));
+
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_palette());
+	EXPECT_EQ(response(31, 0x01), select(31));
+	expect_colour(0, 0.0f, 0.0f, 0.0f);
+}
+
+TEST_F(VirtualTerminalServerColourPaletteTest, AnInitialPaletteThatIsNoPaletteKeepsTheStandardColours)
+{
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_palette_pool(1000))); // Data Mask 1000
+
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_palette());
+	expect_colour(0, 0.0f, 0.0f, 0.0f);
+}
+
+TEST_F(VirtualTerminalServerColourPaletteTest, TheCommandSelectsAPaletteNextToAColourMap)
+{
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_palette_pool(31)));
+
+	EXPECT_EQ(response(30, 0x00), select(30));
+	EXPECT_EQ(30, special_controls_colour_palette());
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map());
+	expect_colour(1, 1.0f, 1.0f, 1.0f); // The colours of palette 31 are gone
+
+	EXPECT_EQ(response(10, 0x00), select(10)); // Swaps the colours 0 and 1
+	EXPECT_EQ(30, special_controls_colour_palette());
+	EXPECT_EQ(10, special_controls_colour_map());
+	expect_colour(1, 1.0f, 0.0f, 0.0f, 128.0f / 255.0f);
+
+	EXPECT_EQ(response(NULL_OBJECT_ID, 0x00), select(NULL_OBJECT_ID));
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_palette());
+	EXPECT_EQ(NULL_OBJECT_ID, special_controls_colour_map());
+	EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_palette());
+	expect_colour(0, 0.0f, 0.0f, 0.0f);
+}
+
+TEST_F(VirtualTerminalServerColourPaletteTest, ARuntimeUpdateThatReplacesTheSelectedPaletteChangesTheColours)
+{
+	for (const bool withSpecialControls : { true, false })
+	{
+		SCOPED_TRACE(withSpecialControls);
+		CANMessageFrame endOfPoolResponse = {};
+		ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_palette_pool(NULL_OBJECT_ID, withSpecialControls)));
+		ASSERT_EQ(response(31, 0x00), select(31));
+
+		// Palette 31 without any colours
+		receive_from_client(internalECU, client, { 0x11, 0x1F, 0x00, 0x2D, 0x00, 0x00, 0x00, 0xFF });
+		receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, endOfPoolResponse));
+		EXPECT_EQ(0x00, endOfPoolResponse.data[1]);
+		server->run_update();
+
+		EXPECT_EQ(31, workingSet->get_selected_colour_palette());
+		expect_colour(0, 0.0f, 0.0f, 0.0f);
+		send({ 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		EXPECT_EQ(NULL_OBJECT_ID, workingSet->get_selected_colour_palette());
+	}
+}
+
+TEST_F(VirtualTerminalServerColourPaletteTest, AStoredVersionKeepsThePaletteSelectedWithTheCommand)
+{
+	ASSERT_TRUE(upload_pool_and_record_parse_time_colour_map(create_palette_pool(NULL_OBJECT_ID)));
+	ASSERT_EQ(response(30, 0x00), select(30));
+
+	ASSERT_TRUE(store_and_load_the_object_pool());
+	EXPECT_EQ(30, special_controls_colour_palette());
+	EXPECT_EQ(30, workingSet->get_selected_colour_palette());
+	expect_colour(0, 1.0f, 0.0f, 0.0f, 128.0f / 255.0f);
+}
+
 TEST_F(VirtualTerminalServerMessagingTest, MacroWithMoreThan255CommandsRunsAllOfThem)
 {
 	VirtualCANPlugin testPlugin;

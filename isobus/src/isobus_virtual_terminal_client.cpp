@@ -5252,6 +5252,7 @@ namespace isobus
 			case VirtualTerminalObjectType::AuxiliaryFunctionType1:
 			case VirtualTerminalObjectType::AuxiliaryFunctionType2:
 			case VirtualTerminalObjectType::AuxiliaryInputType2:
+			case VirtualTerminalObjectType::ColourPalette:
 			case VirtualTerminalObjectType::AuxiliaryControlDesignatorType2:
 			{
 				retVal = 6;
@@ -5535,6 +5536,13 @@ namespace isobus
 			{
 				const std::uint32_t numberIndexes = (static_cast<std::uint16_t>(buffer[3]) | (static_cast<std::uint16_t>(buffer[4]) << 8));
 				retVal += numberIndexes;
+			}
+			break;
+
+			case VirtualTerminalObjectType::ColourPalette:
+			{
+				const std::uint32_t numberOfColours = (static_cast<std::uint16_t>(buffer[4]) | (static_cast<std::uint16_t>(buffer[5]) << 8));
+				retVal += (numberOfColours * 4);
 			}
 			break;
 

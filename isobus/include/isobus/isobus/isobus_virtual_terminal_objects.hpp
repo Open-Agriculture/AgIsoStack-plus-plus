@@ -61,6 +61,7 @@ namespace isobus
 		InputAttributes = 26, ///< Used to specify a list of valid characters. Can only be referenced by input field objects.
 		ExtendedInputAttributes = 38, ///< Used to specify a list of valid WideChars. Can only be referenced by Input Field Objects.
 		ColourMap = 39, ///< Used to specify a colour table object.
+		ColourPalette = 45, ///< Used to specify a colour palette
 		ObjectLabelRefrenceList = 40, ///< Used to specify an object label.
 		ObjectPointer = 27, ///< Used to reference another object.
 		ExternalObjectDefinition = 41, ///< Used to list the objects that may be referenced from another Working Set
@@ -143,17 +144,19 @@ namespace isobus
 		float r; ///< Red value for a pixel, range 0.0f to 1.0f
 		float g; ///< Green value for a pixel, range 0.0f to 1.0f
 		float b; ///< Blue value for a pixel, range 0.0f to 1.0f
+		float a; ///< Alpha value for a pixel, range 0.0f (transparent) to 1.0f (opaque)
 
 		/// @brief Default constructor for a VT Colour, which produces the colour black
 		constexpr VTColourVector() :
-		  r(0.0f), g(0.0f), b(0.0f) {}
+		  r(0.0f), g(0.0f), b(0.0f), a(1.0f) {}
 
 		/// @brief Constructor for a VT Colour which initializes to an arbitrary colour
 		/// @param[in] red The red value for a pixel, range 0.0f to 1.0f
 		/// @param[in] green The green value for a pixel, range 0.0f to 1.0f
 		/// @param[in] blue The blue value for a pixel, range 0.0f to 1.0f
-		constexpr VTColourVector(float red, float green, float blue) :
-		  r(red), g(green), b(blue) {}
+		/// @param[in] alpha The alpha value for a pixel, range 0.0f (transparent) to 1.0f (opaque)
+		constexpr VTColourVector(float red, float green, float blue, float alpha = 1.0f) :
+		  r(red), g(green), b(blue), a(alpha) {}
 	};
 
 	/// @brief An object that represents the VT's active colour table
@@ -4373,6 +4376,75 @@ namespace isobus
 	private:
 		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 5; ///< The fewest bytes of IOP data that can represent this object
 		std::vector<std::uint8_t> colourMapData; ///< The actual colour map data, which remaps each index from the default table based on the size of this vector.
+	};
+
+	/// @brief Defines a colour palette object. The Colour Palette object, available in VT version 6 and later, replaces the
+	/// colours of the VT standard colour palette for its working set, starting with colour 0 (ISO 11783-6:2018 B.26).
+	/// The colours past its last entry stay those of the VT standard colour palette.
+	class ColourPalette : public VTObject
+	{
+	public:
+		/// @brief Enumerates this object's attributes which are assigned an attribute ID.
+		/// The Change Attribute command allows any writable attribute with an AID to be changed.
+		enum class AttributeName : std::uint8_t
+		{
+			Type = 0,
+			Options = 1,
+
+			NumberOfAttributes = 2
+		};
+
+		static constexpr std::uint16_t MAX_NUMBER_OF_COLOURS = 256; ///< The most colours a colour palette can define
+
+		/// @brief Constructor for a colour palette object
+		ColourPalette() = default;
+
+		/// @brief Virtual destructor for a colour palette object
+		~ColourPalette() override = default;
+
+		/// @brief Returns the VT object type of the underlying derived object
+		/// @returns The VT object type of the underlying derived object
+		VirtualTerminalObjectType get_object_type() const override;
+
+		/// @brief Returns the minimum binary serialized length of the associated object
+		/// @returns The minimum binary serialized length of the associated object
+		std::uint32_t get_minumum_object_length() const override;
+
+		/// @brief Performs basic error checking on the object and returns if the object is valid
+		/// @param[in] objectPool The object pool to use when validating the object
+		/// @returns `true` if the object passed basic error checks
+		bool get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const override;
+
+		/// @brief Sets an attribute and optionally returns an error code in the last parameter
+		/// @param[in] attributeID The ID of the attribute to change
+		/// @param[in] rawAttributeData The raw data to change the attribute to, as decoded in little endian format with unused
+		/// bytes/bits set to zero.
+		/// @param[in] objectPool The object pool to use when validating the objects affected by setting this attribute
+		/// @param[out] returnedError If this function returns false, this will be the error code. If the function
+		/// returns true, this value is undefined.
+		/// @returns True if the attribute was changed, otherwise false (check the returnedError in this case to know why).
+		bool set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError) override;
+
+		/// @brief Gets an attribute and returns the raw data in the last parameter
+		/// @param[in] attributeID The ID of the attribute to get
+		/// @param[out] returnedAttributeData The raw data of the attribute, as decoded in little endian format with unused
+		/// bytes/bits set to zero. You may need to cast this to the correct type. If this function
+		/// returns false, this value is undefined.
+		/// @returns True if the attribute was retrieved, otherwise false (the attribute ID was invalid)
+		bool get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const override;
+
+		/// @brief Sets the colours of this palette
+		/// @param[in] argbColours The ARGB value of each colour from colour 0 on, with alpha in the most significant byte
+		/// @returns true if the colours were set, otherwise false (more than MAX_NUMBER_OF_COLOURS)
+		bool set_colours(std::vector<std::uint32_t> argbColours);
+
+		/// @brief Returns the colours of this palette
+		/// @returns The ARGB value of each colour from colour 0 on, with alpha in the most significant byte
+		const std::vector<std::uint32_t> &get_colours() const;
+
+	private:
+		static constexpr std::uint32_t MIN_OBJECT_LENGTH = 6; ///< The fewest bytes of IOP data that can represent this object
+		std::vector<std::uint32_t> colours; ///< The ARGB value of each colour this palette defines
 	};
 
 	/// @brief Defines a graphics context object. The Graphics Context object, optionally available in VT version 4 and 5, and

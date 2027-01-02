@@ -8311,6 +8311,75 @@ namespace isobus
 		return retVal;
 	}
 
+	constexpr std::uint16_t ColourPalette::MAX_NUMBER_OF_COLOURS;
+
+	VirtualTerminalObjectType ColourPalette::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ColourPalette;
+	}
+
+	std::uint32_t ColourPalette::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ColourPalette::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ColourPalette::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		bool retVal = false;
+
+		if (static_cast<std::uint8_t>(AttributeName::Options) == attributeID)
+		{
+			// All bits of the options are reserved and sent as zero
+			retVal = (0 == rawAttributeData);
+			returnedError = AttributeError::InvalidValue;
+		}
+		else
+		{
+			returnedError = AttributeError::InvalidAttributeID;
+		}
+		return retVal;
+	}
+
+	bool ColourPalette::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		if (static_cast<std::uint8_t>(AttributeName::Type) == attributeID)
+		{
+			returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+		}
+		else if (static_cast<std::uint8_t>(AttributeName::Options) == attributeID)
+		{
+			returnedAttributeData = 0;
+		}
+		else
+		{
+			retVal = false;
+		}
+		return retVal;
+	}
+
+	bool ColourPalette::set_colours(std::vector<std::uint32_t> argbColours)
+	{
+		const bool retVal = (argbColours.size() <= MAX_NUMBER_OF_COLOURS);
+
+		if (retVal)
+		{
+			colours = std::move(argbColours);
+		}
+		return retVal;
+	}
+
+	const std::vector<std::uint32_t> &ColourPalette::get_colours() const
+	{
+		return colours;
+	}
+
 	/// @brief Checks that an attribute object reference is NULL or an object of the expected type
 	/// @param[in] objectID The referenced object ID
 	/// @param[in] expectedType The object type the reference has to point to
