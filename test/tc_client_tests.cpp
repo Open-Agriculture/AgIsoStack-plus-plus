@@ -1571,8 +1571,9 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 	ASSERT_TRUE(serverTC.get_queue_empty());
 	// End boilerplate **********************************
 
-	auto blankDDOP = std::make_shared<DeviceDescriptorObjectPool>();
-	interfaceUnderTest.configure(blankDDOP, 1, 32, 32, true, false, true, false, true);
+	// Supplied bytes are not checked, a pool object refuses measurements of elements it does not have
+	auto suppliedBytes = std::make_shared<std::vector<std::uint8_t>>(DerivedTestTCClient::testBinaryDDOP, DerivedTestTCClient::testBinaryDDOP + sizeof(DerivedTestTCClient::testBinaryDDOP));
+	interfaceUnderTest.configure(suppliedBytes, 1, 32, 32, true, false, true, false, true);
 	interfaceUnderTest.add_request_value_callback(request_value_command_callback, nullptr);
 	interfaceUnderTest.add_value_command_callback(value_command_callback, nullptr);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
@@ -2180,7 +2181,8 @@ TEST_F(TaskControllerClientTest, DeclinedRequestValueIsIgnored)
 
 	DerivedTestTCClient interfaceUnderTest(TestPartnerTC, internalECU);
 	interfaceUnderTest.initialize(false);
-	interfaceUnderTest.configure(std::make_shared<DeviceDescriptorObjectPool>(), 1, 32, 32, true, false, true, false, true);
+	auto suppliedBytes = std::make_shared<std::vector<std::uint8_t>>(1, 0x00); // Not checked, unlike a pool object, which would refuse the measurement
+	interfaceUnderTest.configure(suppliedBytes, 1, 32, 32, true, false, true, false, true);
 	interfaceUnderTest.add_request_value_callback(write_value_and_decline, nullptr);
 	interfaceUnderTest.add_request_value_callback(record_value_and_accept, nullptr);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
@@ -2246,7 +2248,8 @@ TEST_F(TaskControllerClientTest, NoAnswerIsSentAfterACallbackRestartsTheClient)
 
 	DerivedTestTCClient interfaceUnderTest(TestPartnerTC, internalECU);
 	interfaceUnderTest.initialize(false);
-	interfaceUnderTest.configure(std::make_shared<DeviceDescriptorObjectPool>(), 1, 32, 32, true, false, true, false, true);
+	auto suppliedBytes = std::make_shared<std::vector<std::uint8_t>>(1, 0x00); // Not checked, unlike a pool object, which would refuse the measurement
+	interfaceUnderTest.configure(suppliedBytes, 1, 32, 32, true, false, true, false, true);
 	interfaceUnderTest.add_request_value_callback(request_value_and_restart, &interfaceUnderTest);
 	interfaceUnderTest.add_value_command_callback(value_command_and_restart, &interfaceUnderTest);
 
@@ -2551,6 +2554,20 @@ protected:
 		AgIsoStackTestFixture::TearDown();
 	}
 
+	struct MeasurementKind
+	{
+		std::uint8_t command;
+		std::int32_t start;
+		std::int32_t stop;
+	};
+
+	// Time interval, distance interval, minimum, maximum and change
+	static constexpr std::array<MeasurementKind, 5> MEASUREMENTS = { { { 0x04, 100, 0 },
+		                                                                 { 0x05, 10, 0 },
+		                                                                 { 0x06, -1000, std::numeric_limits<std::int32_t>::max() },
+		                                                                 { 0x07, 1000, -std::numeric_limits<std::int32_t>::max() },
+		                                                                 { 0x08, 1, 0 } } };
+	static constexpr std::array<std::uint8_t, 4> TC_VERSIONS = { 0, 2, 3, 4 }; // 0 is also what the client has until the TC reports its version
 	static constexpr std::array<std::uint8_t, 4> WALKED_MEASUREMENTS = { 0x04, 0x06, 0x07, 0x08 }; // Time interval, minimum, maximum and change
 
 	class CallbackLogger : public CANStackLogger
@@ -2598,9 +2615,27 @@ protected:
 		client->test_wrapper_process_rx_messages();
 	}
 
-	void queue_status()
+	void receive_command(std::uint8_t command, std::int32_t value, std::uint8_t element = 4, std::uint16_t ddi = 3)
 	{
-		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0xFF }));
+		const auto raw = static_cast<std::uint32_t>(value);
+		receive({ static_cast<std::uint8_t>(((element & 0x0F) << 4) | command),
+		          static_cast<std::uint8_t>(element >> 4),
+		          static_cast<std::uint8_t>(ddi),
+		          static_cast<std::uint8_t>(ddi >> 8),
+		          static_cast<std::uint8_t>(raw),
+		          static_cast<std::uint8_t>(raw >> 8),
+		          static_cast<std::uint8_t>(raw >> 16),
+		          static_cast<std::uint8_t>(raw >> 24) });
+	}
+
+	void receive_version(std::uint8_t version)
+	{
+		receive({ 0x10, version, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void queue_status(std::uint8_t status = 0x01) // Task totals active
+	{
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, status, 0x00, 0x00, 0xFF }));
 		CANNetworkManager::CANNetwork.update();
 	}
 
@@ -2704,13 +2739,14 @@ protected:
 		return processDataFrames;
 	}
 
-	std::shared_ptr<DeviceDescriptorObjectPool> make_pool(std::uint16_t ddi, std::uint8_t version = 4)
+	static constexpr auto THRESHOLD_AND_CHANGE_TRIGGERS = static_cast<std::uint8_t>(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits) |
+	                                                                                static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange));
+
+	std::shared_ptr<DeviceDescriptorObjectPool> make_pool(std::uint16_t ddi, std::uint8_t version = 4, std::uint8_t triggers = THRESHOLD_AND_CHANGE_TRIGGERS)
 	{
 		constexpr std::uint16_t ELEMENT_ID = 1;
 		constexpr std::uint16_t PROCESS_DATA_ID = 2;
 		const auto properties = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet);
-		const auto triggers = static_cast<std::uint8_t>(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits) |
-		                                                static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange));
 		auto pool = std::make_shared<DeviceDescriptorObjectPool>(version);
 
 		EXPECT_TRUE(pool->add_device("Test", "1.0", "123", "I++1.0", { 0x01 }, std::vector<std::uint8_t>(), internalECU->get_NAME().get_full_name()));
@@ -2886,14 +2922,21 @@ protected:
 
 	static bool report_current_value(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
 	{
-		value = static_cast<TaskControllerClientConnectedTest *>(parentPointer)->currentValue;
-		return true;
+		const auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+		value = fixture->currentValue;
+		return fixture->hasCurrentValue;
 	}
 
 	static bool offer_minimum_threshold_of_100(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
 	{
 		settings.enableMinimumWithinThresholdTrigger = true;
 		settings.minimumWithinThreshold = 100;
+		return true;
+	}
+
+	static bool offer_change_trigger_without_threshold(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
+	{
+		settings.enableChangeThresholdTrigger = true;
 		return true;
 	}
 
@@ -2975,6 +3018,7 @@ protected:
 	std::unique_ptr<DerivedTestTCClient> client;
 	std::vector<std::uint16_t> offeredDDIs;
 	std::int32_t currentValue = 0;
+	bool hasCurrentValue = true;
 	std::atomic<std::uint32_t> valueRequests{ 0 };
 	std::shared_ptr<std::vector<std::uint8_t>> replacementPool;
 	CallbackLogger lineCounter;
@@ -2994,6 +3038,27 @@ TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
 	client->configure(bytes->data(), static_cast<std::uint32_t>(bytes->size()), 1, 32, 32, true, false, true, false, true);
 	EXPECT_EQ(expected, request_default_data()) << "pointer";
+}
+
+TEST_F(TaskControllerClientConnectedTest, TheDefaultDataRequestIsNotAskedAsAValue)
+{
+	client->add_request_value_callback(count_requests, this);
+	connect();
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+	receive({ 0x12, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 }); // From element 1
+	client->update();
+	EXPECT_EQ(0u, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, OnlyMarkedDataIsOffered)
+{
+	const auto pool = make_pool(0x8D);
+	EXPECT_TRUE(pool->add_device_process_data("Unmarked", 0x8E, NULL_OBJECT_ID, 0, THRESHOLD_AND_CHANGE_TRIGGERS, 3));
+	std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1))->add_reference_to_child_object(3);
+
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(std::vector<std::uint16_t>{ 0x8D }, request_default_data());
 }
 
 TEST_F(TaskControllerClientConnectedTest, DefaultDataFollowsASwitchFromAPoolObjectToBytes)
@@ -3356,6 +3421,18 @@ TEST_F(TaskControllerClientConnectedTest, DefaultMinimumThresholdUsesTheConfigur
 	EXPECT_EQ(1u, values_sent_for(150));
 }
 
+TEST_F(TaskControllerClientConnectedTest, DefaultChangeTriggerWithoutAThresholdSendsEveryChange)
+{
+	client->add_default_process_data_requested_callback(offer_change_trigger_without_threshold, nullptr);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	request_default_data();
+	client->add_request_value_callback(report_current_value, this);
+
+	EXPECT_EQ(1u, values_sent_for(5));
+	EXPECT_EQ(1u, values_sent_for(6));
+	EXPECT_EQ(0u, values_sent_for(6));
+}
+
 TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheThreshold)
 {
 	constexpr std::int32_t MAX = std::numeric_limits<std::int32_t>::max();
@@ -3374,6 +3451,385 @@ TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheTh
 	EXPECT_EQ(1u, values_sent_for(MAX));
 	EXPECT_EQ(0u, values_sent_for(MAX - 9));
 	EXPECT_EQ(1u, values_sent_for(MIN));
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStopValueEndsTheMeasurement)
+{
+	std::uint32_t distance = 0;
+
+	client->add_request_value_callback(report_current_value, this);
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		const std::string label = "command " + std::to_string(measurement.command);
+		const auto drive = [&](std::int32_t value) {
+			distance += 10;
+			client->set_distance(distance);
+			time_source.simulate_delay_ms(100);
+			return values_sent_for(value);
+		};
+
+		connect();
+		receive_command(measurement.command, measurement.start);
+		EXPECT_LE(1u, drive(5)) << label;
+
+		receive_command(measurement.command, measurement.stop);
+		for (std::uint32_t i = 0; i < 20; i++)
+		{
+			EXPECT_EQ(0u, drive((0 == (i % 2)) ? std::numeric_limits<std::int32_t>::min() : std::numeric_limits<std::int32_t>::max())) << label << ", update " << i;
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStopValueLeavesTheOtherMeasurementsRunning)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x08, 1, 4);
+	receive_command(0x08, 1, 5);
+	receive_command(0x08, 0, 4);
+
+	currentValue = 5;
+	client->update();
+	const auto values = sent_frames(0x03);
+	ASSERT_EQ(1u, values.size());
+	EXPECT_EQ(0x53, values.front().data[0]) << "element 5";
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementCommandsAreAcknowledged)
+{
+	for (const std::uint8_t version : TC_VERSIONS)
+	{
+		receive_version(version);
+		connect();
+		for (const auto &measurement : MEASUREMENTS)
+		{
+			const std::string label = "TC version " + std::to_string(version) + ", command " + std::to_string(measurement.command);
+
+			receive_command(measurement.command, measurement.start);
+			const auto acknowledgements = sent_frames(0x0D);
+			ASSERT_EQ((4 == version) ? 1u : 0u, acknowledgements.size()) << label;
+
+			if (4 == version)
+			{
+				const std::array<std::uint8_t, 8> expected = { 0x4D, 0x00, 0x03, 0x00, 0x00, static_cast<std::uint8_t>(0xF0 | measurement.command), 0xFF, 0xFF };
+				EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label;
+			}
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AVersion3PoolGetsTheVersion3Answers)
+{
+	client->add_request_value_callback(report_current_value, this);
+	client->configure(make_binary_pool(0x8D, 3), 1, 32, 32, true, false, true, false, true);
+	receive_version(4);
+	connect();
+
+	receive_command(0x04, 100);
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	EXPECT_EQ(0u, values_sent_for(0));
+
+	receive({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Set value and acknowledge
+	client->update();
+	const auto acknowledgements = sent_frames(0x0D);
+	ASSERT_EQ(1u, acknowledgements.size());
+	EXPECT_EQ(0xFF, acknowledgements.front().data[5]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementCommandsOutsideAConnectionAreIgnored)
+{
+	client->add_request_value_callback(report_current_value, this);
+	receive_version(4);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStartUpDelay);
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start);
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "command " << static_cast<int>(measurement.command);
+	}
+
+	connect();
+	client->set_distance(10);
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(0u, values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalStartsAtTheCurrentDistance)
+{
+	std::uint32_t distance = 1000;
+
+	client->add_request_value_callback(report_current_value, this);
+	for (const std::uint8_t version : TC_VERSIONS)
+	{
+		const std::string label = "TC version " + std::to_string(version);
+
+		client->set_distance(distance);
+		receive_version(version);
+		connect();
+		receive_command(0x05, 100);
+		EXPECT_EQ((4 == version) ? 1u : 0u, values_sent_for(0)) << label;
+		client->set_distance(distance + 99);
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		client->set_distance(distance + 100);
+		EXPECT_EQ(1u, values_sent_for(0)) << label;
+
+		receive_command(0x05, 0);
+		distance += 1000;
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalContinuesWhenTheDistanceWraps)
+{
+	const std::uint32_t distance = std::numeric_limits<std::uint32_t>::max() - 5;
+
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(distance);
+	connect();
+	receive_command(0x05, 100);
+	values_sent_for(0); // The first value
+
+	for (const std::uint32_t driven : { 1, 2, 99, 100, 101, 199, 200 })
+	{
+		client->set_distance(distance + driven);
+		EXPECT_EQ((0 == (driven % 100)) ? 1u : 0u, values_sent_for(0)) << "after " << driven << " mm";
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceThatGoesBackSendsNoValue)
+{
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(5000);
+	connect();
+	receive_command(0x05, 100);
+	values_sent_for(0); // The first value
+
+	for (const std::uint32_t distance : { 4999, 0, 5099, 5100 })
+	{
+		client->set_distance(distance);
+		EXPECT_EQ((5100 == distance) ? 1u : 0u, values_sent_for(0)) << "at " << distance << " mm";
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStoppedDistanceIntervalDropsItsWaitingValue)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x05, 10);
+	client->set_distance(10);
+	receive_command(0x05, 0);
+	EXPECT_EQ(0u, values_sent_for(5)) << "stop command";
+
+	receive_command(0x05, 10);
+	client->set_distance(20);
+	queue_status(0x00);
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(0u, values_sent_for(5)) << "task stopped";
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnsupportedMeasurementsAreRefused)
+{
+	struct Refusal
+	{
+		std::uint8_t command;
+		std::int32_t value;
+		std::uint8_t element;
+		std::uint16_t ddi;
+		std::uint8_t errorCodes;
+	};
+	// The pool has element 0 with DDI 0x8D, and no trigger method
+	const std::vector<Refusal> refusals = { { 0x08, 1, 4, 0x8D, 0x02 },
+		                                      { 0x08, 1, 0, 0x03, 0x04 },
+		                                      { 0x04, 100, 0, 0x8D, 0x08 },
+		                                      { 0x05, 10, 0, 0x8D, 0x08 },
+		                                      { 0x06, 1, 0, 0x8D, 0x08 },
+		                                      { 0x07, 1, 0, 0x8D, 0x08 },
+		                                      { 0x08, 1, 0, 0x8D, 0x08 },
+		                                      { 0x08, 0, 0, 0x8D, 0x08 },
+		                                      { 0x04, -1, 0, 0x8D, 0x20 },
+		                                      { 0x05, -1, 0, 0x8D, 0x20 } };
+	std::uint32_t distance = 0;
+
+	client->configure(make_pool(0x8D, 4, 0), 1, 32, 32, true, false, true, false, true);
+	client->add_request_value_callback(report_current_value, this);
+	for (const std::uint8_t version : TC_VERSIONS)
+	{
+		receive_version(version);
+		connect();
+		for (const auto &refusal : refusals)
+		{
+			const std::string label = "TC version " + std::to_string(version) + ", command " + std::to_string(refusal.command) + ", error " + std::to_string(refusal.errorCodes);
+
+			receive_command(refusal.command, refusal.value, refusal.element, refusal.ddi);
+			const auto acknowledgements = sent_frames(0x0D);
+			ASSERT_EQ(1u, acknowledgements.size()) << label;
+			EXPECT_EQ(refusal.errorCodes, acknowledgements.front().data[4]) << label;
+			EXPECT_EQ((4 == version) ? (0xF0 | refusal.command) : 0xFF, acknowledgements.front().data[5]) << label;
+
+			distance += 100;
+			client->set_distance(distance);
+			time_source.simulate_delay_ms(100);
+			EXPECT_EQ(0u, values_sent_for(5)) << label;
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARefusedCommandLeavesTheMeasurementRunning)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x04, 100);
+	receive_command(0x04, -1);
+
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(1u, values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, SupportedMeasurementsOfAPoolObjectAreAccepted)
+{
+	client->configure(make_pool(0x8D, 4, 0x1F), 1, 32, 32, true, false, true, false, true);
+	receive_version(4);
+	connect();
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start, 0, 0x8D);
+		const auto acknowledgements = sent_frames(0x0D);
+		ASSERT_EQ(1u, acknowledgements.size()) << "command " << static_cast<int>(measurement.command);
+		EXPECT_EQ(0, acknowledgements.front().data[4]) << "command " << static_cast<int>(measurement.command);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, SuppliedBytesAreNotCheckedForMeasurements)
+{
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	receive_version(4);
+	connect();
+	receive_command(0x08, 1);
+
+	const auto acknowledgements = sent_frames(0x0D);
+	ASSERT_EQ(1u, acknowledgements.size());
+	EXPECT_EQ(0, acknowledgements.front().data[4]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, AMeasurementStartsWithTheCurrentValue)
+{
+	// Command, interval or threshold (0 is on the far side of it), and a value that fires it
+	const std::vector<std::array<std::int32_t, 3>> measurements = { { 0x04, 100, 0 }, { 0x05, 10, 0 }, { 0x06, 1000, 2000 }, { 0x07, -1000, -2000 }, { 0x08, 1, 1 } };
+	std::uint32_t distance = 1000;
+
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(distance);
+	receive_version(4);
+	for (const auto &measurement : measurements)
+	{
+		const std::string label = "command " + std::to_string(measurement[0]);
+
+		connect();
+		receive_command(static_cast<std::uint8_t>(measurement[0]), measurement[1]);
+		EXPECT_EQ(1u, sent_frames(0x0D).size()) << label;
+		EXPECT_EQ(1u, values_sent_for(0)) << label;
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		client->set_distance(distance + 9);
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+
+		distance += 10;
+		client->set_distance(distance);
+		time_source.simulate_delay_ms(100);
+		EXPECT_EQ(1u, values_sent_for(measurement[2])) << label;
+		receive_command(static_cast<std::uint8_t>(measurement[0]), MEASUREMENTS[measurement[0] - 0x04].stop);
+	}
+
+	// A value that starts inside the threshold is not sent twice
+	connect();
+	receive_command(0x06, -1000);
+	EXPECT_EQ(1u, values_sent_for(0)) << "minimum";
+	EXPECT_EQ(0u, values_sent_for(0)) << "minimum";
+	receive_command(0x07, 1000, 5);
+	EXPECT_EQ(1u, values_sent_for(0)) << "maximum";
+	EXPECT_EQ(0u, values_sent_for(0)) << "maximum";
+}
+
+TEST_F(TaskControllerClientConnectedTest, TheFirstValueWaitsForTheApplication)
+{
+	// Not the distance interval, whose first value is a single request
+	const std::vector<std::pair<std::uint8_t, std::int32_t>> measurements = { { 0x04, 100 }, { 0x06, 1000 }, { 0x07, -1000 }, { 0x08, 1 } };
+
+	client->add_request_value_callback(report_current_value, this);
+	receive_version(4);
+	for (std::size_t i = 0; i < measurements.size(); i++)
+	{
+		const std::string label = "command " + std::to_string(measurements[i].first);
+
+		connect();
+		hasCurrentValue = false;
+		receive_command(measurements[i].first, measurements[i].second, static_cast<std::uint8_t>(i));
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		hasCurrentValue = true;
+		EXPECT_EQ(1u, values_sent_for(0)) << label;
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		receive_command(measurements[i].first, MEASUREMENTS[measurements[i].first - 0x04].stop, static_cast<std::uint8_t>(i));
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AnOlderTaskControllerGetsNoFirstValue)
+{
+	const std::vector<std::pair<std::uint8_t, std::int32_t>> measurements = { { 0x04, 100 }, { 0x05, 10 }, { 0x06, 1000 }, { 0x07, -1000 }, { 0x08, 1 } };
+
+	client->add_request_value_callback(report_current_value, this);
+	receive_version(3);
+	connect();
+	for (const auto &measurement : measurements)
+	{
+		receive_command(measurement.first, measurement.second);
+		EXPECT_EQ(0u, values_sent_for(0)) << "command " << static_cast<int>(measurement.first);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsStopWhenTheTaskStartsOrStops)
+{
+	std::uint32_t distance = 0;
+
+	client->add_request_value_callback(report_current_value, this);
+	connect(); // In a task
+	for (const std::uint8_t status : { 0x00, 0x01 })
+	{
+		for (const auto &measurement : MEASUREMENTS)
+		{
+			receive_command(measurement.command, measurement.start);
+		}
+		queue_status(status);
+		client->test_wrapper_process_rx_messages();
+
+		distance += 10;
+		client->set_distance(distance);
+		time_source.simulate_delay_ms(100);
+		EXPECT_EQ(0u, values_sent_for(5)) << "status " << static_cast<int>(status);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsSurviveOtherStatusChanges)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start);
+	}
+	queue_status(0x09);
+	client->test_wrapper_process_rx_messages();
+
+	client->set_distance(10);
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(MEASUREMENTS.size(), values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADefaultDataRequestIsDroppedWhenTheTaskStops)
+{
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+	queue_status(0x00);
+	client->update();
+	EXPECT_TRUE(offeredDDIs.empty());
 }
 
 TEST_F(TaskControllerClientConnectedTest, ReceivedMessagesAreHandledInUpdate)
