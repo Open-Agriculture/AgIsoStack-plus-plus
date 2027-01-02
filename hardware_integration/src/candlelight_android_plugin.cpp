@@ -409,6 +409,7 @@ namespace isobus
 		std::uint32_t brp = 0; ///< Prescaler in use, for the log
 		std::array<std::unique_ptr<ReadRequest>, RX_REQUEST_COUNT> requests; ///< Queued reads
 		std::atomic<std::uint32_t> nextEchoId = { 0 }; ///< For written frames
+		std::atomic<std::uint32_t> writeTimeouts = { 0 }; ///< Writes in a row that timed out
 		std::deque<CANMessageFrame> received; ///< Data frames not read yet; only read_frame() uses it
 	};
 
@@ -537,7 +538,16 @@ namespace isobus
 			{
 				fail(Impl::describe("Writing to the adapter failed; was it unplugged?", errorNumber));
 			}
+			else if ((ETIMEDOUT == errorNumber) && (0 == impl->writeTimeouts.fetch_add(1)))
+			{
+				LOG_WARNING("[candleLight] Writes to the adapter time out: no other node may acknowledge them, or the adapter is stuck and needs to be unplugged");
+			}
 			return false;
+		}
+		const std::uint32_t timedOut = impl->writeTimeouts.exchange(0);
+		if (0 != timedOut)
+		{
+			LOG_INFO("[candleLight] Writes go through again after " + std::to_string(timedOut) + " timed out");
 		}
 		return static_cast<std::size_t>(result) == detail::HOST_FRAME_SIZE_NO_TIMESTAMP;
 	}
