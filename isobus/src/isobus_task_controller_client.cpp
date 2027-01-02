@@ -258,6 +258,7 @@ namespace isobus
 		if (!initialized)
 		{
 			discard_rx_messages(); // An answer to the previous run must not stop this one
+			shouldStayDisconnected = false;
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 			if (spawnThread)
 			{
@@ -424,9 +425,28 @@ namespace isobus
 		if (initialized)
 		{
 			LOCK_GUARD(Mutex, clientMutex);
+			shouldStayDisconnected = false;
 			stateChangedByApplication = true;
 			change_state(StateMachineState::Disconnected);
 		}
+	}
+
+	bool TaskControllerClient::deactivate()
+	{
+		bool retVal = false;
+		if (initialized && (!shouldTerminate))
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			if (!shouldStayDisconnected)
+			{
+				retVal = (StateMachineState::Connected == currentState);
+				shouldStayDisconnected = true;
+				stateChangedByApplication = true;
+				change_state(retVal ? StateMachineState::DeactivateObjectPool : StateMachineState::Disconnected);
+				clear_queues();
+			}
+		}
+		return retVal;
 	}
 
 	void TaskControllerClient::terminate()
@@ -769,7 +789,7 @@ namespace isobus
 				reportedDDOPVersion = 0;
 
 				// A client that has stopped waits here, the only state in which configure() takes another pool
-				if ((!shouldTerminate) && get_was_ddop_supplied())
+				if ((!shouldTerminate) && (!shouldStayDisconnected) && get_was_ddop_supplied())
 				{
 					set_state(StateMachineState::WaitForStartUpDelay);
 				}
@@ -1236,9 +1256,8 @@ namespace isobus
 				}
 				else if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, TWO_SECOND_TIMEOUT_MS))
 				{
-					LOG_ERROR("[TC]: Timeout sending object pool deactivate. Client terminated.");
+					LOG_ERROR("[TC]: Timeout sending object pool deactivate.");
 					set_state(StateMachineState::Disconnected);
-					request_termination(run);
 				}
 			}
 			break;
@@ -1255,9 +1274,8 @@ namespace isobus
 					}
 					else
 					{
-						LOG_ERROR("[TC]: Timeout waiting for deactivate object pool response. Client terminated.");
+						LOG_WARNING("[TC]: Timeout waiting for deactivate object pool response.");
 						set_state(StateMachineState::Disconnected);
-						request_termination(run);
 					}
 				}
 			}
@@ -2359,6 +2377,11 @@ namespace isobus
 										else
 										{
 											LOG_ERROR("[TC]: Object pool deactivation error.");
+										}
+
+										if (!parentTC->shouldReuploadAfterDDOPDeletion)
+										{
+											parentTC->set_state(StateMachineState::Disconnected);
 										}
 									}
 									else

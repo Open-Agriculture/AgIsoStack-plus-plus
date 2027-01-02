@@ -22,6 +22,7 @@
 #include "helpers/test_fixture.hpp"
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <thread>
@@ -225,6 +226,7 @@ public:
 
 	bool deactivate_object_pool(std::shared_ptr<ControlFunction>) override
 	{
+		deactivated = true;
 		return true;
 	}
 
@@ -317,6 +319,7 @@ public:
 	std::vector<std::vector<std::uint8_t>> designators;
 	ProcessDataCommands acknowledgedCommand = ProcessDataCommands::Reserved;
 	bool failDeletions = false;
+	bool deactivated = false;
 	bool enoughMemory = true;
 	std::uint8_t lastClientVersion = 0xFF;
 	bool lastClientVersionReceived = false;
@@ -2892,10 +2895,15 @@ protected:
 
 	void wait_for_upload_results(std::size_t count, TaskControllerClient &client, DerivedTcServer &server)
 	{
+		wait_until([this, count]() { return results.size() >= count; }, client, server);
+	}
+
+	void wait_until(const std::function<bool()> &isDone, TaskControllerClient &client, DerivedTcServer &server)
+	{
 		constexpr std::uint32_t STEP_MS = 5;
 		constexpr std::uint32_t LIMIT_MS = 60000;
 
-		for (std::uint32_t elapsed = 0; (results.size() < count) && (elapsed < LIMIT_MS); elapsed += STEP_MS)
+		for (std::uint32_t elapsed = 0; (!isDone()) && (elapsed < LIMIT_MS); elapsed += STEP_MS)
 		{
 			time_source.update_for_ms(STEP_MS);
 			client.update();
@@ -2937,6 +2945,11 @@ TEST_F(TaskControllerClientServerTest, AClientLearnsHowTheServerAnswered)
 	ASSERT_EQ(1u, results.size());
 	EXPECT_EQ(TaskControllerClient::ObjectPoolUploadResult::Outcome::Activated, results.at(0).outcome);
 	EXPECT_TRUE(client.get_is_connected());
+
+	EXPECT_TRUE(client.deactivate());
+	wait_until([&client]() { return TaskControllerClient::StateMachineState::Disconnected == client.get_state(); }, client, server);
+	EXPECT_TRUE(server.deactivated);
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client.get_state());
 
 	server.failActivations = true;
 	client.restart();
