@@ -495,7 +495,7 @@ namespace isobus
 
 		double PositionDeltaHighPrecisionRapidUpdate::get_latitude_delta() const
 		{
-			return (static_cast<double>(latitudeDelta) * 10E-7);
+			return (static_cast<double>(latitudeDelta) / COUNTS_PER_DEGREE);
 		}
 
 		bool PositionDeltaHighPrecisionRapidUpdate::set_latitude_delta(std::int32_t delta)
@@ -512,7 +512,7 @@ namespace isobus
 
 		double PositionDeltaHighPrecisionRapidUpdate::get_longitude_delta() const
 		{
-			return (static_cast<double>(longitudeDelta) * 10E-7);
+			return (static_cast<double>(longitudeDelta) / COUNTS_PER_DEGREE);
 		}
 
 		bool PositionDeltaHighPrecisionRapidUpdate::set_longitude_delta(std::int32_t delta)
@@ -573,8 +573,8 @@ namespace isobus
 			{
 				retVal = set_sequence_id(receivedMessage.get_uint8_at(0));
 				retVal |= set_time_delta(receivedMessage.get_uint8_at(1));
-				retVal |= set_latitude_delta(receivedMessage.get_uint24_at(2));
-				retVal |= set_longitude_delta(receivedMessage.get_uint24_at(5));
+				retVal |= set_latitude_delta(receivedMessage.get_int24_at(2));
+				retVal |= set_longitude_delta(receivedMessage.get_int24_at(5));
 				set_timestamp(SystemTiming::get_timestamp_ms());
 			}
 			else

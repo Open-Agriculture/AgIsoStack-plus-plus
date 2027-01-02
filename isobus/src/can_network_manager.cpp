@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -73,6 +74,13 @@ namespace isobus
 		controlFunction->pgnRequestProtocol.reset();
 		heartBeatInterfaces.at(controlFunction->get_can_port())->on_destroyed_internal_control_function(controlFunction);
 		internalControlFunctions.erase(std::remove(internalControlFunctions.begin(), internalControlFunctions.end(), controlFunction), internalControlFunctions.end());
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			deferredMessages.erase(std::remove_if(deferredMessages.begin(),
+			                                      deferredMessages.end(),
+			                                      [&controlFunction](const DeferredMessage &message) { return message.source == controlFunction; }),
+			                       deferredMessages.end());
+		}
 		deactivate_control_function(std::static_pointer_cast<ControlFunction>(controlFunction));
 	}
 
@@ -123,6 +131,31 @@ namespace isobus
 		return messageTransmittedEventDispatcher;
 	}
 
+	void CANNetworkManager::add_sniffed_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent)
+	{
+		LOCK_GUARD(Mutex, sniffedMessageCallbacksMutex);
+		sniffedMessageCallbacks.emplace_back(parameterGroupNumber, callback, parent, nullptr);
+	}
+
+	void CANNetworkManager::remove_sniffed_message_callback(std::uint32_t parameterGroupNumber, CANLibCallback callback, void *parent)
+	{
+		ParameterGroupNumberCallbackData tempObject(parameterGroupNumber, callback, parent, nullptr);
+		LOCK_GUARD(Mutex, sniffedMessageCallbacksMutex);
+		auto callbackLocation = std::find(sniffedMessageCallbacks.begin(), sniffedMessageCallbacks.end(), tempObject);
+		if (sniffedMessageCallbacks.end() != callbackLocation)
+		{
+			sniffedMessageCallbacks.erase(callbackLocation);
+		}
+	}
+
+	bool CANNetworkManager::is_sniffed_parameter_group_number_of_interest(std::uint32_t parameterGroupNumber)
+	{
+		LOCK_GUARD(Mutex, sniffedMessageCallbacksMutex);
+		return std::any_of(sniffedMessageCallbacks.begin(), sniffedMessageCallbacks.end(), [parameterGroupNumber](const ParameterGroupNumberCallbackData &currentCallback) {
+			return currentCallback.get_parameter_group_number() == parameterGroupNumber;
+		});
+	}
+
 	std::shared_ptr<InternalControlFunction> CANNetworkManager::get_internal_control_function(std::shared_ptr<ControlFunction> controlFunction) const
 	{
 		std::shared_ptr<InternalControlFunction> retVal = nullptr;
@@ -165,6 +198,51 @@ namespace isobus
 	                                         TransmitCompleteCallback transmitCompleteCallback,
 	                                         void *parentPointer,
 	                                         DataChunkCallback frameChunkCallback)
+	{
+		bool retVal = false;
+
+		if ((nullptr != sourceControlFunction) &&
+		    (parameterGroupNumber != static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) &&
+		    (sourceControlFunction->is_in_post_claim_quiet_period() ||
+		     has_waiting_single_frame(parameterGroupNumber, dataLength, sourceControlFunction, destinationControlFunction)))
+		{
+			// Hold the message back until the source may send again, so that a response to a request is not lost
+			if ((nullptr != dataBuffer) &&
+			    (nullptr == frameChunkCallback) &&
+			    (dataLength > 0) &&
+			    (dataLength <= CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH))
+			{
+				LOCK_GUARD(Mutex, deferredMessagesMutex);
+				if (deferredMessages.size() < MAX_DEFERRED_MESSAGES)
+				{
+					deferredMessages.push_back({ parameterGroupNumber,
+					                             std::vector<std::uint8_t>(dataBuffer, dataBuffer + dataLength),
+					                             sourceControlFunction,
+					                             destinationControlFunction,
+					                             priority,
+					                             transmitCompleteCallback,
+					                             parentPointer,
+					                             0 });
+					retVal = true;
+				}
+			}
+		}
+		else
+		{
+			retVal = transmit_can_message(parameterGroupNumber, dataBuffer, dataLength, sourceControlFunction, destinationControlFunction, priority, transmitCompleteCallback, parentPointer, frameChunkCallback);
+		}
+		return retVal;
+	}
+
+	bool CANNetworkManager::transmit_can_message(std::uint32_t parameterGroupNumber,
+	                                             const std::uint8_t *dataBuffer,
+	                                             std::uint32_t dataLength,
+	                                             std::shared_ptr<InternalControlFunction> sourceControlFunction,
+	                                             std::shared_ptr<ControlFunction> destinationControlFunction,
+	                                             CANIdentifier::CANPriority priority,
+	                                             TransmitCompleteCallback transmitCompleteCallback,
+	                                             void *parentPointer,
+	                                             DataChunkCallback frameChunkCallback)
 	{
 		bool retVal = false;
 
@@ -231,6 +309,142 @@ namespace isobus
 		return retVal;
 	}
 
+	void CANNetworkManager::send_deferred_messages()
+	{
+		std::vector<DeferredMessage> messagesToSend;
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			for (auto message = deferredMessages.begin(); message != deferredMessages.end();)
+			{
+				if (!message->source->is_in_post_claim_quiet_period())
+				{
+					if (message->data.size() <= CAN_DATA_LENGTH)
+					{
+						singleFramesBeingSent.emplace_back(message->source, message->destination, message->parameterGroupNumber);
+					}
+					messagesToSend.push_back(std::move(*message));
+					message = deferredMessages.erase(message);
+				}
+				else
+				{
+					++message;
+				}
+			}
+		}
+		if (messagesToSend.empty())
+		{
+			return;
+		}
+
+		// Sent unlocked, as sending can call the transmit complete callback.
+		// Once a message has to be tried again, the later ones of its source wait behind it, but only those to the same
+		// destination and of the same kind: a single frame never waits for a transport session.
+		std::vector<DeferredMessage> messagesToRetry;
+		std::vector<std::tuple<std::shared_ptr<InternalControlFunction>, std::shared_ptr<ControlFunction>, bool>> waitingKeys;
+		// Once a single frame is given up, the newer ones of its PGN that wait behind it fail too. Each of them would
+		// otherwise get its own retry time, so they would pile up and go out much too late.
+		std::vector<std::tuple<std::shared_ptr<InternalControlFunction>, std::shared_ptr<ControlFunction>, std::uint32_t>> givenUpSingleFrames;
+		for (auto &message : messagesToSend)
+		{
+			const bool isSingleFrame = message.data.size() <= CAN_DATA_LENGTH;
+			const auto singleFrameKey = std::make_tuple(message.source, message.destination, message.parameterGroupNumber);
+			bool failed = isSingleFrame && (givenUpSingleFrames.end() != std::find(givenUpSingleFrames.begin(), givenUpSingleFrames.end(), singleFrameKey));
+			const auto waitingKey = std::make_tuple(message.source, message.destination, !isSingleFrame);
+			if ((!failed) && (waitingKeys.end() != std::find(waitingKeys.begin(), waitingKeys.end(), waitingKey)))
+			{
+				if (isSingleFrame && (0 == message.firstFailedSendTimestamp_ms))
+				{
+					// Its time starts while it waits, or each PGN would only be given up long after the one in front of it
+					message.firstFailedSendTimestamp_ms = SystemTiming::get_timestamp_ms();
+				}
+				messagesToRetry.push_back(std::move(message));
+				continue;
+			}
+
+			if ((!failed) &&
+			    (!transmit_can_message(message.parameterGroupNumber,
+			                           message.data.data(),
+			                           static_cast<std::uint32_t>(message.data.size()),
+			                           message.source,
+			                           message.destination,
+			                           message.priority,
+			                           message.transmitCompleteCallback,
+			                           message.parentPointer,
+			                           nullptr)))
+			{
+				if (!message.source->holds_address())
+				{
+					failed = true;
+				}
+				else if ((!isSingleFrame) && has_blocking_transport_session(message))
+				{
+					// A BAM of the same source, or an RTS/CTS session to the same destination, is still
+					// running (ISO 11783-3): wait for it, however long it takes, and count from its end.
+					message.firstFailedSendTimestamp_ms = 0;
+				}
+				else if (0 == message.firstFailedSendTimestamp_ms)
+				{
+					message.firstFailedSendTimestamp_ms = SystemTiming::get_timestamp_ms();
+				}
+				else if (SystemTiming::time_expired_ms(message.firstFailedSendTimestamp_ms, DEFERRED_MESSAGE_RETRY_MS))
+				{
+					failed = true;
+					if (isSingleFrame)
+					{
+						givenUpSingleFrames.push_back(singleFrameKey);
+					}
+				}
+
+				if (!failed)
+				{
+					waitingKeys.push_back(waitingKey);
+					messagesToRetry.push_back(std::move(message));
+				}
+			}
+
+			if (failed && (nullptr != message.transmitCompleteCallback))
+			{
+				message.transmitCompleteCallback(message.parameterGroupNumber,
+				                                 static_cast<std::uint32_t>(message.data.size()),
+				                                 message.source,
+				                                 message.destination,
+				                                 false,
+				                                 message.parentPointer);
+			}
+		}
+
+		// In front of the messages held back since, so the order of the messages is kept
+		LOCK_GUARD(Mutex, deferredMessagesMutex);
+		singleFramesBeingSent.clear();
+		deferredMessages.insert(deferredMessages.begin(),
+		                        std::make_move_iterator(messagesToRetry.begin()),
+		                        std::make_move_iterator(messagesToRetry.end()));
+	}
+
+	bool CANNetworkManager::has_blocking_transport_session(const DeferredMessage &message)
+	{
+		const auto port = message.source->get_can_port();
+		return transportProtocols[port]->has_session(message.source, message.destination) ||
+		  extendedTransportProtocols[port]->has_session(message.source, message.destination);
+	}
+
+	bool CANNetworkManager::has_waiting_single_frame(std::uint32_t parameterGroupNumber,
+	                                                 std::uint32_t dataLength,
+	                                                 const std::shared_ptr<InternalControlFunction> &source,
+	                                                 const std::shared_ptr<ControlFunction> &destination)
+	{
+		if (dataLength > CAN_DATA_LENGTH)
+		{
+			return false;
+		}
+
+		LOCK_GUARD(Mutex, deferredMessagesMutex);
+		return std::any_of(deferredMessages.begin(), deferredMessages.end(), [&](const DeferredMessage &message) {
+			       return (message.source == source) && (message.destination == destination) && (message.parameterGroupNumber == parameterGroupNumber) && (message.data.size() <= CAN_DATA_LENGTH);
+		       }) ||
+		  (singleFramesBeingSent.end() != std::find(singleFramesBeingSent.begin(), singleFramesBeingSent.end(), std::make_tuple(source, destination, parameterGroupNumber)));
+	}
+
 	void CANNetworkManager::update()
 	{
 		if (!initialized)
@@ -270,6 +484,8 @@ namespace isobus
 			heartBeatInterfaces.at(i)->update();
 		}
 
+		send_deferred_messages();
+
 		process_tx_messages();
 
 		update_internal_cfs();
@@ -281,6 +497,7 @@ namespace isobus
 		{
 			transportProtocols[i]->update();
 			extendedTransportProtocols[i]->update();
+			transportProtocolSniffers[i]->update();
 			fastPacketProtocol[i]->update();
 		}
 		update_busload_history();
@@ -396,6 +613,9 @@ namespace isobus
 		LOG_DEBUG("[NM]: %s control function at address '%d' is deactivated.",
 		          controlFunction->get_type_string().c_str(),
 		          controlFunction->get_address());
+
+		// The application and open sessions can still hold it, and sending only checks the address
+		controlFunction->address = NULL_CAN_ADDRESS;
 	}
 
 	void CANNetworkManager::add_control_function_status_change_callback(ControlFunctionStateCallback callback)
@@ -568,6 +788,15 @@ namespace isobus
 			extendedTransportProtocols.at(i).reset(new ExtendedTransportProtocolManager(send_frame_callback, receive_message_callback, &configuration));
 			fastPacketProtocol.at(i).reset(new FastPacketProtocol(send_frame_callback));
 			heartBeatInterfaces.at(i).reset(new HeartbeatInterface(send_frame_callback));
+
+			auto sniffed_parameter_group_number_filter = [this](std::uint32_t parameterGroupNumber) {
+				return this->is_sniffed_parameter_group_number_of_interest(parameterGroupNumber);
+			};
+
+			auto sniffed_message_callback = [this](const CANMessage &message) {
+				this->process_sniffed_message_callbacks(message);
+			};
+			transportProtocolSniffers.at(i).reset(new TransportProtocolSniffer(sniffed_parameter_group_number_filter, sniffed_message_callback, &configuration));
 		}
 	}
 
@@ -609,9 +838,9 @@ namespace isobus
 				// Need to evict them from the table and move them to the inactive list
 				targetControlFunction->address = NULL_CAN_ADDRESS;
 				inactiveControlFunctions.push_back(targetControlFunction);
-				LOG_INFO("[NM]: %s CF '%016llx' is evicted from address '%d' on channel '%d', as their address is probably stolen.",
+				LOG_INFO("[NM]: %s CF '%s' is evicted from address '%d' on channel '%d', as their address is probably stolen.",
 				         targetControlFunction->get_type_string().c_str(),
-				         targetControlFunction->get_NAME().get_full_name(),
+				         NAMEHexString(targetControlFunction->get_NAME().get_full_name()).c_str(),
 				         claimedAddress,
 				         channelIndex);
 				targetControlFunction = nullptr;
@@ -641,14 +870,15 @@ namespace isobus
 					targetControlFunction->claimedAddressSinceLastAddressClaimRequest = true;
 					targetControlFunction->missedAddressClaimRequests = 0;
 
-					LOG_DEBUG("[NM]: %s CF '%016llx' is now active at address '%d' on channel '%d'.",
+					LOG_DEBUG("[NM]: %s CF '%s' is now active at address '%d' on channel '%d'.",
 					          targetControlFunction->get_type_string().c_str(),
-					          targetControlFunction->get_NAME().get_full_name(),
+					          NAMEHexString(targetControlFunction->get_NAME().get_full_name()).c_str(),
 					          claimedAddress,
 					          channelIndex);
 					onlineControlFunction = targetControlFunction;
 				}
 			}
+			inactiveControlFunctions.remove(targetControlFunction);
 		}
 		else if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest) == message.get_identifier().get_parameter_group_number()) &&
 		         (channelIndex < CAN_PORT_MAXIMUM))
@@ -740,6 +970,7 @@ namespace isobus
 
 							// ECU has claimed since the last update, add it to the table
 							targetControlFunction = currentInternalControlFunction;
+							inactiveControlFunctions.remove(targetControlFunction);
 							if (addressChanged)
 							{
 								claimedControlFunctions.emplace_back(currentInternalControlFunction, claimedAddress);
@@ -811,7 +1042,14 @@ namespace isobus
 		if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == CANIdentifier(rxFrame.identifier).get_parameter_group_number()) &&
 		    (CAN_DATA_LENGTH == rxFrame.dataLength) &&
 		    (rxFrame.channel < CAN_PORT_MAXIMUM) &&
-		    (CANIdentifier(rxFrame.identifier).get_source_address() < NULL_CAN_ADDRESS))
+		    (NULL_CAN_ADDRESS == CANIdentifier(rxFrame.identifier).get_source_address()))
+		{
+			process_cannot_claim(rxFrame);
+		}
+		else if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) == CANIdentifier(rxFrame.identifier).get_parameter_group_number()) &&
+		         (CAN_DATA_LENGTH == rxFrame.dataLength) &&
+		         (rxFrame.channel < CAN_PORT_MAXIMUM) &&
+		         (CANIdentifier(rxFrame.identifier).get_source_address() < NULL_CAN_ADDRESS))
 		{
 			LOCK_GUARD(RecursiveMutex, controlFunctionsMutex);
 
@@ -875,9 +1113,9 @@ namespace isobus
 						}
 						if (0 != partner->get_NAME().get_full_name())
 						{
-							LOG_INFO("[NM]: Offline partner %016llx replaced by %016llx on channel %u.",
-							         partner->get_NAME().get_full_name(),
-							         claimedNAME,
+							LOG_INFO("[NM]: Offline partner %s replaced by %s on channel %u.",
+							         NAMEHexString(partner->get_NAME().get_full_name()).c_str(),
+							         NAMEHexString(claimedNAME).c_str(),
 							         rxFrame.channel);
 						}
 						partner->controlFunctionNAME = NAME(claimedNAME);
@@ -916,19 +1154,19 @@ namespace isobus
 								              // re-arbitrate our address.
 								              if ((claimedNAME > cf->get_NAME().get_full_name()) && std::static_pointer_cast<InternalControlFunction>(cf)->holds_address())
 								              {
-									              LOG_DEBUG("[AC]: Internal control function %016llx on channel %u won address contention against an ECU with NAME %016llx.",
-									                        cf->get_NAME().get_full_name(),
+									              LOG_DEBUG("[AC]: Internal control function %s on channel %u won address contention against an ECU with NAME %s.",
+									                        NAMEHexString(cf->get_NAME().get_full_name()).c_str(),
 									                        cf->get_can_port(),
-									                        claimedNAME);
+									                        NAMEHexString(claimedNAME).c_str());
 									              std::static_pointer_cast<InternalControlFunction>(cf)->set_current_state(InternalControlFunction::State::SendReclaimAddressOnRequest);
 									              wonContention = true;
 								              }
 								              else
 								              {
-									              LOG_WARNING("[AC]: Internal control function %016llx on channel %u must re-arbitrate its address because it was stolen by another ECU with NAME %016llx.",
-									                          cf->get_NAME().get_full_name(),
+									              LOG_WARNING("[AC]: Internal control function %s on channel %u must re-arbitrate its address because it was stolen by another ECU with NAME %s.",
+									                          NAMEHexString(cf->get_NAME().get_full_name()).c_str(),
 									                          cf->get_can_port(),
-									                          claimedNAME);
+									                          NAMEHexString(claimedNAME).c_str());
 
 									              // This check is not strictly needed, but sanity check the state of the address claim state machine
 									              // to ensure we're not advancing it. We don't want to go from an unclaimed state to the contention state.
@@ -978,9 +1216,9 @@ namespace isobus
 				}
 				else
 				{
-					LOG_INFO("[NM]: %s control function with name %016llx has claimed address %u on channel %u.",
+					LOG_INFO("[NM]: %s control function with name %s has claimed address %u on channel %u.",
 					         foundControlFunction->get_type_string().c_str(),
-					         foundControlFunction->get_NAME().get_full_name(),
+					         NAMEHexString(foundControlFunction->get_NAME().get_full_name()).c_str(),
 					         claimedAddress,
 					         foundControlFunction->get_can_port());
 					foundControlFunction->address = claimedAddress;
@@ -992,6 +1230,55 @@ namespace isobus
 		if (nullptr != onlineControlFunction)
 		{
 			process_control_function_state_change_callback(onlineControlFunction, ControlFunctionState::Online);
+		}
+	}
+
+	void CANNetworkManager::process_cannot_claim(const CANMessageFrame &rxFrame)
+	{
+		std::uint64_t cannotClaimNAME = 0;
+		for (std::uint8_t byteIndex = 0; byteIndex < CAN_DATA_LENGTH; byteIndex++)
+		{
+			cannotClaimNAME |= (static_cast<std::uint64_t>(rxFrame.data[byteIndex]) << (8 * byteIndex));
+		}
+
+		std::shared_ptr<ControlFunction> offlineControlFunction;
+		bool partnerTookOver = false;
+		{
+			LOCK_GUARD(RecursiveMutex, controlFunctionsMutex);
+
+			// Only a CF in the table is online. The null address is never used as an index, and our own CFs handle their claims themselves.
+			for (auto &tableEntry : controlFunctionTable[rxFrame.channel])
+			{
+				if ((nullptr != tableEntry) &&
+				    (ControlFunction::Type::Internal != tableEntry->get_type()) &&
+				    (tableEntry->get_NAME().get_full_name() == cannotClaimNAME))
+				{
+					offlineControlFunction = tableEntry;
+					LOG_INFO("[NM]: Control function with address %u and NAME %s could not claim an address and is now offline on channel %u.",
+					         offlineControlFunction->get_address(),
+					         NAMEHexString(cannotClaimNAME).c_str(),
+					         rxFrame.channel);
+					inactiveControlFunctions.push_back(offlineControlFunction);
+					tableEntry = nullptr;
+					offlineControlFunction->address = NULL_CAN_ADDRESS;
+					break;
+				}
+			}
+
+			// The same as for a partner that stops answering requests for address claim
+			if ((nullptr != offlineControlFunction) && (ControlFunction::Type::Partnered == offlineControlFunction->get_type()))
+			{
+				partnerTookOver = take_over_online_external_control_function(std::static_pointer_cast<PartneredControlFunction>(offlineControlFunction), rxFrame.channel);
+			}
+		}
+
+		if (nullptr != offlineControlFunction)
+		{
+			process_control_function_state_change_callback(offlineControlFunction, ControlFunctionState::Offline);
+		}
+		if (partnerTookOver)
+		{
+			process_control_function_state_change_callback(offlineControlFunction, ControlFunctionState::Online);
 		}
 	}
 
@@ -1026,8 +1313,8 @@ namespace isobus
 						controlFunctionTable[partner->get_can_port()][partner->address] = std::shared_ptr<ControlFunction>(partner);
 						partnersComingOnline.push_back(partner);
 
-						LOG_INFO("[NM]: A partner with name %016llx has claimed address %u on channel %u.",
-						         partner->get_NAME().get_full_name(),
+						LOG_INFO("[NM]: A partner with name %s has claimed address %u on channel %u.",
+						         NAMEHexString(partner->get_NAME().get_full_name()).c_str(),
 						         partner->get_address(),
 						         partner->get_can_port());
 						break;
@@ -1123,12 +1410,35 @@ namespace isobus
 		for (const auto &currentCallback : callbacksCopy)
 		{
 			if ((currentCallback.get_parameter_group_number() == currentMessage.get_identifier().get_parameter_group_number()) &&
-			    ((nullptr == currentMessage.get_destination_control_function()) ||
-			     (ControlFunction::Type::Internal == currentMessage.get_destination_control_function()->get_type())) &&
+			    (currentMessage.is_broadcast() || currentMessage.is_destination_our_device()) &&
 			    is_registered(anyControlFunctionCallbacksMutex, anyControlFunctionParameterGroupNumberCallbacks, currentCallback))
 			{
 				currentCallback.get_callback()(currentMessage, currentCallback.get_parent());
 			}
+		}
+	}
+
+	void CANNetworkManager::process_sniffed_message_callbacks(const CANMessage &currentMessage)
+	{
+		std::vector<ParameterGroupNumberCallbackData> matchingCallbacks;
+
+		{
+			// Call a copy so a callback can add or remove callbacks without deadlocking; copying only the
+			// matches keeps unsniffed frames allocation free
+			LOCK_GUARD(Mutex, sniffedMessageCallbacksMutex);
+			for (const auto &currentCallback : sniffedMessageCallbacks)
+			{
+				if ((currentCallback.get_parameter_group_number() == currentMessage.get_identifier().get_parameter_group_number()) &&
+				    (nullptr != currentCallback.get_callback()))
+				{
+					matchingCallbacks.push_back(currentCallback);
+				}
+			}
+		}
+
+		for (const auto &currentCallback : matchingCallbacks)
+		{
+			currentCallback.get_callback()(currentMessage, currentCallback.get_parent());
 		}
 	}
 
@@ -1192,7 +1502,7 @@ namespace isobus
 		std::shared_ptr<ControlFunction> messageSource = message.get_source_control_function();
 		const auto message_parameter_group_number = message.get_identifier().get_parameter_group_number();
 
-		if ((nullptr == messageDestination) &&
+		if (message.is_broadcast() &&
 		    ((nullptr != messageSource) ||
 		     ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::ParameterGroupNumberRequest) == message_parameter_group_number) &&
 		      (NULL_CAN_ADDRESS == message.get_identifier().get_source_address()))))
@@ -1256,6 +1566,7 @@ namespace isobus
 			// Update Special Callbacks, like protocols and non-cf specific ones
 			transportProtocols.at(message->get_can_port_index())->process_message(*message);
 			extendedTransportProtocols.at(message->get_can_port_index())->process_message(*message);
+			transportProtocolSniffers.at(message->get_can_port_index())->process_message(*message);
 			fastPacketProtocol.at(message->get_can_port_index())->process_message(*message);
 			heartBeatInterfaces.at(message->get_can_port_index())->process_rx_message(*message);
 			process_protocol_pgn_callbacks(*message);
@@ -1263,6 +1574,7 @@ namespace isobus
 
 			// Update Others
 			process_can_message_for_global_and_partner_callbacks(*message);
+			process_sniffed_message_callbacks(*message);
 		}
 	}
 
@@ -1308,7 +1620,7 @@ namespace isobus
 						if ((tableEntry->missedAddressClaimRequests + 1) < MISSED_REQUESTS_BEFORE_OFFLINE)
 						{
 							tableEntry->missedAddressClaimRequests++;
-							LOG_DEBUG("[NM]: Control function with address %u and NAME %016llx did not answer a request for address claim on channel %u.", tableEntry->get_address(), tableEntry->get_NAME().get_full_name(), channelIndex);
+							LOG_DEBUG("[NM]: Control function with address %u and NAME %s did not answer a request for address claim on channel %u.", tableEntry->get_address(), NAMEHexString(tableEntry->get_NAME().get_full_name()).c_str(), channelIndex);
 							continue;
 						}
 						tableEntry->missedAddressClaimRequests = MISSED_REQUESTS_BEFORE_OFFLINE;
@@ -1317,7 +1629,7 @@ namespace isobus
 						if (ControlFunction::Type::Internal != controlFunction->get_type())
 						{
 							inactiveControlFunctions.push_back(controlFunction);
-							LOG_INFO("[NM]: Control function with address %u and NAME %016llx is now offline on channel %u.", controlFunction->get_address(), controlFunction->get_NAME(), channelIndex);
+							LOG_INFO("[NM]: Control function with address %u and NAME %s is now offline on channel %u.", controlFunction->get_address(), NAMEHexString(controlFunction->get_NAME().get_full_name()).c_str(), channelIndex);
 							tableEntry = nullptr;
 							controlFunction->address = NULL_CAN_ADDRESS;
 
@@ -1362,9 +1674,9 @@ namespace isobus
 			    (ControlFunction::Type::External == tableEntry->get_type()) &&
 			    (partner->check_matches_name(tableEntry->get_NAME())))
 			{
-				LOG_INFO("[NM]: Offline partner %016llx replaced by %016llx at address %u on channel %u.",
-				         partner->get_NAME().get_full_name(),
-				         tableEntry->get_NAME().get_full_name(),
+				LOG_INFO("[NM]: Offline partner %s replaced by %s at address %u on channel %u.",
+				         NAMEHexString(partner->get_NAME().get_full_name()).c_str(),
+				         NAMEHexString(tableEntry->get_NAME().get_full_name()).c_str(),
 				         tableEntry->get_address(),
 				         channelIndex);
 				inactiveControlFunctions.remove(partner);
@@ -1399,6 +1711,7 @@ namespace isobus
 		process_can_message_for_global_and_partner_callbacks(message);
 		process_any_control_function_pgn_callbacks(message);
 		process_rx_message_for_address_claiming(message);
+		process_sniffed_message_callbacks(message);
 	}
 
 } // namespace isobus

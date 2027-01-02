@@ -34,6 +34,24 @@ namespace isobus
 		/// @returns A colour from this working set's current colour table, by index
 		VTColourVector get_colour(std::uint8_t colourIndex) const;
 
+		/// @brief Selects a Colour Map object, through which every colour index of this working set's objects is shown (ISO 11783-6:2018 4.8 and B.17)
+		/// @details get_colour() and get_mapped_colour_index() then map each colour index through it.
+		/// A colour index past the end of the Colour Map object keeps its own colour.
+		/// @param[in] colourMap The Colour Map object to select
+		void select_colour_map(const ColourMap &colourMap);
+
+		/// @brief Restores the default colour mapping, in which each colour index is shown with its own colour
+		void reset_colour_map();
+
+		/// @brief Returns the Colour Map object that select_colour_map() selected
+		/// @returns The object ID of the selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping
+		std::uint16_t get_selected_colour_map() const;
+
+		/// @brief Returns the VT colour index that a colour index of this working set's objects is shown with, through the selected Colour Map object
+		/// @param[in] colourIndex The colour index of an object attribute
+		/// @returns The VT colour index to show, the same index for the default colour mapping
+		std::uint8_t get_mapped_colour_index(std::uint8_t colourIndex) const;
+
 		/// @brief Returns the working set's object tree
 		/// @returns The working set's object tree
 		const std::map<std::uint16_t, std::shared_ptr<VTObject>> &get_object_tree() const;
@@ -60,6 +78,16 @@ namespace isobus
 		/// @returns The IOP file data by index of IOP file
 		std::vector<std::uint8_t> &get_iop_raw_data(std::size_t index);
 
+		/// @brief Returns a copy of an IOP file with the current state of its objects written into it
+		/// @details Store Version stores the objects as they are, with their current attributes and values
+		/// (ISO 11783-6:2018 E.4 and E.12), and the IOP files hold the objects as they were transferred.
+		/// The copy gets the current attributes, values, child positions, list items, polygon points and strings
+		/// of the objects in the object tree. Records stay at their length, so a string is padded with spaces,
+		/// and a record of an object that is not in the object tree, or of a type this does not know, is copied as it is.
+		/// @param[in] index The index of the IOP file to copy
+		/// @returns The IOP file with the current state of its objects
+		std::vector<std::uint8_t> get_iop_raw_data_with_current_state(std::size_t index);
+
 		/// @brief Returns the object ID of the the faulting object if parsing the object pool failed
 		/// @returns The object ID of the faulting object if parsing the object pool failed
 		std::uint16_t get_object_pool_faulting_object_id();
@@ -69,10 +97,20 @@ namespace isobus
 		std::uint16_t get_object_pool_faulting_parent_object_id();
 
 	protected:
+		/// @brief Checks if an object can replace the object with the same ID, and logs a replacement by another type
+		/// @details During an upload any type can replace any other. In an active pool only an Object Pointer can replace,
+		/// or be replaced by, an object of another type. The Working Set only ever replaces a Working Set.
+		/// @param[in] objectID The object ID of both objects
+		/// @param[in] existingType The type of the object to replace
+		/// @param[in] newType The type of the object that replaces it
+		/// @param[in] isPoolActive True if the object to replace is in an active pool, false if it is from the same upload
+		/// @returns true if the object can be replaced
+		static bool check_object_replacement(std::uint16_t objectID, VirtualTerminalObjectType existingType, VirtualTerminalObjectType newType, bool isPoolActive);
+
 		/// @brief Adds an object to the object tree, and replaces an object
-		/// if there's already one in the tree with the same ID and of the same type.
+		/// if there's already one in the tree with the same ID and check_object_replacement() allows it.
 		/// @param[in] objectToAdd The object to add to the object tree
-		/// @returns true if the object was added or replaced, false if it is nullptr or the object with its ID is of another type
+		/// @returns true if the object was added or replaced, false if it is nullptr or can't replace the object with its ID
 		bool add_or_replace_object(std::shared_ptr<VTObject> objectToAdd);
 
 		/// @brief Parses one object in the remaining object pool data
@@ -130,6 +168,8 @@ namespace isobus
 
 		std::mutex managedWorkingSetMutex; ///< A mutex to protect the interface of the managed working set
 		VTColourTable workingSetColourTable; ///< This working set's colour table
+		std::array<std::uint8_t, 256> colourMapIndexes = {}; ///< The VT colour index of each colour index, while a Colour Map object is selected
+		std::atomic<std::uint16_t> selectedColourMapObjectID = { NULL_OBJECT_ID }; ///< The selected Colour Map object, or NULL_OBJECT_ID for the default colour mapping
 		std::atomic<std::uint32_t> iopSize = { 0 }; ///< Total size of the IOP in bytes, read by other threads to report progress
 		std::atomic<std::uint32_t> transferredIopSize = { 0 }; ///< Total number of IOP bytes transferred, read by other threads to report progress
 		std::map<std::uint16_t, std::shared_ptr<VTObject>> vtObjectTree; ///< The C++ object representation (deserialized) of the object pool being managed

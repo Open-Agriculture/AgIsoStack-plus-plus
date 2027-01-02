@@ -15,6 +15,8 @@
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=ad3154_ISO11783-CAN-Stack&metric=coverage)](https://sonarcloud.io/summary/new_code?id=ad3154_ISO11783-CAN-Stack)
 [![Cite this repository](https://img.shields.io/badge/Cite-CITATION.cff-blue)](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/blob/main/CITATION.cff)
 
+⭐ Using AgIsoStack++? [Tell us how](https://github.com/Open-Agriculture/AgIsoStack-plus-plus/discussions/1035), and give it a star if it is useful for you!
+
 </div>
 
 ![AgIsoStack++Logo](docs/images/wideLogoTransparent.png)

@@ -10,6 +10,7 @@
 #include "isobus/isobus/can_partnered_control_function.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -25,6 +26,44 @@
 #include "helpers/test_fixture.hpp"
 
 using namespace isobus;
+
+static bool wasAnyControlFunctionCallbackHit = false;
+
+static void test_any_control_function_callback(const CANMessage &, void *)
+{
+	wasAnyControlFunctionCallbackHit = true;
+}
+
+static std::uint32_t sniffedMessageCount = 0;
+static std::shared_ptr<ControlFunction> sniffedMessageSource = nullptr;
+static std::shared_ptr<ControlFunction> sniffedMessageDestination = nullptr;
+
+static void test_sniffed_message_callback(const CANMessage &message, void *)
+{
+	sniffedMessageCount++;
+	sniffedMessageSource = message.get_source_control_function();
+	sniffedMessageDestination = message.get_destination_control_function();
+}
+
+static std::uint32_t sniffedPayloadLength = 0;
+static std::vector<std::uint8_t> sniffedPayload;
+
+static void test_sniffed_payload_callback(const CANMessage &message, void *)
+{
+	sniffedMessageCount++;
+	sniffedPayloadLength = message.get_data_length();
+	sniffedPayload = message.get_data();
+	sniffedMessageSource = message.get_source_control_function();
+	sniffedMessageDestination = message.get_destination_control_function();
+}
+
+static void test_reentrant_sniffed_message_callback(const CANMessage &message, void *)
+{
+	sniffedMessageCount++;
+	// Calling back into the registry from inside a callback must not deadlock
+	CANNetworkManager::CANNetwork.is_sniffed_parameter_group_number_of_interest(message.get_identifier().get_parameter_group_number());
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(message.get_identifier().get_parameter_group_number(), test_reentrant_sniffed_message_callback, nullptr);
+}
 
 class CoreTest : public AgIsoStackTestFixture
 {
@@ -211,6 +250,21 @@ protected:
 		return found;
 	}
 
+	std::vector<std::uint8_t> first_bytes_of_frames(VirtualCANPlugin &plugin, std::uint32_t identifier)
+	{
+		std::vector<std::uint8_t> firstBytes;
+		CANMessageFrame frame;
+		while (!plugin.get_queue_empty())
+		{
+			plugin.read_frame(frame);
+			if (identifier == frame.identifier)
+			{
+				firstBytes.push_back(frame.data[0]);
+			}
+		}
+		return firstBytes;
+	}
+
 	void request_address_claim(std::shared_ptr<InternalControlFunction> internalControlFunction)
 	{
 		const CANMessageFrame requestFrame = test_helpers::create_message_frame_pgn_request(0xEE00, nullptr, nullptr);
@@ -261,6 +315,12 @@ protected:
 		CANNetworkManager::CANNetwork.update();
 		time_source.update_for_ms(1500);
 		CANNetworkManager::CANNetwork.update();
+	}
+
+	std::size_t count_list_entries(const std::shared_ptr<ControlFunction> &controlFunction)
+	{
+		const auto controlFunctions = CANNetworkManager::CANNetwork.get_control_functions(true);
+		return std::count(controlFunctions.begin(), controlFunctions.end(), controlFunction);
 	}
 
 	// An inactive CF sits at the null address, the same SA a Cannot Claim comes from
@@ -697,6 +757,28 @@ TEST_F(CoreTest, RestoredControlFunctionSurvivesTheNextPrune)
 	EXPECT_TRUE(returningCF->get_address_valid());
 }
 
+TEST_F(CoreTest, ControlFunctionThatComesBackOnlineIsListedOnce)
+{
+	constexpr std::uint8_t TEST_CHANNEL = 3;
+	constexpr std::uint8_t RETURNING_ADDRESS = 0xA0;
+	move_past_time_zero();
+
+	const NAME returningName = test_helpers::find_available_name(TEST_CHANNEL);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(TEST_CHANNEL, RETURNING_ADDRESS, returningName));
+	CANNetworkManager::CANNetwork.update();
+	const auto returningCF = CANNetworkManager::CANNetwork.get_control_function(TEST_CHANNEL, RETURNING_ADDRESS);
+	ASSERT_NE(nullptr, returningCF);
+
+	miss_address_claim_request(TEST_CHANNEL);
+	miss_address_claim_request(TEST_CHANNEL);
+	ASSERT_FALSE(returningCF->get_address_valid());
+	EXPECT_EQ(1u, count_list_entries(returningCF));
+
+	answer_address_claim_request(TEST_CHANNEL, RETURNING_ADDRESS, returningName);
+	ASSERT_TRUE(returningCF->get_address_valid());
+	EXPECT_EQ(1u, count_list_entries(returningCF));
+}
+
 TEST_F(CoreTest, ControlFunctionThatSkipsOneRequestStaysOnline)
 {
 	constexpr std::uint8_t TEST_CHANNEL = 3;
@@ -941,6 +1023,7 @@ TEST_F(CoreTest, OfflinePartnerTakesTheNextMatchingName)
 	EXPECT_EQ(secondName, partner->get_NAME());
 	EXPECT_EQ(partner, CANNetworkManager::CANNetwork.get_control_function(TEST_CHANNEL, SECOND_ADDRESS));
 	EXPECT_FALSE(secondCF->get_address_valid());
+	EXPECT_EQ(1u, count_list_entries(partner));
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(partner);
 }
@@ -989,6 +1072,606 @@ TEST_F(CoreTest, SimilarControlFunctions)
 	// Partner should never change
 	EXPECT_EQ(TestPartner->get_NAME().get_full_name(), 0xa0000F000425e9f8);
 	CANNetworkManager::CANNetwork.deactivate_control_function(TestPartner);
+}
+
+TEST_F(CoreTest, SniffedMessageCallbacksSeeExternalToExternalTraffic)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	// The network manager discards received frames until update() has initialized it
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x7A, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x7B, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	sniffedMessageSource = nullptr;
+	sniffedMessageDestination = nullptr;
+	wasAnyControlFunctionCallbackHit = false;
+
+	EXPECT_FALSE(CANNetworkManager::CANNetwork.is_sniffed_parameter_group_number_of_interest(0xEF00));
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xEF00, test_sniffed_message_callback, nullptr);
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.is_sniffed_parameter_group_number_of_interest(0xEF00));
+	EXPECT_FALSE(CANNetworkManager::CANNetwork.is_sniffed_parameter_group_number_of_interest(0xFE00));
+
+	// The legacy any-control-function callbacks must keep ignoring traffic that isn't addressed to us
+	CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(0xEF00, test_any_control_function_callback, nullptr);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  6,
+	  0xEF00, // Proprietary A, addressed from one external control function to another
+	  listener,
+	  talker,
+	  { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
+	CANNetworkManager::CANNetwork.update();
+
+	EXPECT_EQ(1, sniffedMessageCount);
+	EXPECT_EQ(talker, sniffedMessageSource);
+	EXPECT_EQ(listener, sniffedMessageDestination);
+	EXPECT_FALSE(wasAnyControlFunctionCallbackHit);
+
+	// A PGN nobody registered for must not reach the sniffing callback
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  6,
+	  0x9F00, // A destination specific PGN that no sniffing callback asked for
+	  listener,
+	  talker,
+	  { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(1, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xEF00, test_sniffed_message_callback, nullptr);
+	EXPECT_FALSE(CANNetworkManager::CANNetwork.is_sniffed_parameter_group_number_of_interest(0xEF00));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  6,
+	  0xEF00,
+	  listener,
+	  talker,
+	  { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(1, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(0xEF00, test_any_control_function_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedMessageCallbackCanMutateTheRegistryFromInsideTheCallback)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x7C, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x7D, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xEF00, test_reentrant_sniffed_message_callback, nullptr);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  6,
+	  0xEF00,
+	  listener,
+	  talker,
+	  { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
+	CANNetworkManager::CANNetwork.update();
+
+	EXPECT_EQ(1, sniffedMessageCount);
+	// The callback removed itself, so a second identical message must not reach it
+	EXPECT_FALSE(CANNetworkManager::CANNetwork.is_sniffed_parameter_group_number_of_interest(0xEF00));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  6,
+	  0xEF00,
+	  listener,
+	  talker,
+	  { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(1, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedMessageCallbacksSeeAssembledBroadcastMessages)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x7E, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	sniffedPayloadLength = 0;
+	sniffedMessageSource = nullptr;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	// Broadcast announce message for a 17 byte payload sent as 3 data frames
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(
+	  7,
+	  0xEC00, // Transport Protocol Connection Management
+	  talker,
+	  {
+	    32, // BAM Mux
+	    17, // Data Length
+	    0, // Data Length MSB
+	    3, // Packet count
+	    0xFF, // Reserved
+	    0xEC, // PGN LSB
+	    0xFE, // PGN middle byte
+	    0x00, // PGN MSB
+	  }));
+	CANNetworkManager::CANNetwork.update();
+
+	for (std::uint8_t sequenceNumber = 1; sequenceNumber <= 3; sequenceNumber++)
+	{
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(
+		  7,
+		  0xEB00, // Transport Protocol Data Transfer
+		  talker,
+		  { sequenceNumber, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 }));
+		CANNetworkManager::CANNetwork.update();
+	}
+
+	EXPECT_EQ(1, sniffedMessageCount);
+	EXPECT_EQ(17, sniffedPayloadLength);
+	EXPECT_EQ(talker, sniffedMessageSource);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANHardwareInterface::stop();
+}
+
+// Sends the connection management frame that opens a 17 byte, 3 packet connection mode transfer
+static void send_sniffed_request_to_send(std::shared_ptr<ControlFunction> talker, std::shared_ptr<ControlFunction> listener, std::uint32_t parameterGroupNumber)
+{
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  7,
+	  0xEC00, // Transport Protocol Connection Management
+	  listener,
+	  talker,
+	  {
+	    16, // Request To Send Mux
+	    17, // Data Length
+	    0, // Data Length MSB
+	    3, // Packet count
+	    0xFF, // Packets per CTS
+	    static_cast<std::uint8_t>(parameterGroupNumber & 0xFF),
+	    static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF),
+	    static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF),
+	  }));
+	CANNetworkManager::CANNetwork.update();
+}
+
+// Sends a non request to send connection management frame; the observer reads only the multiplexor and PGN
+static void send_sniffed_connection_management(std::shared_ptr<ControlFunction> sender,
+                                               std::shared_ptr<ControlFunction> receiver,
+                                               std::uint8_t multiplexor,
+                                               std::uint32_t parameterGroupNumber)
+{
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  7,
+	  0xEC00, // Transport Protocol Connection Management
+	  receiver,
+	  sender,
+	  {
+	    multiplexor,
+	    3,
+	    0xFF,
+	    0xFF,
+	    0xFF,
+	    static_cast<std::uint8_t>(parameterGroupNumber & 0xFF),
+	    static_cast<std::uint8_t>((parameterGroupNumber >> 8) & 0xFF),
+	    static_cast<std::uint8_t>((parameterGroupNumber >> 16) & 0xFF),
+	  }));
+	CANNetworkManager::CANNetwork.update();
+}
+
+// The byte at the given position of the given packet, or 0xFF padding past the 17 byte payload
+static std::uint8_t sniffed_payload_byte(std::uint8_t sequenceNumber, std::uint8_t indexInPacket)
+{
+	const std::uint16_t payloadIndex = ((sequenceNumber - 1) * 7) + indexInPacket;
+	return (payloadIndex < 17) ? static_cast<std::uint8_t>(payloadIndex + 1) : 0xFF;
+}
+
+// Sends one data transfer frame of the transfer opened by send_sniffed_request_to_send
+static void send_sniffed_data_transfer(std::shared_ptr<ControlFunction> talker, std::shared_ptr<ControlFunction> listener, std::uint8_t sequenceNumber)
+{
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  7,
+	  0xEB00, // Transport Protocol Data Transfer
+	  listener,
+	  talker,
+	  { sequenceNumber,
+	    sniffed_payload_byte(sequenceNumber, 0),
+	    sniffed_payload_byte(sequenceNumber, 1),
+	    sniffed_payload_byte(sequenceNumber, 2),
+	    sniffed_payload_byte(sequenceNumber, 3),
+	    sniffed_payload_byte(sequenceNumber, 4),
+	    sniffed_payload_byte(sequenceNumber, 5),
+	    sniffed_payload_byte(sequenceNumber, 6) }));
+	CANNetworkManager::CANNetwork.update();
+}
+
+TEST_F(CoreTest, SniffedMessageCallbacksSeeAssembledConnectionModeMessages)
+{
+	// Sees everything the stack transmits
+	VirtualCANPlugin busObserver;
+	busObserver.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x80, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x81, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	sniffedPayloadLength = 0;
+	sniffedPayload.clear();
+	sniffedMessageSource = nullptr;
+	sniffedMessageDestination = nullptr;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	CANMessageFrame transmittedFrame = {};
+	while (!busObserver.get_queue_empty())
+	{
+		busObserver.read_frame(transmittedFrame);
+	}
+
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+
+	// Answering would corrupt the transfer we are only watching
+	EXPECT_TRUE(busObserver.get_queue_empty());
+
+	// Out of order and repeated packets happen on a retransmission
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 2);
+	EXPECT_EQ(0, sniffedMessageCount);
+	send_sniffed_data_transfer(talker, listener, 1);
+	send_sniffed_data_transfer(talker, listener, 3);
+
+	EXPECT_EQ(1, sniffedMessageCount);
+	EXPECT_EQ(17, sniffedPayloadLength);
+	EXPECT_EQ(talker, sniffedMessageSource);
+	EXPECT_EQ(listener, sniffedMessageDestination);
+	EXPECT_EQ(17, sniffedPayload.size());
+	for (std::uint8_t i = 0; (i < 17) && (i < sniffedPayload.size()); i++)
+	{
+		EXPECT_EQ(i + 1, sniffedPayload[i]);
+	}
+
+	// The receiver's end of message acknowledgement must not deliver a second time
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  7,
+	  0xEC00,
+	  talker,
+	  listener,
+	  { 19, 17, 0, 3, 0xFF, 0xEC, 0xFE, 0x00 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(1, sniffedMessageCount);
+	EXPECT_TRUE(busObserver.get_queue_empty());
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeSessionSurvivesRemovingTheCallbackMidSession)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x84, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x85, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 1);
+
+	// Interest is decided at the request to send, so unregistering mid transfer only stops the callbacks
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(0, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeSessionIsDroppedWhenTheConnectionAborts)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x82, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x83, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 1);
+
+	// The receiver gives up
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+	  7,
+	  0xEC00,
+	  talker,
+	  listener,
+	  {
+	    255, // Connection Abort Mux
+	    3, // Timeout
+	    0xFF,
+	    0xFF,
+	    0xFF,
+	    0xEC, // PGN LSB
+	    0xFE, // PGN middle byte
+	    0x00, // PGN MSB
+	  }));
+	CANNetworkManager::CANNetwork.update();
+
+	// A sender ignoring the abort must not complete the message
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(0, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+// Both directions carry the same PGN, so the role of the sender says which of them the abort closes
+TEST_F(CoreTest, SniffedConnectionModeAbortClosesOnlyTheSessionOfTheSendersRole)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0xA0, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0xA1, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	for (std::uint8_t round = 0; round < 2; round++)
+	{
+		send_sniffed_request_to_send(talker, listener, 0xFEEC);
+		send_sniffed_request_to_send(listener, talker, 0xFEEC);
+		send_sniffed_data_transfer(talker, listener, 1);
+		send_sniffed_data_transfer(listener, talker, 1);
+
+		// Round 0 is the receiver of talker to listener giving up, round 1 is its originator
+		const bool receiverAborts = (0 == round);
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame(
+		  7,
+		  0xEC00,
+		  receiverAborts ? talker : listener,
+		  receiverAborts ? listener : talker,
+		  { 255, 3, static_cast<std::uint8_t>(receiverAborts ? 0xFD : 0xFC), 0xFF, 0xFF, 0xEC, 0xFE, 0x00 }));
+		CANNetworkManager::CANNetwork.update();
+
+		send_sniffed_data_transfer(talker, listener, 2);
+		send_sniffed_data_transfer(talker, listener, 3);
+		EXPECT_EQ(round, sniffedMessageCount);
+
+		send_sniffed_data_transfer(listener, talker, 2);
+		send_sniffed_data_transfer(listener, talker, 3);
+		EXPECT_EQ(round + 1, sniffedMessageCount);
+		EXPECT_EQ(listener, sniffedMessageSource);
+		EXPECT_EQ(talker, sniffedMessageDestination);
+	}
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeSessionIsReplacedByAnUninterestedRequestToSend)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x86, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x87, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 1);
+
+	// The same pair starts an unwanted transfer, whose packets must not land in the half finished session
+	send_sniffed_request_to_send(talker, listener, 0xEF00);
+
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(0, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeEndOfMessageAcknowledgeLeavesTheReverseSessionAlone)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x88, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x89, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	// Both control functions send the same PGN to each other at the same time, which the standard allows
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_request_to_send(listener, talker, 0xFEEC);
+
+	send_sniffed_data_transfer(talker, listener, 1);
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(1, sniffedMessageCount);
+
+	send_sniffed_data_transfer(listener, talker, 1);
+
+	// Closes only the finished transfer, not the one still running in reverse
+	send_sniffed_connection_management(listener, talker, 19, 0xFEEC);
+
+	send_sniffed_data_transfer(listener, talker, 2);
+	send_sniffed_data_transfer(listener, talker, 3);
+	EXPECT_EQ(2, sniffedMessageCount);
+	EXPECT_EQ(listener, sniffedMessageSource);
+	EXPECT_EQ(talker, sniffedMessageDestination);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeClearToSendIsCheckedAgainstTheSessionPgn)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x8A, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x8B, 0);
+	auto otherTalker = test_helpers::force_claim_partnered_control_function(0x8C, 0);
+	auto otherListener = test_helpers::force_claim_partnered_control_function(0x8D, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	// A clear to send for the followed PGN is just pacing, so the session lives
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 1);
+	send_sniffed_connection_management(listener, talker, 17, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(1, sniffedMessageCount);
+
+	// A clear to send for another PGN means we missed a request to send
+	send_sniffed_request_to_send(otherTalker, otherListener, 0xFEEC);
+	send_sniffed_data_transfer(otherTalker, otherListener, 1);
+	send_sniffed_connection_management(otherListener, otherTalker, 17, 0xEF00);
+	send_sniffed_data_transfer(otherTalker, otherListener, 2);
+	send_sniffed_data_transfer(otherTalker, otherListener, 3);
+	EXPECT_EQ(1, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANNetworkManager::CANNetwork.deactivate_control_function(otherTalker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(otherListener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeSessionIsDroppedAfterTheProtocolTimeout)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x8E, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x8F, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 1);
+
+	time_source.simulate_delay_ms(1300); // T2/T3 = 1250ms
+	CANNetworkManager::CANNetwork.update();
+
+	// Late packets must not complete the timed out message
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(0, sniffedMessageCount);
+
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, SniffedConnectionModeCapacityIsNotSpentOnUninterestedConnections)
+{
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+	CANNetworkManager::CANNetwork.update();
+
+	auto talker = test_helpers::force_claim_partnered_control_function(0x90, 0);
+	auto listener = test_helpers::force_claim_partnered_control_function(0x91, 0);
+	auto otherTalker = test_helpers::force_claim_partnered_control_function(0x92, 0);
+	auto otherListener = test_helpers::force_claim_partnered_control_function(0x93, 0);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto previousSessionLimit = CANNetworkManager::CANNetwork.get_configuration().get_max_number_transport_protocol_sessions();
+	CANNetworkManager::CANNetwork.get_configuration().set_max_number_transport_protocol_sessions(1);
+
+	sniffedMessageCount = 0;
+	CANNetworkManager::CANNetwork.add_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+
+	// With room for one observed session, an unwanted transfer must not take it
+	send_sniffed_request_to_send(otherTalker, otherListener, 0xEF00);
+	send_sniffed_data_transfer(otherTalker, otherListener, 1);
+
+	send_sniffed_request_to_send(talker, listener, 0xFEEC);
+	send_sniffed_data_transfer(talker, listener, 1);
+	send_sniffed_data_transfer(talker, listener, 2);
+	send_sniffed_data_transfer(talker, listener, 3);
+	EXPECT_EQ(1, sniffedMessageCount);
+	EXPECT_EQ(talker, sniffedMessageSource);
+
+	CANNetworkManager::CANNetwork.get_configuration().set_max_number_transport_protocol_sessions(previousSessionLimit);
+	CANNetworkManager::CANNetwork.remove_sniffed_message_callback(0xFEEC, test_sniffed_payload_callback, nullptr);
+	CANNetworkManager::CANNetwork.deactivate_control_function(talker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(listener);
+	CANNetworkManager::CANNetwork.deactivate_control_function(otherTalker);
+	CANNetworkManager::CANNetwork.deactivate_control_function(otherListener);
+	CANHardwareInterface::stop();
 }
 
 TEST_F(CoreTest, DeactivatingAPartnerWhileMessagesAreProcessed)
@@ -1317,6 +2000,67 @@ TEST_F(CoreTest, CannotClaimFromAPartnerNameDoesNotTouchTheTable)
 	CANNetworkManager::CANNetwork.deactivate_control_function(partner);
 }
 
+// ISO 11783-5:2019 4.5.3: a CF that gives up its address announces it with a Cannot Claim
+TEST_F(CoreTest, CannotClaimTakesAKnownControlFunctionOffline)
+{
+	constexpr std::uint8_t ADDRESS = 0x9E;
+	CANNetworkManager::CANNetwork.update();
+	const NAME name = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, ADDRESS, name));
+	auto controlFunction = CANNetworkManager::CANNetwork.get_control_function(0, ADDRESS);
+	ASSERT_NE(nullptr, controlFunction);
+	ASSERT_TRUE(controlFunction->get_address_valid());
+
+	CANNetworkManager::CANNetwork.add_control_function_status_change_callback(test_control_function_state_callback);
+	wasTestStateCallbackHit = false;
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, name));
+	CANNetworkManager::CANNetwork.remove_control_function_status_change_callback(test_control_function_state_callback);
+
+	EXPECT_FALSE(controlFunction->get_address_valid());
+	EXPECT_EQ(nullptr, CANNetworkManager::CANNetwork.get_control_function(0, ADDRESS));
+	EXPECT_TRUE(wasTestStateCallbackHit);
+	EXPECT_EQ(controlFunction, testControlFunction);
+	EXPECT_EQ(ControlFunctionState::Offline, testControlFunctionState);
+
+	// When it claims an address again, the same CF is back online
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, ADDRESS, name));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(controlFunction, CANNetworkManager::CANNetwork.get_control_function(0, ADDRESS));
+	EXPECT_TRUE(controlFunction->get_address_valid());
+}
+
+TEST_F(CoreTest, CannotClaimTakesAPartnerOffline)
+{
+	constexpr std::uint8_t ADDRESS = 0x9F;
+	auto partner = test_helpers::force_claim_partnered_control_function(ADDRESS, 0);
+	ASSERT_TRUE(partner->get_address_valid());
+
+	CANNetworkManager::CANNetwork.add_control_function_status_change_callback(record_partner_state_change);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, partner->get_NAME()));
+	CANNetworkManager::CANNetwork.remove_control_function_status_change_callback(record_partner_state_change);
+
+	EXPECT_FALSE(partner->get_address_valid());
+	EXPECT_EQ(nullptr, CANNetworkManager::CANNetwork.get_control_function(0, ADDRESS));
+	ASSERT_EQ(1u, partnerStateChanges.size());
+	EXPECT_EQ(partner, partnerStateChanges[0].first);
+	EXPECT_EQ(ControlFunctionState::Offline, partnerStateChanges[0].second);
+	CANNetworkManager::CANNetwork.deactivate_control_function(partner);
+}
+
+TEST_F(CoreTest, CannotClaimFromAnUnknownNameChangesNothing)
+{
+	constexpr std::uint8_t ADDRESS = 0xA0;
+	CANNetworkManager::CANNetwork.update();
+	const NAME name = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, ADDRESS, name));
+	auto controlFunction = CANNetworkManager::CANNetwork.get_control_function(0, ADDRESS);
+	ASSERT_NE(nullptr, controlFunction);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, NAME(name.get_full_name() ^ 0x1)));
+	EXPECT_TRUE(controlFunction->get_address_valid());
+	EXPECT_EQ(controlFunction, CANNetworkManager::CANNetwork.get_control_function(0, ADDRESS));
+}
+
 TEST_F(CoreTest, CommandedAddressOutsideTheValidRangeIsIgnored)
 {
 	start_virtual_can();
@@ -1388,6 +2132,29 @@ TEST_F(CoreTest, ReclaimingControlFunctionLosesItsAddressToALowerName)
 	EXPECT_FALSE(losingECU->get_address_valid());
 
 	CANNetworkManager::CANNetwork.deactivate_control_function(losingECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, InternalControlFunctionThatMovesToAnotherAddressIsListedOnce)
+{
+	constexpr std::uint8_t LOST_ADDRESS = 0x4A;
+	start_virtual_can();
+
+	const auto movingECU = test_helpers::claim_internal_control_function(LOST_ADDRESS, 0, time_source);
+	const NAME lowerName(movingECU->get_NAME().get_full_name() - 1);
+
+	// A known device that was offline takes the address
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0x4B, lowerName));
+	CANNetworkManager::CANNetwork.update();
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, NULL_CAN_ADDRESS, lowerName));
+	CANNetworkManager::CANNetwork.update();
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, LOST_ADDRESS, lowerName));
+	time_source.update_for_ms(1000);
+	ASSERT_TRUE(movingECU->get_address_valid());
+	ASSERT_NE(LOST_ADDRESS, movingECU->get_address());
+	EXPECT_EQ(1u, count_list_entries(movingECU));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(movingECU);
 	CANHardwareInterface::stop();
 }
 
@@ -1759,6 +2526,609 @@ TEST_F(CoreTest, NackForAnUnhandledPgnRequestIsSentToTheRequester)
 	CANHardwareInterface::stop();
 }
 
+TEST_F(CoreTest, DestinationSpecificRequestForAddressClaimIsAnsweredWithoutANack)
+{
+	// The network manager answers a Request for Address Claimed with an address claim. The PGN request protocol has no
+	// callback for it, but it must not NACK it as an unsupported PGN.
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = test_helpers::claim_internal_control_function(0x4C, 0, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0x7E, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	auto requester = CANNetworkManager::CANNetwork.get_control_function(0, 0x7E);
+	ASSERT_NE(nullptr, requester);
+	drain_frames(plugin);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_pgn_request(0xEE00, requester, internalECU));
+	CANNetworkManager::CANNetwork.update();
+	time_source.update_for_ms(100);
+	CANNetworkManager::CANNetwork.update();
+
+	bool addressClaimSent = false;
+	bool acknowledgementSent = false;
+	CANMessageFrame frame;
+	while (!plugin.get_queue_empty())
+	{
+		plugin.read_frame(frame);
+		const std::uint32_t pduFormatAndSpecific = (frame.identifier >> 8) & 0x3FFFF;
+		if (0x4C == (frame.identifier & 0xFF))
+		{
+			addressClaimSent = addressClaimSent || (0xEEFF == pduFormatAndSpecific);
+			acknowledgementSent = acknowledgementSent || (0xE800 == (pduFormatAndSpecific & 0x3FF00));
+		}
+	}
+	EXPECT_TRUE(addressClaimSent);
+	EXPECT_FALSE(acknowledgementSent);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+static std::uint32_t count_frames_with_identifier(VirtualCANPlugin &plugin, std::uint32_t identifier)
+{
+	std::uint32_t count = 0;
+	CANMessageFrame frame;
+	while (!plugin.get_queue_empty())
+	{
+		plugin.read_frame(frame);
+		if (identifier == frame.identifier)
+		{
+			count++;
+		}
+	}
+	return count;
+}
+
+static std::shared_ptr<InternalControlFunction> claim_address_now(std::uint8_t address, test_helpers::TestTimeSource &timeSource)
+{
+	auto internalECU = CANNetworkManager::CANNetwork.create_internal_control_function(test_helpers::find_available_name(0), 0, address);
+	for (std::uint32_t i = 0; (i < 1000) && (!internalECU->get_address_valid()); i++)
+	{
+		timeSource.update_for_ms(1);
+	}
+	EXPECT_EQ(address, internalECU->get_address());
+	return internalECU;
+}
+
+TEST_F(CoreTest, MessagesAfterAnAddressClaimAreHeldBackForTheSilence)
+{
+	// After claiming an address of 128 to 247 a CF sends nothing else for 250 ms (ISO 11783-5)
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x90, time_source);
+	const std::uint32_t claimTime = SystemTiming::get_timestamp_ms();
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+
+	std::uint32_t framesDuringTheSilence = 0;
+	while (SystemTiming::get_time_elapsed_ms(claimTime) < 249)
+	{
+		time_source.update_for_ms(1);
+		framesDuringTheSilence += count_frames_with_identifier(plugin, 0x18FF0090);
+	}
+	EXPECT_EQ(0u, framesDuringTheSilence);
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS);
+	EXPECT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_EQ(1u, count_frames_with_identifier(plugin, 0x18FF0090));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, NoSilenceAfterClaimingAnAddressBelow128)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x51, time_source);
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	time_source.update_for_ms(2);
+	EXPECT_EQ(1u, count_frames_with_identifier(plugin, 0x18FF0051));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, NoSilenceAfterAReclaimOfTheSameAddress)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x91, time_source);
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS);
+	request_address_claim(internalECU);
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_EQ(InternalControlFunction::State::AddressClaimingComplete, internalECU->get_current_state());
+	drain_frames(plugin);
+
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	time_source.update_for_ms(2);
+	EXPECT_EQ(1u, count_frames_with_identifier(plugin, 0x18FF0091));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, HeldBackMessagesOfADeactivatedControlFunctionAreDropped)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x92, time_source);
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	internalECU.reset();
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 10);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x18FF0092));
+
+	CANHardwareInterface::stop();
+}
+
+static void count_transmit_results(std::uint32_t,
+                                   std::uint32_t,
+                                   std::shared_ptr<InternalControlFunction>,
+                                   std::shared_ptr<ControlFunction>,
+                                   bool successful,
+                                   void *parent)
+{
+	auto results = static_cast<std::array<std::uint32_t, 2> *>(parent);
+	(*results)[successful ? 0 : 1]++;
+}
+
+TEST_F(CoreTest, HeldBackBroadcastsOfOneSourceAreAllSentAfterTheSilence)
+{
+	// Two multi-packet broadcasts of one source held back during the silence: the second
+	// can only start when the BAM of the first is done (ISO 11783-3), so it is tried again
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x93, time_source);
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::array<std::uint8_t, 20> data = {};
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+	data[0] = 1;
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF01, data.data(), data.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+
+	std::uint32_t announcements = 0;
+	CANMessageFrame frame;
+	for (std::uint32_t i = 0; i < 900; i++)
+	{
+		time_source.update_for_ms(1);
+		while (!plugin.get_queue_empty())
+		{
+			plugin.read_frame(frame);
+			if ((0x1CECFF93 == frame.identifier) && (0x20 == frame.data[0]))
+			{
+				announcements++;
+			}
+		}
+	}
+	EXPECT_EQ(2u, announcements);
+	EXPECT_EQ(2u, results[0]);
+	EXPECT_EQ(0u, results[1]);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, HeldBackBroadcastWaitsForALongBamOfItsSource)
+{
+	// A BAM of 200 bytes has 29 packets 50 ms apart, so it takes longer than the retry time of 1 s.
+	// The broadcast held back behind it waits for it instead of failing.
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x94, time_source);
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::array<std::uint8_t, 200> longData = {};
+	std::array<std::uint8_t, 20> data = {};
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, longData.data(), longData.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF01, data.data(), data.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+
+	std::uint32_t announcements = 0;
+	CANMessageFrame frame;
+	for (std::uint32_t i = 0; i < 3000; i++)
+	{
+		time_source.update_for_ms(1);
+		while (!plugin.get_queue_empty())
+		{
+			plugin.read_frame(frame);
+			if ((0x1CECFF94 == frame.identifier) && (0x20 == frame.data[0]))
+			{
+				announcements++;
+			}
+		}
+	}
+	EXPECT_EQ(2u, announcements);
+	EXPECT_EQ(2u, results[0]);
+	EXPECT_EQ(0u, results[1]);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, HeldBackSingleFrameDoesNotWaitForAHeldBackBroadcast)
+{
+	// A single frame held back after a broadcast that has to wait for a BAM goes out before that broadcast
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x95, time_source);
+	std::array<std::uint8_t, 20> data = {};
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> singleFrame = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF01, data.data(), data.size(), internalECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU));
+
+	// The order in which the BAM announcements and the single frame went out, by PGN
+	std::vector<std::uint32_t> order;
+	CANMessageFrame frame;
+	for (std::uint32_t i = 0; i < 900; i++)
+	{
+		time_source.update_for_ms(1);
+		while (!plugin.get_queue_empty())
+		{
+			plugin.read_frame(frame);
+			if ((0x1CECFF95 == frame.identifier) && (0x20 == frame.data[0]))
+			{
+				order.push_back(static_cast<std::uint32_t>(frame.data[5]) | (static_cast<std::uint32_t>(frame.data[6]) << 8) | (static_cast<std::uint32_t>(frame.data[7]) << 16));
+			}
+			else if (0x18FF0295 == frame.identifier)
+			{
+				order.push_back(0xFF02);
+			}
+		}
+	}
+	const std::vector<std::uint32_t> expected = { 0xFF00, 0xFF02, 0xFF01 };
+	EXPECT_EQ(expected, order);
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, HeldBackSingleFrameIsSentBeforeANewerOne)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA2, time_source);
+	std::array<std::uint8_t, 20> data = {};
+	std::array<std::uint8_t, CAN_DATA_LENGTH> singleFrame = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF00, data.data(), data.size(), internalECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF01, data.data(), data.size(), internalECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU));
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 20);
+	ASSERT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	singleFrame[0] = 0;
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU));
+
+	time_source.update_for_ms(600);
+	const std::vector<std::uint8_t> expected = { 1, 0 };
+	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18FF02A2));
+}
+
+TEST_F(CoreTest, SingleFrameWaitsForAnOlderHeldBackOne)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA3, time_source);
+	std::array<std::uint8_t, CAN_DATA_LENGTH> singleFrame = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU));
+
+	// The silence is over, but no update has run yet to send the held back frame
+	time_source.simulate_delay_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 20);
+	ASSERT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	singleFrame[0] = 0;
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU));
+
+	time_source.update_for_ms(50);
+	const std::vector<std::uint8_t> expected = { 1, 0 };
+	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18FF02A3));
+}
+
+TEST_F(CoreTest, SingleFrameSentWhileTheHeldBackOnesGoOutKeepsItsPlace)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA4, time_source);
+	const TransmitCompleteCallback send_a_newer_one = [](std::uint32_t, std::uint32_t, std::shared_ptr<InternalControlFunction> source, std::shared_ptr<ControlFunction>, bool, void *) {
+		const std::array<std::uint8_t, CAN_DATA_LENGTH> newest = { 3, 2, 3, 4, 5, 6, 7, 8 };
+		EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, newest.data(), newest.size(), source));
+	};
+	std::array<std::uint8_t, CAN_DATA_LENGTH> singleFrame = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU, nullptr, CANIdentifier::CANPriority::PriorityDefault6, send_a_newer_one));
+	singleFrame[0] = 2;
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, singleFrame.data(), singleFrame.size(), internalECU));
+
+	time_source.update_for_ms(600);
+	const std::vector<std::uint8_t> expected = { 1, 2, 3 };
+	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18FF02A4));
+}
+
+TEST_F(CoreTest, HeldBackFrameToALostDestinationDoesNotDelayOthers)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA5, time_source);
+	const NAME lostName = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB7, lostName));
+	CANNetworkManager::CANNetwork.update();
+	const auto lostECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB7);
+	ASSERT_NE(nullptr, lostECU);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB8, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	const auto onlineECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB8);
+	ASSERT_NE(nullptr, onlineECU);
+
+	std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, lostECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, onlineECU));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, lostName));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_FALSE(lostECU->get_address_valid());
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 5);
+	ASSERT_FALSE(internalECU->is_in_post_claim_quiet_period());
+	data[0] = 0;
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, onlineECU));
+	time_source.update_for_ms(10);
+
+	const std::vector<std::uint8_t> expected = { 1, 0 };
+	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18EFB8A5));
+}
+
+TEST_F(CoreTest, HeldBackMessageThatCantBeSentFailsAfterTheRetryTime)
+{
+	// A held back message to a destination that lost its address can't be sent, and no transport
+	// session holds it up: it is tried again for 1 s, then its callback reports the failure
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0x96, time_source);
+	const NAME externalName = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB6, externalName));
+	CANNetworkManager::CANNetwork.update();
+	const auto externalECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB6);
+	ASSERT_NE(nullptr, externalECU);
+
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, externalECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+
+	// The destination can't claim an address any more
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, externalName));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_FALSE(externalECU->get_address_valid());
+
+	// Still tried again shortly after the silence
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 500);
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(0u, results[1]);
+
+	// Given up 1 s after the first failed try
+	time_source.update_for_ms(1000);
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(1u, results[1]);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x18EFB696));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	CANHardwareInterface::stop();
+}
+
+TEST_F(CoreTest, HeldBackSingleFrameThatCantBeSentFailsWhileATransportSessionRuns)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA6, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB9, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	const auto externalECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB9);
+	ASSERT_NE(nullptr, externalECU);
+
+	// Nobody answers the RTS, so its session stays open for 1250 ms.
+	// The single frame can never be sent, as 0xFF02 is a broadcast only PGN.
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	const std::array<std::uint8_t, 20> data = {};
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, externalECU));
+	EXPECT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xFF02, data.data(), CAN_DATA_LENGTH, internalECU, externalECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results));
+
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 500);
+	EXPECT_EQ(0u, results[1]);
+
+	time_source.update_for_ms(600);
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(1u, results[1]);
+}
+
+TEST_F(CoreTest, SingleFramesBehindOneThatIsGivenUpFailWithIt)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA7, time_source);
+	const NAME lostName = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBA, lostName));
+	CANNetworkManager::CANNetwork.update();
+	const auto lostECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xBA);
+	ASSERT_NE(nullptr, lostECU);
+
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::array<std::uint32_t, 2> otherResults = { 0, 0 }; // The same for the other PGN
+	std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 0, 2, 3, 4, 5, 6, 7, 8 };
+	const auto send = [&](std::uint32_t parameterGroupNumber, std::array<std::uint32_t, 2> &counters) {
+		return CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber, data.data(), data.size(), internalECU, lostECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &counters);
+	};
+	std::uint32_t accepted = 1;
+	EXPECT_TRUE(send(0xEF00, results));
+	EXPECT_TRUE(send(0xE700, otherResults)); // Another PGN between them must not keep the later ones waiting
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, lostName));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_FALSE(lostECU->get_address_valid());
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 20);
+
+	// The application keeps sending every 100 ms, which only waits until the first frame is given up after 1 s
+	for (std::uint8_t i = 1; i <= 30; i++)
+	{
+		data[0] = i;
+		const bool wasAccepted = send(0xEF00, results);
+		accepted += wasAccepted ? 1 : 0;
+		if (i < 10)
+		{
+			EXPECT_TRUE(wasAccepted) << static_cast<int>(i);
+		}
+		else if (i > 12)
+		{
+			EXPECT_FALSE(wasAccepted) << static_cast<int>(i);
+		}
+		if (15 == i)
+		{
+			// The other PGN waited for the same time, so it is given up too
+			EXPECT_EQ(accepted, results[1]);
+			EXPECT_EQ(1u, otherResults[1]);
+		}
+		time_source.update_for_ms(100);
+	}
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(accepted, results[1]);
+	EXPECT_EQ(0u, otherResults[0]);
+	EXPECT_EQ(1u, otherResults[1]);
+
+	// No old frame goes out when the destination is back, and a new one is sent at once
+	first_bytes_of_frames(plugin, 0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBA, lostName));
+	time_source.update_for_ms(20);
+	data[0] = 99;
+	EXPECT_TRUE(send(0xEF00, results));
+	time_source.update_for_ms(20);
+	const std::vector<std::uint8_t> expected = { 99 };
+	EXPECT_EQ(expected, first_bytes_of_frames(plugin, 0x18EFBAA7));
+}
+
+TEST_F(CoreTest, SingleFramesOfSeveralPGNsAreGivenUpTogether)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	auto internalECU = claim_address_now(0xA8, time_source);
+	const NAME lostName = test_helpers::find_available_name(0);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBB, lostName));
+	CANNetworkManager::CANNetwork.update();
+	const auto lostECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xBB);
+	ASSERT_NE(nullptr, lostECU);
+
+	const std::array<std::uint32_t, 3> parameterGroupNumbers = { 0xEF00, 0xE700, 0xE600 };
+	std::array<std::uint32_t, 2> results = { 0, 0 }; // Successful, failed
+	std::uint32_t accepted = 0;
+	std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	const auto send_all = [&]() {
+		std::uint32_t acceptedNow = 0;
+		for (const auto parameterGroupNumber : parameterGroupNumbers)
+		{
+			acceptedNow += CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber, data.data(), data.size(), internalECU, lostECU, CANIdentifier::CANPriority::PriorityDefault6, count_transmit_results, &results) ? 1 : 0;
+		}
+		return acceptedNow;
+	};
+	accepted += send_all();
+	EXPECT_EQ(3u, accepted);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xFE, lostName));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_FALSE(lostECU->get_address_valid());
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS + 20);
+
+	// The destination is away for 3 s, and the application keeps sending all of them every 100 ms
+	for (int i = 1; i <= 30; i++)
+	{
+		const std::uint32_t acceptedNow = send_all();
+		accepted += acceptedNow;
+		if (i < 10)
+		{
+			EXPECT_EQ(3u, acceptedNow) << i;
+		}
+		else if (i > 12)
+		{
+			EXPECT_EQ(0u, acceptedNow) << i;
+			EXPECT_EQ(accepted, results[1]) << i;
+		}
+		time_source.update_for_ms(100);
+	}
+	EXPECT_EQ(0u, results[0]);
+
+	// No old frame of any PGN goes out when the destination is back
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xBB, lostName));
+	time_source.update_for_ms(100);
+	EXPECT_EQ(0u, results[0]);
+	EXPECT_EQ(accepted, results[1]);
+}
+
+TEST_F(CoreTest, DeactivatedControlFunctionSendsNothing)
+{
+	start_virtual_can();
+	VirtualCANPlugin plugin;
+	plugin.open();
+
+	const auto internalECU = claim_address_now(0x53, time_source);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, 0xB2, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	const auto externalECU = CANNetworkManager::CANNetwork.get_control_function(0, 0xB2);
+	ASSERT_NE(nullptr, externalECU);
+
+	// Leave a transport protocol session waiting for its second Clear To Send
+	const std::array<std::uint8_t, 14> longData = {};
+	ASSERT_TRUE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, longData.data(), longData.size(), internalECU, externalECU));
+	time_source.update_for_ms(2);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x1CEC53B2, { 0x11, 1, 1, 0xFF, 0xFF, 0x00, 0xEF, 0x00 }));
+	time_source.update_for_ms(2);
+	ASSERT_EQ(1u, count_frames_with_identifier(plugin, 0x1CEBB253));
+
+	CANNetworkManager::CANNetwork.deactivate_control_function(internalECU);
+	EXPECT_FALSE(internalECU->get_address_valid());
+
+	const std::array<std::uint8_t, CAN_DATA_LENGTH> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	EXPECT_FALSE(CANNetworkManager::CANNetwork.send_can_message(0xEF00, data.data(), data.size(), internalECU, externalECU));
+	time_source.update_for_ms(2);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x18EFB253));
+
+	// The session must not end with a timeout abort (T3 is 1250 ms)
+	time_source.update_for_ms(1300);
+	EXPECT_EQ(0u, count_frames_with_identifier(plugin, 0x1CECB253));
+
+	CANHardwareInterface::stop();
+}
+
 static void count_received_message(const CANMessage &, void *parent)
 {
 	(*static_cast<std::uint32_t *>(parent))++;
@@ -1810,4 +3180,33 @@ TEST_F(CoreTest, ReceivedMessagesPerUpdateCanBeLimited)
 	EXPECT_EQ(50u, receivedCount);
 	CANNetworkManager::CANNetwork.update();
 	EXPECT_EQ(50u, receivedCount);
+}
+
+TEST_F(CoreTest, MessagesToAnUnclaimedAddressAreNotGlobal)
+{
+	constexpr std::uint32_t PROPRIETARY_A_PGN = 0xEF00;
+	constexpr std::uint8_t EXTERNAL_ADDRESS = 0xB0;
+	std::uint32_t globalCount = 0;
+	std::uint32_t anyControlFunctionCount = 0;
+	CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &globalCount);
+	CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &anyControlFunctionCount);
+	CANNetworkManager::CANNetwork.update();
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(create_address_claim_frame(0, EXTERNAL_ADDRESS, test_helpers::find_available_name(0)));
+	CANNetworkManager::CANNetwork.update();
+	ASSERT_NE(nullptr, CANNetworkManager::CANNetwork.get_control_function(0, EXTERNAL_ADDRESS));
+	ASSERT_EQ(nullptr, CANNetworkManager::CANNetwork.get_control_function(0, 0xB1));
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFB1B0, { 0x01 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(0u, globalCount);
+	EXPECT_EQ(0u, anyControlFunctionCount);
+
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x18EFFFB0, { 0x01 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(1u, globalCount);
+	EXPECT_EQ(1u, anyControlFunctionCount);
+
+	CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &globalCount);
+	CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(PROPRIETARY_A_PGN, count_received_message, &anyControlFunctionCount);
 }

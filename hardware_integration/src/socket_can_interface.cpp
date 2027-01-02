@@ -10,6 +10,7 @@
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/utility/system_timing.hpp"
 #include "isobus/utility/to_string.hpp"
+#include "socket_can_device_list.hpp"
 
 #include <linux/can.h>
 #include <linux/can/raw.h>
@@ -41,6 +42,11 @@ namespace isobus
 	std::string SocketCANInterface::get_name() const
 	{
 		return "SocketCAN";
+	}
+
+	std::vector<CANDeviceInfo> SocketCANInterface::get_available_devices()
+	{
+		return detail::list_socket_can_devices("/sys/class/net");
 	}
 
 	SocketCANInterface::~SocketCANInterface()

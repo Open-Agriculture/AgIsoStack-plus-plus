@@ -16,6 +16,7 @@
 #include "isobus/isobus/isobus_data_dictionary.hpp"
 #include "isobus/utility/system_timing.hpp"
 
+#include <algorithm>
 #include <cassert>
 
 namespace isobus
@@ -43,62 +44,110 @@ namespace isobus
 
 	bool TaskControllerServer::send_request_value(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber) const
 	{
-		std::array<std::uint8_t, CAN_DATA_LENGTH> payload = { 0 };
+		bool retVal = false;
 
-		payload[0] = (static_cast<std::uint8_t>(ProcessDataCommands::RequestValue) & 0x0F);
-		payload[0] |= (elementNumber & 0x0F) << 4;
-		payload[1] = static_cast<std::uint8_t>(elementNumber >> 4);
-		payload[2] = static_cast<std::uint8_t>(dataDescriptionIndex);
-		payload[3] = static_cast<std::uint8_t>(dataDescriptionIndex >> 8);
-		payload[4] = 0xFF;
-		payload[5] = 0xFF;
-		payload[6] = 0xFF;
-		payload[7] = 0xFF;
-		return send_process_data_to_client(clientControlFunction,
-		                                   payload.data(),
-		                                   payload.size());
+		if (nullptr != clientControlFunction)
+		{
+			std::array<std::uint8_t, CAN_DATA_LENGTH> payload = { 0 };
+
+			payload[0] = (static_cast<std::uint8_t>(ProcessDataCommands::RequestValue) & 0x0F);
+			payload[0] |= (elementNumber & 0x0F) << 4;
+			payload[1] = static_cast<std::uint8_t>(elementNumber >> 4);
+			payload[2] = static_cast<std::uint8_t>(dataDescriptionIndex);
+			payload[3] = static_cast<std::uint8_t>(dataDescriptionIndex >> 8);
+			payload[4] = 0xFF;
+			payload[5] = 0xFF;
+			payload[6] = 0xFF;
+			payload[7] = 0xFF;
+			retVal = send_process_data_to_client(clientControlFunction,
+			                                     payload.data(),
+			                                     payload.size());
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_time_interval_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t timeInterval) const
 	{
-		LOG_DEBUG("[TC Server]: Requesting time interval measurement from client %hhu for DDI %s element %hu with time interval %u ms", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, timeInterval);
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementTimeInterval), dataDescriptionIndex, elementNumber, timeInterval);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Requesting time interval measurement from client %hhu for DDI %s element %hu with time interval %u ms", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, timeInterval);
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementTimeInterval), dataDescriptionIndex, elementNumber, timeInterval);
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_distance_interval_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t distanceInterval) const
 	{
-		LOG_DEBUG("[TC Server]: Requesting distance interval measurement from client %hhu for DDI %s element %hu with distance interval %u mm", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, distanceInterval);
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementDistanceInterval), dataDescriptionIndex, elementNumber, distanceInterval);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Requesting distance interval measurement from client %hhu for DDI %s element %hu with distance interval %u mm", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, distanceInterval);
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementDistanceInterval), dataDescriptionIndex, elementNumber, distanceInterval);
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_minimum_threshold_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t minimum) const
 	{
-		LOG_DEBUG("[TC Server]: Requesting minimum threshold measurement from client %hhu for DDI %s element %hu with minimum threshold %u", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, minimum);
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementMinimumWithinThreshold), dataDescriptionIndex, elementNumber, minimum);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Requesting minimum threshold measurement from client %hhu for DDI %s element %hu with minimum threshold %u", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, minimum);
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementMinimumWithinThreshold), dataDescriptionIndex, elementNumber, minimum);
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_maximum_threshold_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t maximum) const
 	{
-		LOG_DEBUG("[TC Server]: Requesting maximum threshold measurement from client %hhu for DDI %s element %hu with maximum threshold %u", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, maximum);
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementMaximumWithinThreshold), dataDescriptionIndex, elementNumber, maximum);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Requesting maximum threshold measurement from client %hhu for DDI %s element %hu with maximum threshold %u", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, maximum);
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementMaximumWithinThreshold), dataDescriptionIndex, elementNumber, maximum);
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_change_threshold_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t threshold) const
 	{
-		LOG_DEBUG("[TC Server]: Requesting change threshold measurement from client %hhu for DDI %s element %hu with threshold %u", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, threshold);
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementChangeThreshold), dataDescriptionIndex, elementNumber, threshold);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Requesting change threshold measurement from client %hhu for DDI %s element %hu with threshold %u", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, threshold);
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::MeasurementChangeThreshold), dataDescriptionIndex, elementNumber, threshold);
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_set_value_and_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t processDataValue) const
 	{
-		LOG_DEBUG("[TC Server]: Sending set value and acknowledge to client %hhu for DDI %s element %hu with value %s", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, DataDictionary::format_value_with_ddi(dataDescriptionIndex, processDataValue).c_str());
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge), dataDescriptionIndex, elementNumber, processDataValue);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Sending set value and acknowledge to client %hhu for DDI %s element %hu with value %s", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, DataDictionary::format_value_with_ddi(dataDescriptionIndex, processDataValue).c_str());
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge), dataDescriptionIndex, elementNumber, processDataValue);
+		}
+		return retVal;
 	}
 
 	bool TaskControllerServer::send_set_value(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t processDataValue) const
 	{
-		LOG_DEBUG("[TC Server]: Sending set value to client %hhu for DDI %s element %hu with value %s", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, DataDictionary::format_value_with_ddi(dataDescriptionIndex, processDataValue).c_str());
-		return send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::Value), dataDescriptionIndex, elementNumber, processDataValue);
+		bool retVal = false;
+
+		if (nullptr != clientControlFunction)
+		{
+			LOG_DEBUG("[TC Server]: Sending set value to client %hhu for DDI %s element %hu with value %s", clientControlFunction->get_address(), DataDictionary::ddi_to_string(dataDescriptionIndex).c_str(), elementNumber, DataDictionary::format_value_with_ddi(dataDescriptionIndex, processDataValue).c_str());
+			retVal = send_measurement_command(clientControlFunction, static_cast<std::uint8_t>(ProcessDataCommands::Value), dataDescriptionIndex, elementNumber, processDataValue);
+		}
+		return retVal;
 	}
 
 	void TaskControllerServer::set_task_totals_active(bool isTaskActive)
@@ -178,12 +227,14 @@ namespace isobus
 
 		// Check if we should send a status message
 		bool shouldSendStatus = false;
-		std::uint32_t timeSinceLastStatus_ms = SystemTiming::get_timestamp_ms() - lastStatusMessageTimestamp_ms;
+		bool isPeriodicStatus = false;
+		// At least 200 ms between two status messages, also when the periodic one was sent late (ISO 11783-10:2015 B.8.1)
+		const bool minimumIntervalPassed = SystemTiming::time_expired_ms(lastStatusMessageSentTimestamp_ms, MIN_STATUS_MESSAGE_INTERVAL_MS);
 
 		if (statusUpdatePending)
 		{
 			// Pending update: send after minimum 200ms interval
-			if (timeSinceLastStatus_ms >= MIN_STATUS_MESSAGE_INTERVAL_MS)
+			if (minimumIntervalPassed)
 			{
 				shouldSendStatus = true;
 				statusUpdatePending = false; // Clear the flag
@@ -192,22 +243,33 @@ namespace isobus
 		else
 		{
 			// Normal periodic update: send every 2000ms
-			if (timeSinceLastStatus_ms >= STATUS_MESSAGE_RATE_MS)
+			if (minimumIntervalPassed && SystemTiming::time_expired_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS))
 			{
 				shouldSendStatus = true;
+				isPeriodicStatus = true;
 			}
 		}
 
 		if (shouldSendStatus && send_status_message())
 		{
-			lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			lastStatusMessageSentTimestamp_ms = SystemTiming::get_timestamp_ms();
+
+			if (isPeriodicStatus)
+			{
+				// On a fixed grid, so the period does not grow by the latency of each update() call
+				lastStatusMessageTimestamp_ms = SystemTiming::get_next_period_start_ms(lastStatusMessageTimestamp_ms, STATUS_MESSAGE_RATE_MS);
+			}
+			else
+			{
+				// A status sent for a pending update starts the period again
+				lastStatusMessageTimestamp_ms = lastStatusMessageSentTimestamp_ms;
+			}
 		}
 
 		// Remove any clients that have timed out.
 		activeClients.erase(std::remove_if(activeClients.begin(),
 		                                   activeClients.end(),
 		                                   [this](std::shared_ptr<ActiveClient> clientInfo) {
-			                                   constexpr std::uint32_t CLIENT_TASK_TIMEOUT_MS = 6000;
 			                                   if (SystemTiming::time_expired_ms(clientInfo->lastStatusMessageTimestamp_ms, CLIENT_TASK_TIMEOUT_MS))
 			                                   {
 				                                   LOG_WARNING("[TC Server]: Client %hhu has timed out. Removing from active client list.", clientInfo->clientControlFunction->get_address());
@@ -266,6 +328,14 @@ namespace isobus
 				// The handling below dereferences the source
 				LOG_WARNING("[TC Server]: Ignoring a message from address 0x%02X, which has no control function.",
 				            rxMessage.get_identifier().get_source_address());
+				continue;
+			}
+
+			if ((serverControlFunction->get_can_port() != rxMessage.get_can_port_index()) ||
+			    ((nullptr != rxMessage.get_destination_control_function()) &&
+			     (serverControlFunction != rxMessage.get_destination_control_function())))
+			{
+				// The callback also gets messages from other channels and for the other internal control functions of the application
 				continue;
 			}
 
@@ -358,8 +428,7 @@ namespace isobus
 								{
 									// A version 4 client asks for our version first, so one that didn't is older and we ask it
 									auto activeClient = get_active_client(rxMessage.get_source_control_function());
-									if ((serverControlFunction == rxMessage.get_destination_control_function()) &&
-									    (nullptr != activeClient) &&
+									if ((nullptr != activeClient) &&
 									    (!activeClient->isVersionRequested))
 									{
 										request_client_version(rxMessage.get_source_control_function());
@@ -502,8 +571,8 @@ namespace isobus
 												constexpr std::uint8_t DEACTIVATE = 0x00;
 												ObjectPoolActivationError activationError = ObjectPoolActivationError::NoErrors;
 												ObjectPoolErrorCodes errorCode = ObjectPoolErrorCodes::NoErrors;
-												std::uint16_t faultingParentObject = 0;
-												std::uint16_t faultingObject = 0;
+												std::uint16_t faultingParentObject = 0xFFFF;
+												std::uint16_t faultingObject = 0xFFFF;
 
 												if (ACTIVATE == rxData[1])
 												{
@@ -541,6 +610,7 @@ namespace isobus
 												else
 												{
 													LOG_ERROR("[TC Server]: Client %hhu requests activation/deactivation of object pool with invalid value: 0x%02X", rxMessage.get_source_control_function()->get_address(), rxData[1]);
+													send_object_pool_activate_deactivate_response(rxMessage.get_source_control_function(), static_cast<std::uint8_t>(ObjectPoolActivationError::AnyOtherError), 0, 0xFFFF, 0xFFFF);
 												}
 												set_command_busy(false);
 											}
@@ -579,31 +649,36 @@ namespace isobus
 										{
 											if (nullptr != get_active_client(rxMessage.get_source_control_function()))
 											{
-												if (get_active_client(rxMessage.get_source_control_function())->isDDOPActive)
+												constexpr std::size_t DESIGNATOR_OFFSET = 4;
+												constexpr std::size_t MAX_DESIGNATOR_LENGTH = 128;
+												const std::uint16_t objectID = rxMessage.get_uint16_at(1);
+												const std::size_t designatorLength = rxData[3];
+												bool designatorChanged = false;
+
+												if (!get_active_client(rxMessage.get_source_control_function())->isDDOPActive)
 												{
-													std::uint16_t objectID = rxMessage.get_uint16_at(1);
-													std::vector<std::uint8_t> newDesignatorUTF8Bytes;
+													LOG_ERROR("[TC Server]: Client %hhu requests to change a designator but the object pool is not active.", rxMessage.get_source_control_function()->get_address());
+												}
+												else if ((designatorLength > MAX_DESIGNATOR_LENGTH) || (designatorLength > (rxData.size() - DESIGNATOR_OFFSET)))
+												{
+													LOG_ERROR("[TC Server]: Client %hhu requests a designator change with an invalid length of %u. Object ID: %u", rxMessage.get_source_control_function()->get_address(), static_cast<std::uint32_t>(designatorLength), objectID);
+												}
+												else
+												{
+													const auto designatorStart = rxData.begin() + DESIGNATOR_OFFSET;
+													const std::vector<std::uint8_t> designator(designatorStart, designatorStart + designatorLength);
+													designatorChanged = change_designator(rxMessage.get_source_control_function(), objectID, designator);
 
-													for (std::size_t i = 0; i < rxData.size() - 3; i++)
-													{
-														newDesignatorUTF8Bytes.push_back(rxData[3 + i]);
-													}
-
-													if (change_designator(rxMessage.get_source_control_function(), objectID, newDesignatorUTF8Bytes))
+													if (designatorChanged)
 													{
 														LOG_INFO("[TC Server]: Changed designator for client %hhu. Object ID: %u", rxMessage.get_source_control_function()->get_address(), objectID);
-														send_change_designator_response(rxMessage.get_source_control_function(), objectID, 0);
 													}
 													else
 													{
 														LOG_ERROR("[TC Server]: Failed to change designator for client %hhu. Object ID: %u", rxMessage.get_source_control_function()->get_address(), objectID);
-														send_change_designator_response(rxMessage.get_source_control_function(), objectID, 1);
 													}
 												}
-												else
-												{
-													LOG_ERROR("[TC Server]: Client %hhu requests change to change a designator but the object pool is not active.", rxMessage.get_source_control_function()->get_address());
-												}
+												send_change_designator_response(rxMessage.get_source_control_function(), objectID, designatorChanged ? 0 : 1);
 											}
 											else
 											{
@@ -643,10 +718,11 @@ namespace isobus
 						{
 							if (nullptr != get_active_client(rxMessage.get_source_control_function()))
 							{
+								const std::uint16_t DDI = rxMessage.get_uint16_at(2);
+								const std::uint16_t elementNumber = static_cast<std::uint16_t>(rxData[0] >> 4) | (static_cast<std::uint16_t>(rxData[1]) << 4);
+
 								if (get_active_client(rxMessage.get_source_control_function())->isDDOPActive)
 								{
-									std::uint16_t DDI = rxMessage.get_uint16_at(2);
-									std::uint16_t elementNumber = static_cast<std::uint16_t>(rxData[0] >> 4) | (static_cast<std::uint16_t>(rxData[1]) << 4);
 									std::int32_t processVariableValue = rxMessage.get_int32_at(4);
 									std::uint8_t errorCodes = 0;
 
@@ -675,9 +751,14 @@ namespace isobus
 								else
 								{
 									LOG_ERROR("[TC Server]: Client %hhu sent a value command but the object pool is not active.", rxMessage.get_source_control_function()->get_address());
+
+									if (ProcessDataCommands::SetValueAndAcknowledge == static_cast<ProcessDataCommands>(rxData[0] & 0x0F))
+									{
+										send_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, static_cast<std::uint8_t>(ProcessDataAcknowledgeErrorCodes::ProcessDataNotSettable), ProcessDataCommands::SetValueAndAcknowledge);
+									}
 								}
 							}
-							else
+							else if (!rxMessage.is_broadcast())
 							{
 								nack_process_data_command(rxMessage.get_source_control_function());
 							}
@@ -693,15 +774,14 @@ namespace isobus
 
 								if (get_active_client(rxMessage.get_source_control_function())->isDDOPActive)
 								{
-									on_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, rxData[4], static_cast<ProcessDataCommands>(rxData[0] & 0x0F));
+									on_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, rxData[4], static_cast<ProcessDataCommands>(rxData[5] & 0x0F));
 								}
 								else
 								{
 									LOG_ERROR("[TC Server]: Client %hhu sent an acknowledge command but the object pool is not active.", rxMessage.get_source_control_function()->get_address());
-									send_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, static_cast<std::uint8_t>(ProcessDataAcknowledgeErrorCodes::ProcessDataNotSettable), static_cast<ProcessDataCommands>(rxData[0] & 0x0F));
 								}
 							}
-							else
+							else if (!rxMessage.is_broadcast())
 							{
 								nack_process_data_command(rxMessage.get_source_control_function());
 							}
@@ -719,7 +799,11 @@ namespace isobus
 								std::uint16_t DDI = static_cast<std::uint16_t>(rxData[2]) | (static_cast<std::uint16_t>(rxData[3]) << 8);
 								std::uint16_t elementNumber = static_cast<std::uint16_t>(rxData[0] >> 4) | (static_cast<std::uint16_t>(rxData[1]) << 4);
 								LOG_ERROR("[TC Server]: Client %hhu is sending measurement commands?", rxMessage.get_source_control_function()->get_address());
-								send_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, static_cast<std::uint8_t>(ProcessDataAcknowledgeErrorCodes::ProcessDataCommandNotSupported), static_cast<ProcessDataCommands>(rxData[0] & 0x0F));
+
+								if (!rxMessage.is_broadcast())
+								{
+									send_process_data_acknowledge(rxMessage.get_source_control_function(), DDI, elementNumber, static_cast<std::uint8_t>(ProcessDataAcknowledgeErrorCodes::ProcessDataCommandNotSupported), static_cast<ProcessDataCommands>(rxData[0] & 0x0F));
+								}
 							}
 							else
 							{
@@ -739,18 +823,27 @@ namespace isobus
 						{
 							if (CAN_DATA_LENGTH == rxMessage.get_data_length())
 							{
-								for (const auto &activeClient : activeClients)
+								const auto activeClient = get_active_client(rxMessage.get_source_control_function());
+
+								if (nullptr != activeClient)
 								{
-									if ((nullptr != activeClient) &&
-									    (activeClient->clientControlFunction == rxMessage.get_source_control_function()))
+									// A new control function with the same NAME must not keep the old one connected,
+									// so that the old one times out and the client is told to connect again.
+									if (activeClient->clientControlFunction != rxMessage.get_source_control_function())
 									{
-										std::uint32_t status = rxData[4];
-										status |= static_cast<std::uint32_t>(rxData[5]) << 8;
-										status |= static_cast<std::uint32_t>(rxData[6]) << 16;
-										status |= static_cast<std::uint32_t>(rxData[7]) << 24;
-										activeClient->lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-										activeClient->statusBitfield = status;
+										break;
 									}
+
+									std::uint32_t status = rxData[4];
+									status |= static_cast<std::uint32_t>(rxData[5]) << 8;
+									status |= static_cast<std::uint32_t>(rxData[6]) << 16;
+									status |= static_cast<std::uint32_t>(rxData[7]) << 24;
+									activeClient->lastStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+									activeClient->statusBitfield = status;
+								}
+								else if (!rxMessage.is_broadcast())
+								{
+									process_unknown_client_task(rxMessage.get_source_control_function());
 								}
 							}
 							else
@@ -801,6 +894,7 @@ namespace isobus
 						if (nullptr == get_active_client(rxMessage.get_source_control_function()))
 						{
 							activeClients.push_back(std::make_shared<ActiveClient>(rxMessage.get_source_control_function()));
+							forget_unknown_client_task(rxMessage.get_source_control_function());
 							LOG_INFO("[TC Server]: New client 0x%02X detected via WorkingSetMaster.", rxMessage.get_source_control_function()->get_address());
 						}
 					}
@@ -822,32 +916,9 @@ namespace isobus
 	bool TaskControllerServer::send_generic_process_data_default_payload(std::uint8_t multiplexer, std::shared_ptr<ControlFunction> destination) const
 	{
 		std::array<std::uint8_t, CAN_DATA_LENGTH> payload = { multiplexer, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-		CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority5;
-
-		switch (multiplexer & 0x0F)
-		{
-			case static_cast<std::uint8_t>(ProcessDataCommands::Value):
-			case static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge):
-			case static_cast<std::uint8_t>(ProcessDataCommands::Status):
-			case static_cast<std::uint8_t>(ProcessDataCommands::ClientTask):
-			{
-				priority = CANIdentifier::CANPriority::Priority3;
-			}
-			break;
-
-			case static_cast<std::uint8_t>(ProcessDataCommands::Acknowledge):
-			{
-				priority = CANIdentifier::CANPriority::Priority4;
-			}
-			break;
-
-			default:
-				break;
-		}
 		return send_process_data_to_client(destination,
 		                                   payload.data(),
-		                                   payload.size(),
-		                                   priority);
+		                                   payload.size());
 	}
 
 	bool TaskControllerServer::send_measurement_command(std::shared_ptr<ControlFunction> clientControlFunction, std::uint8_t commandValue, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint32_t processDataValue) const
@@ -869,8 +940,7 @@ namespace isobus
 
 			retVal = send_process_data_to_client(clientControlFunction,
 			                                     payload.data(),
-			                                     payload.size(),
-			                                     static_cast<std::uint8_t>(ProcessDataCommands::SetValueAndAcknowledge) == commandValue ? CANIdentifier::CANPriority::Priority3 : CANIdentifier::CANPriority::Priority5);
+			                                     payload.size());
 		}
 		return retVal;
 	}
@@ -890,8 +960,7 @@ namespace isobus
 
 		return send_process_data_to_client(nullptr,
 		                                   payload.data(),
-		                                   payload.size(),
-		                                   CANIdentifier::CANPriority::Priority3);
+		                                   payload.size());
 	}
 
 	bool TaskControllerServer::send_version(std::shared_ptr<ControlFunction> clientControlFunction) const
@@ -900,12 +969,21 @@ namespace isobus
 			static_cast<std::uint8_t>(TechnicalDataCommandParameters::ParameterVersion) << 4,
 			static_cast<std::uint8_t>(reportedVersion),
 			0xFF,
-			optionsBitfieldToReport,
-			0x00,
-			numberBoomsSupportedToReport,
-			numberSectionsSupportedToReport,
-			numberChannelsSupportedForPositionBasedControlToReport
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF,
+			0xFF
 		};
+
+		if (TaskControllerVersion::SecondEditionDraft <= reportedVersion)
+		{
+			payload[3] = optionsBitfieldToReport;
+			payload[4] = 0x00;
+			payload[5] = numberBoomsSupportedToReport;
+			payload[6] = numberSectionsSupportedToReport;
+			payload[7] = numberChannelsSupportedForPositionBasedControlToReport;
+		}
 		return send_process_data_to_client(clientControlFunction,
 		                                   payload.data(),
 		                                   payload.size());
@@ -954,6 +1032,44 @@ namespace isobus
 			}
 		}
 		return nullptr;
+	}
+
+	void TaskControllerServer::process_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction)
+	{
+		unknownClientTasks.erase(std::remove_if(unknownClientTasks.begin(),
+		                                        unknownClientTasks.end(),
+		                                        [](const UnknownClientTask &task) {
+			                                        return SystemTiming::time_expired_ms(task.timestamp_ms, CLIENT_TASK_TIMEOUT_MS);
+		                                        }),
+		                         unknownClientTasks.end());
+
+		const bool isRepeated = std::any_of(unknownClientTasks.begin(),
+		                                    unknownClientTasks.end(),
+		                                    [&clientControlFunction](const UnknownClientTask &task) {
+			                                    return task.source == clientControlFunction;
+		                                    });
+
+		if (isRepeated)
+		{
+			// The client thinks it is connected, for example after it timed out here. It still receives our
+			// status message, so without an answer it might never notice that it has to connect again.
+			forget_unknown_client_task(clientControlFunction);
+			nack_process_data_command(clientControlFunction);
+		}
+		else
+		{
+			unknownClientTasks.push_back({ clientControlFunction, SystemTiming::get_timestamp_ms() });
+		}
+	}
+
+	void TaskControllerServer::forget_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction)
+	{
+		unknownClientTasks.erase(std::remove_if(unknownClientTasks.begin(),
+		                                        unknownClientTasks.end(),
+		                                        [&clientControlFunction](const UnknownClientTask &task) {
+			                                        return task.source == clientControlFunction;
+		                                        }),
+		                         unknownClientTasks.end());
 	}
 
 	bool TaskControllerServer::nack_process_data_command(std::shared_ptr<ControlFunction> clientControlFunction) const
@@ -1120,7 +1236,7 @@ namespace isobus
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> payload = {
 				static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) | static_cast<std::uint8_t>(DeviceDescriptorCommandParameters::DeleteObjectPoolResponse) << 4,
 				static_cast<std::uint8_t>(!deletionResult), // 0 = No errors, 1 = Error
-				errorCode,
+				(TaskControllerVersion::SecondPublishedEdition <= reportedVersion) ? errorCode : static_cast<std::uint8_t>(ObjectPoolDeletionErrors::ErrorDetailsNotAvailable),
 				0xFF,
 				0xFF,
 				0xFF,
@@ -1163,22 +1279,52 @@ namespace isobus
 
 		if (nullptr != clientControlFunction)
 		{
+			// Before version 4, the acknowledge did not name the command
+			const std::uint8_t acknowledgedCommand = (TaskControllerVersion::SecondPublishedEdition <= reportedVersion) ? static_cast<std::uint8_t>(processDataCommand) : 0x0F;
 			const std::array<std::uint8_t, CAN_DATA_LENGTH> payload = {
 				static_cast<std::uint8_t>(static_cast<std::uint8_t>(ProcessDataCommands::Acknowledge) | (static_cast<std::uint8_t>(elementNumber & 0x0F) << 4)),
 				static_cast<std::uint8_t>(elementNumber >> 4),
 				static_cast<std::uint8_t>(dataDescriptionIndex),
 				static_cast<std::uint8_t>(dataDescriptionIndex >> 8),
 				errorBitfield,
-				static_cast<std::uint8_t>(0xF0 | static_cast<std::uint8_t>(processDataCommand)),
+				static_cast<std::uint8_t>(0xF0 | acknowledgedCommand),
 				0xFF,
 				0xFF
 			};
 			retVal = send_process_data_to_client(clientControlFunction,
 			                                     payload.data(),
-			                                     payload.size(),
-			                                     CANIdentifier::CANPriority::Priority4);
+			                                     payload.size());
 		}
 		return retVal;
+	}
+
+	bool TaskControllerServer::send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
+	                                                       const std::uint8_t *dataBuffer,
+	                                                       std::uint32_t dataLength) const
+	{
+		// Before version 4, all process data had priority 3
+		CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority3;
+
+		if ((TaskControllerVersion::SecondPublishedEdition <= reportedVersion) && (nullptr != dataBuffer) && (dataLength > 0))
+		{
+			switch (static_cast<ProcessDataCommands>(dataBuffer[0] & 0x0F))
+			{
+				case ProcessDataCommands::Value:
+				case ProcessDataCommands::SetValueAndAcknowledge:
+				case ProcessDataCommands::Status:
+				case ProcessDataCommands::ClientTask:
+					break;
+
+				case ProcessDataCommands::Acknowledge:
+					priority = CANIdentifier::CANPriority::Priority4;
+					break;
+
+				default:
+					priority = CANIdentifier::CANPriority::Priority5;
+					break;
+			}
+		}
+		return send_process_data_to_client(clientControlFunction, dataBuffer, dataLength, priority);
 	}
 
 	bool TaskControllerServer::send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,

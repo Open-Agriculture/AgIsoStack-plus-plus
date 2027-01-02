@@ -90,6 +90,15 @@ namespace isobus
 		/// @returns true if the message caused an address violation, otherwise false
 		bool process_rx_message_for_address_violation(const CANMessage &message);
 
+		/// @brief Tells if this ICF has to stay silent because it just claimed its address.
+		/// @details A CF that claims an address in the range 128 to 247 may send nothing but address claims
+		/// for 250 ms after its claim (ISO 11783-5). This does not apply to a reclaim of the address it already holds.
+		/// The network manager holds back messages sent during this time and sends them afterwards.
+		/// @returns true while the ICF has to stay silent, otherwise false
+		bool is_in_post_claim_quiet_period() const;
+
+		static constexpr std::uint32_t POST_CLAIM_QUIET_PERIOD_MS = 260; ///< The 250 ms of silence after a claim, counted from queuing the claim, plus a margin for the time until it is on the bus
+
 	protected:
 		friend class CANNetworkManager; ///< Allow the network manager to access the pgn request protocol
 		std::shared_ptr<ParameterGroupNumberRequestProtocol> pgnRequestProtocol; ///< The PGN request protocol for this ICF
@@ -120,6 +129,9 @@ namespace isobus
 		/// @param[in] value The new state
 		void set_current_state(State value);
 
+		/// @brief Changes to the AddressClaimingComplete state after claiming a new address, and starts the silence after it
+		void complete_new_address_claim();
+
 		/// @brief Tells if this ICF currently owns its address on the bus
 		/// @returns true if the claim is complete or a reclaim of the same address is pending
 		bool holds_address() const;
@@ -135,6 +147,8 @@ namespace isobus
 
 		State state = State::None; ///< The current state of the internal control function
 		std::uint32_t stateChangeTimestamp_ms = 0; ///< A timestamp in milliseconds used for timing the address claiming process
+		std::uint32_t addressClaimTimestamp_ms = 0; ///< A timestamp in milliseconds of when we last claimed a new address
+		bool hasClaimedNewAddress = false; ///< Tells if addressClaimTimestamp_ms is valid
 		std::uint8_t preferredAddress; ///< The address we'd prefer to claim as (we may not get it)
 		std::uint8_t randomClaimDelay_ms; ///< The random delay before claiming an address as required by the ISO11783 standard
 		EventDispatcher<std::uint8_t> addressClaimedDispatcher; ///< The event dispatcher for when an address is claimed

@@ -50,6 +50,26 @@ namespace isobus
 		state = value;
 	}
 
+	void InternalControlFunction::complete_new_address_claim()
+	{
+		addressClaimTimestamp_ms = SystemTiming::get_timestamp_ms();
+		hasClaimedNewAddress = true;
+		set_current_state(State::AddressClaimingComplete);
+	}
+
+	bool InternalControlFunction::is_in_post_claim_quiet_period() const
+	{
+		constexpr std::uint8_t FIRST_SELF_CONFIGURABLE_ADDRESS = 128;
+		constexpr std::uint8_t LAST_SELF_CONFIGURABLE_ADDRESS = 247;
+		const std::uint8_t currentAddress = get_address();
+
+		return hasClaimedNewAddress &&
+		  holds_address() &&
+		  (currentAddress >= FIRST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (currentAddress <= LAST_SELF_CONFIGURABLE_ADDRESS) &&
+		  (!SystemTiming::time_expired_ms(addressClaimTimestamp_ms, POST_CLAIM_QUIET_PERIOD_MS));
+	}
+
 	bool InternalControlFunction::holds_address() const
 	{
 		const State state = get_current_state();
@@ -192,8 +212,8 @@ namespace isobus
 					{
 						// Can't claim because we cannot tolerate an arbitrary address, and the CF at that spot wins contention
 						set_current_state(State::UnableToClaim);
-						LOG_ERROR("[AC]: Internal control function %016llx failed to claim its preferred address %u on channel %u, as it cannot tolerate for an arbitrary address and there is already a CF at the preferred address that wins contention.",
-						          get_NAME().get_full_name(),
+						LOG_ERROR("[AC]: Internal control function %s failed to claim its preferred address %u on channel %u, as it cannot tolerate for an arbitrary address and there is already a CF at the preferred address that wins contention.",
+						          NAMEHexString(get_NAME().get_full_name()).c_str(),
 						          preferredAddress,
 						          get_can_port());
 						send_cannot_claim_source_address();
@@ -206,12 +226,12 @@ namespace isobus
 			{
 				if (send_address_claim(preferredAddress))
 				{
-					LOG_DEBUG("[AC]: Internal control function %016llx has claimed address %u on channel %u",
-					          get_NAME().get_full_name(),
+					LOG_DEBUG("[AC]: Internal control function %s has claimed address %u on channel %u",
+					          NAMEHexString(get_NAME().get_full_name()).c_str(),
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{
@@ -236,19 +256,19 @@ namespace isobus
 						if (NULL_CAN_ADDRESS == get_preferred_address())
 						{
 							preferredAddress = i;
-							LOG_DEBUG("[AC]: Internal control function %016llx has arbitrarily claimed address %u on channel %u",
-							          get_NAME().get_full_name(),
+							LOG_DEBUG("[AC]: Internal control function %s has arbitrarily claimed address %u on channel %u",
+							          NAMEHexString(get_NAME().get_full_name()).c_str(),
 							          i,
 							          get_can_port());
 						}
 						else
 						{
-							LOG_DEBUG("[AC]: Internal control function %016llx could not use the preferred address, but has arbitrarily claimed address %u on channel %u",
-							          get_NAME().get_full_name(),
+							LOG_DEBUG("[AC]: Internal control function %s could not use the preferred address, but has arbitrarily claimed address %u on channel %u",
+							          NAMEHexString(get_NAME().get_full_name()).c_str(),
 							          i,
 							          get_can_port());
 						}
-						set_current_state(State::AddressClaimingComplete);
+						complete_new_address_claim();
 					}
 					else if (freeAddressFound)
 					{
@@ -258,8 +278,8 @@ namespace isobus
 
 				if (!freeAddressFound)
 				{
-					LOG_CRITICAL("[AC]: Internal control function %016llx failed to claim an address on channel %u",
-					             get_NAME().get_full_name(),
+					LOG_CRITICAL("[AC]: Internal control function %s failed to claim an address on channel %u",
+					             NAMEHexString(get_NAME().get_full_name()).c_str(),
 					             get_can_port());
 
 					set_current_state(State::UnableToClaim);
@@ -282,12 +302,12 @@ namespace isobus
 			{
 				if (send_address_claim(preferredAddress))
 				{
-					LOG_DEBUG("[AC]: Internal control function %016llx has won address contention and claimed address %u on channel %u",
-					          get_NAME().get_full_name(),
+					LOG_DEBUG("[AC]: Internal control function %s has won address contention and claimed address %u on channel %u",
+					          NAMEHexString(get_NAME().get_full_name()).c_str(),
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
-					set_current_state(State::AddressClaimingComplete);
+					complete_new_address_claim();
 				}
 				else
 				{

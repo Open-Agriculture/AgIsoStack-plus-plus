@@ -579,6 +579,86 @@ TEST_F(SpeedMessageTest, ListenOnlyModeAndDecoding)
 	}
 }
 
+TEST_F(SpeedMessageTest, MachineSelectedSpeedDecodesNonRecoverableFaultLimitStatus)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x69, 0);
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0x0CF02269;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[7] = 6 << 5;
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	ASSERT_NE(nullptr, mss);
+	EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NonRecoverableFault, mss->get_limit_status());
+}
+
+TEST_F(SpeedMessageTest, MachineSelectedSpeedDecodesNotAvailableLimitStatus)
+{
+	TestSpeedInterface interfaceUnderTest(nullptr);
+	interfaceUnderTest.initialize();
+	test_helpers::force_claim_partnered_control_function(0x7F, 0);
+
+	CANMessageFrame testFrame = {};
+	testFrame.identifier = 0x0CF0227F;
+	testFrame.isExtendedFrame = true;
+	testFrame.dataLength = 8;
+	testFrame.data[7] = 7 << 5;
+
+	CANNetworkManager::CANNetwork.update(); // Initializes the network manager, which drops frames until then
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
+	CANNetworkManager::CANNetwork.update();
+
+	const auto mss = interfaceUnderTest.get_received_machine_selected_speed(0);
+	ASSERT_NE(nullptr, mss);
+	EXPECT_EQ(MachineSelectedSpeedData::LimitStatus::NotAvailable, mss->get_limit_status());
+}
+
+TEST_F(SpeedMessageTest, SpeedMessageIsSentOnAFixedGrid)
+{
+	VirtualCANPlugin testPlugin;
+	testPlugin.open();
+
+	CANHardwareInterface::set_number_of_can_channels(1);
+	CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<VirtualCANPlugin>());
+	CANHardwareInterface::start(false);
+
+	auto testECU = test_helpers::claim_internal_control_function(0x46, 0, time_source);
+	testPlugin.clear_queue();
+	TestSpeedInterface interfaceUnderTest(testECU, true, false, false, false); // Only ground-based speed is sent periodically
+	interfaceUnderTest.initialize();
+
+	// Runs update() after the given delay and tells whether it sent a message
+	const auto sent_after_ms = [this, &interfaceUnderTest, &testPlugin](std::uint32_t delay_ms) {
+		CANMessageFrame frame = {};
+		bool foundMessage = false;
+		time_source.simulate_delay_ms(delay_ms);
+		interfaceUnderTest.update();
+		CANHardwareInterface::update();
+		while (testPlugin.read_frame(frame, 10))
+		{
+			foundMessage = true;
+		}
+		return foundMessage;
+	};
+
+	// After a long pause, the grid starts at this message (time S)
+	EXPECT_TRUE(sent_after_ms(5000));
+	// update() runs 10 ms late, which must not move the grid: S + 100 ms
+	EXPECT_TRUE(sent_after_ms(110));
+	// Not yet due at S + 190 ms
+	EXPECT_FALSE(sent_after_ms(80));
+	// Due at S + 200 ms, not 100 ms after the late message
+	EXPECT_TRUE(sent_after_ms(10));
+}
+
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 TEST_F(SpeedMessageTest, ReceiveThreadDoesNotRaceUpdate)
 {

@@ -74,6 +74,7 @@ namespace isobus
 		std::uint32_t receiveTimeoutMs;
 		std::uint32_t transmitTimeoutMs;
 		std::uint32_t failedTransmits = 0; ///< Failed transmits in a row, to rate-limit the error log
+		esp_err_t lastTransmitError = ESP_OK; ///< The error of the last failed transmit, a different one is logged at once
 	};
 }
 #endif // ESP_PLATFORM

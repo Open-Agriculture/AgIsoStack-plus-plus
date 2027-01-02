@@ -53,11 +53,11 @@ namespace isobus
 			return (existingObjects.end() == existing) || (existing->second != object);
 		}
 
-		/// @brief Checks that no parsed object replaces an object of another type in the current object tree
-		/// @details A replaced object shall be of the same type (ISO 11783-6:2018 4.6.10.3). The parser's own object tree
-		/// only holds the objects of this run, so add_or_replace_object() can't check this against the current pool.
-		/// The lowest such object ID is set as the faulting object.
-		/// @returns true if no parsed object replaces an object of another type
+		/// @brief Checks that each parsed object can replace the object with the same ID in the current object tree
+		/// @details The parser's own object tree only holds the objects of this run,
+		/// so add_or_replace_object() can't check this against the current pool.
+		/// The lowest object ID that fails is set as the faulting object.
+		/// @returns true if every parsed object can replace the object with its ID
 		bool check_replaced_object_types()
 		{
 			for (const auto &object : get_object_tree())
@@ -65,9 +65,8 @@ namespace isobus
 				const auto existing = existingObjectTypes.find(object.first);
 				if ((nullptr != object.second) &&
 				    (existingObjectTypes.end() != existing) &&
-				    (existing->second != object.second->get_object_type()))
+				    (!check_object_replacement(object.first, existing->second, object.second->get_object_type(), true)))
 				{
-					LOG_ERROR("[WS]: Object %u can't replace the object of another type with the same ID", object.first);
 					set_object_pool_faulting_object_id(object.first);
 					return false;
 				}
@@ -124,7 +123,7 @@ namespace isobus
 	{
 		if (nullptr != associatedControlFunction)
 		{
-			LOG_INFO("[WS]: New VT Server Object Created for CF " + to_string(static_cast<int>(associatedControlFunction->get_NAME().get_full_name())));
+			LOG_INFO("[WS]: New VT Server Object Created for CF " + std::string(NAMEHexString(associatedControlFunction->get_NAME().get_full_name()).c_str()));
 		}
 		else
 		{
@@ -143,7 +142,7 @@ namespace isobus
 		if (nullptr == objectPoolProcessingThread)
 		{
 			// Parsing checks a later Working Set object against the current one, and allows only one Working Set Special Controls object
-			// A parsed object must not replace an object of another type, so the parser gets the type of every current object
+			// A parsed object is checked against the type of the one it replaces, so the parser gets the type of every current object
 			std::map<std::uint16_t, std::shared_ptr<VTObject>> existingObjects;
 			std::map<std::uint16_t, VirtualTerminalObjectType> existingObjectTypes;
 			for (const auto &object : vtObjectTree)
@@ -194,6 +193,7 @@ namespace isobus
 	{
 		// Merged into the current object tree, so objects added to it while the thread ran stay.
 		// The parsed objects are in ID order, so replacedObjects stays sorted.
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		replacedObjects.clear();
 		for (const auto &object : objectPoolParser->get_object_tree())
 		{
@@ -237,6 +237,11 @@ namespace isobus
 	bool VirtualTerminalServerManagedWorkingSet::get_any_object_pools() const
 	{
 		return (!iopFilesRawData.empty());
+	}
+
+	std::size_t VirtualTerminalServerManagedWorkingSet::get_number_parsed_iop_files() const
+	{
+		return static_cast<std::size_t>(std::count_if(iopFilesRawData.begin(), iopFilesRawData.end(), [](const IopDataComponent &transfer) { return transfer.processed; }));
 	}
 
 	VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState VirtualTerminalServerManagedWorkingSet::get_object_pool_processing_state() const
@@ -297,15 +302,30 @@ namespace isobus
 
 	void VirtualTerminalServerManagedWorkingSet::clear_object_pool_data(CANLibBadge<VirtualTerminalServer>)
 	{
+		const std::lock_guard<std::mutex> lock(objectTreeMutex);
 		vtObjectTree.clear();
 		iopFilesRawData.clear();
 		transferredIopSize = 0;
+		// A new object pool starts with the default colour mapping (ISO 11783-6:2018 B.17)
+		reset_colour_map();
 		workingSetID = NULL_OBJECT_ID;
 		focusedObject.store(NULL_OBJECT_ID);
 		openForInputObject.store(NULL_OBJECT_ID);
 		set_object_pool_faulting_object_id(NULL_OBJECT_ID);
 		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
 		objectPoolTransferDropped = false;
+
+		// A new object pool needs a new Preferred Assignment (ISO 11783-6 J.7.7)
+		{
+			const std::lock_guard<std::mutex> auxiliaryLock(auxiliaryControlMutex);
+			preferredAuxiliaryAssignments.clear();
+			wasPreferredAssignmentReceived = false;
+		}
+	}
+
+	std::unique_lock<std::mutex> VirtualTerminalServerManagedWorkingSet::lock_object_tree()
+	{
+		return std::unique_lock<std::mutex>(objectTreeMutex);
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::set_object_pool_transfer_dropped()
@@ -351,6 +371,44 @@ namespace isobus
 	std::uint32_t VirtualTerminalServerManagedWorkingSet::get_auxiliary_input_maintenance_timestamp_ms() const
 	{
 		return auxiliaryInputMaintenanceMessageTimestamp_ms;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::set_auxiliary_input_maintenance_status(std::uint16_t modelIdentificationCode, bool ready)
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		auxiliaryInputModelIdentificationCode = modelIdentificationCode;
+		isAuxiliaryInputReady = ready;
+	}
+
+	std::uint16_t VirtualTerminalServerManagedWorkingSet::get_auxiliary_input_model_identification_code() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return auxiliaryInputModelIdentificationCode;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_is_auxiliary_input_ready() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return isAuxiliaryInputReady;
+	}
+
+	void VirtualTerminalServerManagedWorkingSet::set_preferred_auxiliary_assignments(const std::vector<PreferredAuxiliaryAssignment> &assignments, CANLibBadge<VirtualTerminalServer>)
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		preferredAuxiliaryAssignments = assignments;
+		wasPreferredAssignmentReceived = true;
+	}
+
+	std::vector<VirtualTerminalServerManagedWorkingSet::PreferredAuxiliaryAssignment> VirtualTerminalServerManagedWorkingSet::get_preferred_auxiliary_assignments() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return preferredAuxiliaryAssignments;
+	}
+
+	bool VirtualTerminalServerManagedWorkingSet::get_was_preferred_assignment_received() const
+	{
+		const std::lock_guard<std::mutex> lock(auxiliaryControlMutex);
+		return wasPreferredAssignmentReceived;
 	}
 
 	void VirtualTerminalServerManagedWorkingSet::request_deletion()

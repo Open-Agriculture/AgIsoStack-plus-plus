@@ -249,7 +249,10 @@ namespace isobus
 							}
 						}
 
-						if ((!anyCallbackProcessed) && (nullptr != message.get_destination_control_function()))
+						// The network manager answers a Request for Address Claimed itself, so it must not be NACKed here
+						if ((!anyCallbackProcessed) &&
+						    (nullptr != message.get_destination_control_function()) &&
+						    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) != requestedPGN))
 						{
 							send_acknowledgement(AcknowledgementType::Negative,
 							                     requestedPGN,

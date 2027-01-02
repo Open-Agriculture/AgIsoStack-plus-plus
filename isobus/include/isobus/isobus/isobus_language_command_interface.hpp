@@ -140,10 +140,11 @@ namespace isobus
 		};
 
 		/// @brief Constructor for a LanguageCommandInterface
-		/// @details This constructor will make a version of the class that will accept the message from any source
+		/// @details This constructor will make a version of the class that will accept the message from any source, unless shouldAcceptCommands is false
 		/// @param[in] sourceControlFunction The internal control function that the interface should communicate from
 		/// @param[in] shouldRespondToRequests Set this to true if you want this interface to respond to requests for the language command PGN (used in VT/TC servers)
-		LanguageCommandInterface(std::shared_ptr<InternalControlFunction> sourceControlFunction, bool shouldRespondToRequests = false);
+		/// @param[in] shouldAcceptCommands Set this to false to keep your own settings when another control function sends a language command (used in VT servers)
+		LanguageCommandInterface(std::shared_ptr<InternalControlFunction> sourceControlFunction, bool shouldRespondToRequests = false, bool shouldAcceptCommands = true);
 
 		/// @brief Constructor for a LanguageCommandInterface
 		/// @details This constructor will make a version of the class that will filter the message to be
@@ -369,6 +370,7 @@ namespace isobus
 		mutable Mutex localizationMutex; ///< Guards the partner and the localization fields, which the CAN thread writes while the application reads or sets them
 		bool initialized = false; ///< Tracks if initialize has been called yet for this interface
 		bool respondToRequests = false; ///< Stores if the class should respond to PGN requests for the language command
+		bool acceptCommands = true; ///< Stores if a received language command replaces the stored settings
 		bool sendOnAddressClaim = true; ///< In the server role, send the language command when the control function claims an address
 		bool hasAddressClaimedListener = false; ///< Tracks if addressClaimedListener is registered
 		EventCallbackHandle addressClaimedListener = 0; ///< The listener for the control function's address claims

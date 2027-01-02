@@ -424,6 +424,9 @@ TEST_F(LanguageCommandInterfaceTest, ServerSendsTheLanguageCommandWhenItHasClaim
 	});
 	const bool claimed = (std::future_status::timeout != addressClaimed.wait_for(std::chrono::seconds(5)));
 	time_source.update_for_ms(5);
+	// An address of 128 to 247 is followed by 250 ms of silence, so the command waits for it
+	const bool sentDuringTheSilence = read_language_command_from(testPlugin, 0xE7, languageCommand);
+	time_source.update_for_ms(InternalControlFunction::POST_CLAIM_QUIET_PERIOD_MS);
 	const bool sentAfterTheClaim = read_language_command_from(testPlugin, 0xE7, languageCommand);
 
 	// Initialized after the address is claimed: sent right away, unless the application sends it itself
@@ -446,6 +449,7 @@ TEST_F(LanguageCommandInterfaceTest, ServerSendsTheLanguageCommandWhenItHasClaim
 
 	ASSERT_TRUE(claimed);
 	EXPECT_FALSE(sentBeforeTheClaim);
+	EXPECT_FALSE(sentDuringTheSilence);
 	ASSERT_TRUE(sentAfterTheClaim);
 	EXPECT_EQ('d', languageCommand.data[0]);
 	EXPECT_EQ('e', languageCommand.data[1]);

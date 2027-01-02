@@ -9,6 +9,9 @@
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 
+#include <cstring>
+#include <limits>
+
 namespace isobus
 {
 	constexpr std::uint8_t MIN_PROPORTIONAL_FONT_HEIGHT = 8; ///< Smallest proportional font height in pixels
@@ -298,6 +301,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					{
 						// Valid Objects
@@ -440,6 +444,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -622,6 +627,7 @@ namespace isobus
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -852,6 +858,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::AuxiliaryFunctionType2:
@@ -1077,6 +1084,7 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputLinearBarGraph:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
 					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::Macro:
@@ -1213,9 +1221,10 @@ namespace isobus
 					switch (childObject->get_object_type())
 					{
 						case VirtualTerminalObjectType::Key:
+						case VirtualTerminalObjectType::ExternalObjectPointer:
 						case VirtualTerminalObjectType::Macro:
 						{
-							// Key and macro are always valid
+							// Always valid
 						}
 						break;
 
@@ -1460,7 +1469,9 @@ namespace isobus
 					case VirtualTerminalObjectType::OutputArchedBarGraph:
 					case VirtualTerminalObjectType::GraphicsContext:
 					case VirtualTerminalObjectType::PictureGraphic:
+					case VirtualTerminalObjectType::ScaledGraphic:
 					case VirtualTerminalObjectType::ObjectPointer:
+					case VirtualTerminalObjectType::ExternalObjectPointer:
 					case VirtualTerminalObjectType::Animation:
 					case VirtualTerminalObjectType::Macro:
 					{
@@ -3748,6 +3759,399 @@ namespace isobus
 		return retVal;
 	}
 
+	VirtualTerminalObjectType Animation::get_object_type() const
+	{
+		return VirtualTerminalObjectType::Animation;
+	}
+
+	std::uint32_t Animation::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	/// @brief Checks if an object type can be an Animation list item (ISO 11783-6:2018 Table A.2)
+	/// @param[in] type The object type to check
+	/// @returns true if the type can be an Animation list item
+	static bool is_allowed_animation_item(VirtualTerminalObjectType type)
+	{
+		bool retVal = false;
+
+		switch (type)
+		{
+			case VirtualTerminalObjectType::Container:
+			case VirtualTerminalObjectType::OutputString:
+			case VirtualTerminalObjectType::OutputNumber:
+			case VirtualTerminalObjectType::OutputList:
+			case VirtualTerminalObjectType::OutputLine:
+			case VirtualTerminalObjectType::OutputRectangle:
+			case VirtualTerminalObjectType::OutputEllipse:
+			case VirtualTerminalObjectType::OutputPolygon:
+			case VirtualTerminalObjectType::OutputMeter:
+			case VirtualTerminalObjectType::OutputLinearBarGraph:
+			case VirtualTerminalObjectType::OutputArchedBarGraph:
+			case VirtualTerminalObjectType::GraphicsContext:
+			case VirtualTerminalObjectType::PictureGraphic:
+			case VirtualTerminalObjectType::ScaledGraphic:
+			case VirtualTerminalObjectType::ObjectPointer:
+			case VirtualTerminalObjectType::ExternalObjectPointer:
+			{
+				retVal = true;
+			}
+			break;
+
+			default:
+				break;
+		}
+		return retVal;
+	}
+
+	bool Animation::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
+	{
+		return (NULL_OBJECT_ID != objectID) &&
+		  std::all_of(children.begin(), children.end(), [&objectPool](const ChildObjectData &child) {
+			       const auto childObject = get_object_by_id(child.id, objectPool);
+			       return (nullptr == childObject) || is_allowed_animation_item(childObject->get_object_type());
+		       });
+	}
+
+	bool Animation::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Width:
+			{
+				set_width(static_cast<std::uint16_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::Height:
+			{
+				set_height(static_cast<std::uint16_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::RefreshInterval:
+			{
+				set_refresh_interval(static_cast<std::uint16_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::Value:
+			{
+				set_value(static_cast<std::uint8_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::Enabled:
+			{
+				if (rawAttributeData <= 1)
+				{
+					change_enabled(0 != rawAttributeData);
+				}
+				else
+				{
+					returnedError = AttributeError::InvalidValue;
+					retVal = false;
+				}
+			}
+			break;
+
+			case AttributeName::FirstChildIndex:
+			{
+				set_first_child_index(static_cast<std::uint8_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::LastChildIndex:
+			{
+				set_last_child_index(static_cast<std::uint8_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::DefaultChildIndex:
+			{
+				set_default_child_index(static_cast<std::uint8_t>(rawAttributeData));
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				if (rawAttributeData <= 7)
+				{
+					set_options(static_cast<std::uint8_t>(rawAttributeData));
+				}
+				else
+				{
+					returnedError = AttributeError::InvalidValue;
+					retVal = false;
+				}
+			}
+			break;
+
+			default:
+			{
+				returnedError = AttributeError::InvalidAttributeID;
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool Animation::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Type:
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_object_type());
+			}
+			break;
+
+			case AttributeName::Width:
+			{
+				returnedAttributeData = get_width();
+			}
+			break;
+
+			case AttributeName::Height:
+			{
+				returnedAttributeData = get_height();
+			}
+			break;
+
+			case AttributeName::RefreshInterval:
+			{
+				returnedAttributeData = refreshInterval_ms;
+			}
+			break;
+
+			case AttributeName::Value:
+			{
+				returnedAttributeData = value;
+			}
+			break;
+
+			case AttributeName::Enabled:
+			{
+				returnedAttributeData = enabled ? 1 : 0;
+			}
+			break;
+
+			case AttributeName::FirstChildIndex:
+			{
+				returnedAttributeData = firstChildIndex;
+			}
+			break;
+
+			case AttributeName::LastChildIndex:
+			{
+				returnedAttributeData = lastChildIndex;
+			}
+			break;
+
+			case AttributeName::DefaultChildIndex:
+			{
+				returnedAttributeData = defaultChildIndex;
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				returnedAttributeData = options;
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	std::uint16_t Animation::get_refresh_interval() const
+	{
+		return refreshInterval_ms;
+	}
+
+	void Animation::set_refresh_interval(std::uint16_t interval_ms)
+	{
+		refreshInterval_ms = interval_ms;
+	}
+
+	std::uint8_t Animation::get_value() const
+	{
+		return value;
+	}
+
+	void Animation::set_value(std::uint8_t index)
+	{
+		value = index;
+	}
+
+	bool Animation::get_enabled() const
+	{
+		return enabled;
+	}
+
+	void Animation::set_enabled(bool isEnabled)
+	{
+		enabled = isEnabled;
+	}
+
+	void Animation::change_enabled(bool isEnabled)
+	{
+		if (isEnabled)
+		{
+			// Enabling plays a single shot again from the first child, but pause mode must not skip children (ISO 11783-6:2018 B.25).
+			// To satisfy both, an animation paused before its last child goes on from there.
+			const bool isPaused = (DisabledBehaviour::Pause == get_disabled_behaviour()) && (value >= firstChildIndex) && (value < lastChildIndex);
+
+			if ((!enabled) && (!get_is_loop()) && (!isPaused))
+			{
+				value = firstChildIndex;
+			}
+		}
+		else if (DisabledBehaviour::ResetToFirst == get_disabled_behaviour())
+		{
+			value = firstChildIndex;
+		}
+		enabled = isEnabled;
+	}
+
+	std::uint8_t Animation::get_first_child_index() const
+	{
+		return firstChildIndex;
+	}
+
+	void Animation::set_first_child_index(std::uint8_t index)
+	{
+		firstChildIndex = index;
+	}
+
+	std::uint8_t Animation::get_last_child_index() const
+	{
+		return lastChildIndex;
+	}
+
+	void Animation::set_last_child_index(std::uint8_t index)
+	{
+		lastChildIndex = index;
+	}
+
+	std::uint8_t Animation::get_default_child_index() const
+	{
+		return defaultChildIndex;
+	}
+
+	void Animation::set_default_child_index(std::uint8_t index)
+	{
+		defaultChildIndex = index;
+	}
+
+	std::uint8_t Animation::get_options() const
+	{
+		return options;
+	}
+
+	void Animation::set_options(std::uint8_t newOptions)
+	{
+		options = newOptions;
+	}
+
+	bool Animation::get_is_loop() const
+	{
+		return 0 != (options & 0x01);
+	}
+
+	Animation::DisabledBehaviour Animation::get_disabled_behaviour() const
+	{
+		return static_cast<DisabledBehaviour>((options >> 1) & 0x03);
+	}
+
+	bool Animation::get_are_indexes_valid() const
+	{
+		return (firstChildIndex <= lastChildIndex) && (lastChildIndex < children.size()) && (defaultChildIndex < children.size());
+	}
+
+	std::uint8_t Animation::get_shown_child_index() const
+	{
+		std::uint8_t index = value;
+
+		if (enabled)
+		{
+			if (!get_are_indexes_valid())
+			{
+				index = NO_ITEM;
+			}
+		}
+		else if (DisabledBehaviour::ResetToFirst == get_disabled_behaviour())
+		{
+			// The value can still be another one if the object is disabled in the object pool
+			index = firstChildIndex;
+		}
+		else if (DisabledBehaviour::DefaultObject == get_disabled_behaviour())
+		{
+			index = defaultChildIndex;
+		}
+		else if (DisabledBehaviour::Blank == get_disabled_behaviour())
+		{
+			index = NO_ITEM;
+		}
+		return (index < children.size()) ? index : NO_ITEM;
+	}
+
+	std::uint16_t Animation::get_shown_object_id() const
+	{
+		const std::uint8_t index = get_shown_child_index();
+		return (NO_ITEM == index) ? NULL_OBJECT_ID : children[index].id;
+	}
+
+	bool Animation::advance()
+	{
+		const std::uint8_t previousValue = value;
+
+		if (enabled && get_are_indexes_valid())
+		{
+			// The value is brought into the range first and then incremented (ISO 11783-6:2018 B.25)
+			const std::uint8_t current = std::min(std::max(value, firstChildIndex), lastChildIndex);
+
+			if (current < lastChildIndex)
+			{
+				value = static_cast<std::uint8_t>(current + 1);
+			}
+			else
+			{
+				value = get_is_loop() ? firstChildIndex : lastChildIndex;
+			}
+		}
+		return value != previousValue;
+	}
+
+	bool Animation::change_list_item(std::uint8_t index, std::uint16_t newListItem, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
+	{
+		bool retVal = false;
+
+		if (index < children.size())
+		{
+			const auto newObject = get_object_by_id(newListItem, objectPool);
+
+			if ((NULL_OBJECT_ID == newListItem) ||
+			    ((nullptr != newObject) && is_allowed_animation_item(newObject->get_object_type())))
+			{
+				children[index].id = newListItem;
+				retVal = true;
+			}
+		}
+		return retVal;
+	}
+
 	VirtualTerminalObjectType OutputLine::get_object_type() const
 	{
 		return VirtualTerminalObjectType::OutputLine;
@@ -5848,6 +6252,13 @@ namespace isobus
 				}
 				break;
 
+				case static_cast<std::uint8_t>(AttributeName::Value):
+				{
+					returnedAttributeData = get_value();
+					retVal = true;
+				}
+				break;
+
 				default:
 				{
 					// Do nothing, return false
@@ -7025,6 +7436,12 @@ namespace isobus
 		validationType = newValidationType;
 	}
 
+	bool InputAttributes::is_character_valid(std::uint8_t character) const
+	{
+		const bool listed = (std::string::npos != validationString.find(static_cast<char>(character)));
+		return (ValidationType::ValidCharactersAreListed == validationType) ? listed : !listed;
+	}
+
 	VirtualTerminalObjectType ExtendedInputAttributes::get_object_type() const
 	{
 		return VirtualTerminalObjectType::ExtendedInputAttributes;
@@ -7098,6 +7515,78 @@ namespace isobus
 		validationType = value;
 	}
 
+	void ExtendedInputAttributes::add_character_range(std::uint8_t codePlane, std::uint16_t firstCharacter, std::uint16_t lastCharacter)
+	{
+		if (firstCharacter > lastCharacter)
+		{
+			std::swap(firstCharacter, lastCharacter);
+		}
+
+		bool added = false;
+
+		for (auto &plane : codePlanes)
+		{
+			if ((!added) && (plane.number == codePlane))
+			{
+				plane.characterRanges.push_back({ firstCharacter, lastCharacter });
+				added = true;
+			}
+		}
+
+		if (!added)
+		{
+			CodePlane newPlane;
+			newPlane.number = codePlane;
+			newPlane.characterRanges.push_back({ firstCharacter, lastCharacter });
+			codePlanes.push_back(newPlane);
+		}
+	}
+
+	std::uint8_t ExtendedInputAttributes::get_code_plane_number(std::uint8_t index) const
+	{
+		return (index < codePlanes.size()) ? codePlanes[index].number : 0;
+	}
+
+	std::vector<ExtendedInputAttributes::CharacterRange> ExtendedInputAttributes::get_character_ranges(std::uint8_t codePlane) const
+	{
+		std::vector<CharacterRange> retVal;
+
+		for (const auto &plane : codePlanes)
+		{
+			if (plane.number == codePlane)
+			{
+				retVal.insert(retVal.end(), plane.characterRanges.begin(), plane.characterRanges.end());
+			}
+		}
+		return retVal;
+	}
+
+	bool ExtendedInputAttributes::is_character_valid(std::uint8_t codePlane, std::uint16_t character) const
+	{
+		bool listed = false;
+
+		for (const auto &plane : codePlanes)
+		{
+			if (plane.number == codePlane)
+			{
+				for (const auto &range : plane.characterRanges)
+				{
+					if ((character >= range.firstCharacter) && (character <= range.lastCharacter))
+					{
+						listed = true;
+						break;
+					}
+				}
+			}
+		}
+		return (ValidationType::ValidCharactersAreListed == validationType) ? listed : !listed;
+	}
+
+	bool ExtendedInputAttributes::is_code_point_valid(std::uint32_t codePoint) const
+	{
+		return is_character_valid(static_cast<std::uint8_t>((codePoint >> 16) & 0xFFU), static_cast<std::uint16_t>(codePoint & 0xFFFFU));
+	}
+
 	VirtualTerminalObjectType ObjectPointer::get_object_type() const
 	{
 		return VirtualTerminalObjectType::ObjectPointer;
@@ -7167,6 +7656,261 @@ namespace isobus
 		return retVal;
 	}
 
+	VirtualTerminalObjectType ExternalObjectDefinition::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ExternalObjectDefinition;
+	}
+
+	std::uint32_t ExternalObjectDefinition::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ExternalObjectDefinition::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ExternalObjectDefinition::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Options:
+			{
+				// Only bit 0 is defined
+				if (rawAttributeData <= 1)
+				{
+					set_enabled(0 != rawAttributeData);
+				}
+				else
+				{
+					returnedError = AttributeError::InvalidValue;
+					retVal = false;
+				}
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				set_name((get_name() & 0xFFFFFFFF00000000ULL) | rawAttributeData);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				set_name((get_name() & 0xFFFFFFFFULL) | (static_cast<std::uint64_t>(rawAttributeData) << 32));
+			}
+			break;
+
+			default:
+			{
+				returnedError = AttributeError::InvalidAttributeID;
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalObjectDefinition::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Type:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				returnedAttributeData = get_enabled() ? 1 : 0;
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() & 0xFFFFFFFFULL);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() >> 32);
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalObjectDefinition::get_enabled() const
+	{
+		return enabled;
+	}
+
+	void ExternalObjectDefinition::set_enabled(bool isEnabled)
+	{
+		enabled = isEnabled;
+	}
+
+	std::uint64_t ExternalObjectDefinition::get_name() const
+	{
+		return name;
+	}
+
+	void ExternalObjectDefinition::set_name(std::uint64_t newName)
+	{
+		name = newName;
+	}
+
+	const std::vector<std::uint16_t> &ExternalObjectDefinition::get_object_ids() const
+	{
+		return objectIDs;
+	}
+
+	void ExternalObjectDefinition::add_object_id(std::uint16_t objectID)
+	{
+		objectIDs.push_back(objectID);
+	}
+
+	bool ExternalObjectDefinition::change_list_item(std::uint8_t index, std::uint16_t objectID, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
+	{
+		const bool retVal = (index < objectIDs.size()) && ((NULL_OBJECT_ID == objectID) || (nullptr != get_object_by_id(objectID, objectPool)));
+
+		if (retVal)
+		{
+			objectIDs[index] = objectID;
+		}
+		return retVal;
+	}
+
+	VirtualTerminalObjectType ExternalReferenceNAME::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ExternalReferenceNAME;
+	}
+
+	std::uint32_t ExternalReferenceNAME::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ExternalReferenceNAME::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ExternalReferenceNAME::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Options:
+			{
+				// Only bit 0 is defined
+				if (rawAttributeData <= 1)
+				{
+					set_enabled(0 != rawAttributeData);
+				}
+				else
+				{
+					returnedError = AttributeError::InvalidValue;
+					retVal = false;
+				}
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				set_name((get_name() & 0xFFFFFFFF00000000ULL) | rawAttributeData);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				set_name((get_name() & 0xFFFFFFFFULL) | (static_cast<std::uint64_t>(rawAttributeData) << 32));
+			}
+			break;
+
+			default:
+			{
+				returnedError = AttributeError::InvalidAttributeID;
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalReferenceNAME::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (static_cast<AttributeName>(attributeID))
+		{
+			case AttributeName::Type:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+			}
+			break;
+
+			case AttributeName::Options:
+			{
+				returnedAttributeData = get_enabled() ? 1 : 0;
+			}
+			break;
+
+			case AttributeName::NAME0:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() & 0xFFFFFFFFULL);
+			}
+			break;
+
+			case AttributeName::NAME1:
+			{
+				returnedAttributeData = static_cast<std::uint32_t>(get_name() >> 32);
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	bool ExternalReferenceNAME::get_enabled() const
+	{
+		return enabled;
+	}
+
+	void ExternalReferenceNAME::set_enabled(bool isEnabled)
+	{
+		enabled = isEnabled;
+	}
+
+	std::uint64_t ExternalReferenceNAME::get_name() const
+	{
+		return name;
+	}
+
+	void ExternalReferenceNAME::set_name(std::uint64_t newName)
+	{
+		name = newName;
+	}
+
 	VirtualTerminalObjectType ExternalObjectPointer::get_object_type() const
 	{
 		return VirtualTerminalObjectType::ExternalObjectPointer;
@@ -7211,8 +7955,10 @@ namespace isobus
 
 				case AttributeName::ExternalReferenceNAMEID:
 				{
+					const auto reference = get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool);
+
 					if ((NULL_OBJECT_ID == rawAttributeData) ||
-					    (nullptr != get_object_by_id(static_cast<std::uint16_t>(rawAttributeData), objectPool)))
+					    ((nullptr != reference) && (VirtualTerminalObjectType::ExternalReferenceNAME == reference->get_object_type())))
 					{
 						set_external_reference_name_id(static_cast<std::uint16_t>(rawAttributeData));
 						retVal = true;
@@ -7320,7 +8066,7 @@ namespace isobus
 		externalObjectID = id;
 	}
 
-	const std::array<std::uint8_t, 28> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
+	const std::array<std::uint8_t, 29> Macro::ALLOWED_COMMANDS_LOOKUP_TABLE = {
 		static_cast<std::uint8_t>(Command::HideShowObject),
 		static_cast<std::uint8_t>(Command::EnableDisableObject),
 		static_cast<std::uint8_t>(Command::SelectInputObject),
@@ -7348,7 +8094,8 @@ namespace isobus
 		static_cast<std::uint8_t>(Command::ChangePolygonScale),
 		static_cast<std::uint8_t>(Command::GraphicsContextCommand),
 		static_cast<std::uint8_t>(Command::SelectColourMap),
-		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro)
+		static_cast<std::uint8_t>(Command::ExecuteExtendedMacro),
+		static_cast<std::uint8_t>(Command::SelectActiveWorkingSet)
 	};
 
 	VirtualTerminalObjectType Macro::get_object_type() const
@@ -7562,6 +8309,625 @@ namespace isobus
 			retVal = colourMapData[index];
 		}
 		return retVal;
+	}
+
+	/// @brief Checks that an attribute object reference is NULL or an object of the expected type
+	/// @param[in] objectID The referenced object ID
+	/// @param[in] expectedType The object type the reference has to point to
+	/// @param[in] objectPool The object pool to look the reference up in
+	/// @returns true if the reference is NULL or points to an object of the expected type
+	static bool is_null_or_object_of_type(std::uint16_t objectID, VirtualTerminalObjectType expectedType, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool)
+	{
+		bool retVal = (NULL_OBJECT_ID == objectID);
+
+		if (!retVal)
+		{
+			auto object = VTObject::get_object_by_id(objectID, objectPool);
+			retVal = ((nullptr != object) && (expectedType == object->get_object_type()));
+		}
+		return retVal;
+	}
+
+	VirtualTerminalObjectType GraphicsContext::get_object_type() const
+	{
+		return VirtualTerminalObjectType::GraphicsContext;
+	}
+
+	std::uint32_t GraphicsContext::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool GraphicsContext::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool) const
+	{
+		return (is_null_or_object_of_type(fontAttributes, VirtualTerminalObjectType::FontAttributes, objectPool) &&
+		        is_null_or_object_of_type(lineAttributes, VirtualTerminalObjectType::LineAttributes, objectPool) &&
+		        is_null_or_object_of_type(fillAttributes, VirtualTerminalObjectType::FillAttributes, objectPool) &&
+		        (format <= Format::EightBitColour) &&
+		        (0 == get_number_children()));
+	}
+
+	bool GraphicsContext::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
+	{
+		constexpr std::uint32_t MAX_VIEWPORT_SIZE = 32767; // ISO 11783-6 Table B.59
+		constexpr float MAX_ZOOM = 32.0f; // ISO 11783-6 Table B.59
+		constexpr std::uint8_t VALID_OPTIONS_MASK = 0x03; // Bits 2-7 are reserved
+		bool retVal = false;
+		returnedError = AttributeError::InvalidValue;
+
+		if (attributeID < static_cast<std::uint8_t>(AttributeName::NumberOfAttributes))
+		{
+			switch (static_cast<AttributeName>(attributeID))
+			{
+				case AttributeName::ViewportWidth:
+				{
+					if (rawAttributeData <= MAX_VIEWPORT_SIZE)
+					{
+						set_width(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::ViewportHeight:
+				{
+					if (rawAttributeData <= MAX_VIEWPORT_SIZE)
+					{
+						set_height(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::ViewportX:
+				{
+					set_viewport_x(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ViewportY:
+				{
+					set_viewport_y(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ViewportZoom:
+				{
+					float zoom = 0.0f;
+					std::memcpy(&zoom, &rawAttributeData, sizeof(zoom));
+
+					// The comparison is false for NaN, so NaN is rejected too
+					if ((zoom >= -MAX_ZOOM) && (zoom <= MAX_ZOOM))
+					{
+						set_viewport_zoom(zoom);
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::GraphicsCursorX:
+				{
+					set_graphics_cursor_x(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::GraphicsCursorY:
+				{
+					set_graphics_cursor_y(static_cast<std::int16_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::ForegroundColour:
+				{
+					set_foreground_colour(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::BackgroundColour:
+				{
+					set_background_color(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::FontAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::FontAttributes, objectPool))
+					{
+						set_font_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::LineAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::LineAttributes, objectPool))
+					{
+						set_line_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::FillAttributesObject:
+				{
+					if (is_null_or_object_of_type(static_cast<std::uint16_t>(rawAttributeData), VirtualTerminalObjectType::FillAttributes, objectPool))
+					{
+						set_fill_attributes(static_cast<std::uint16_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::Format:
+				{
+					if (rawAttributeData <= static_cast<std::uint8_t>(Format::EightBitColour))
+					{
+						set_format(static_cast<Format>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::Options:
+				{
+					if (rawAttributeData <= VALID_OPTIONS_MASK)
+					{
+						set_options(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+				}
+				break;
+
+				case AttributeName::TransparencyColour:
+				{
+					set_transparency_colour(static_cast<std::uint8_t>(rawAttributeData));
+					retVal = true;
+				}
+				break;
+
+				default:
+				{
+					// Type, Canvas Width and Canvas Height are read-only
+					returnedError = AttributeError::InvalidAttributeID;
+				}
+				break;
+			}
+		}
+		else
+		{
+			returnedError = AttributeError::InvalidAttributeID;
+		}
+		return retVal;
+	}
+
+	bool GraphicsContext::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = true;
+
+		switch (attributeID)
+		{
+			case static_cast<std::uint8_t>(AttributeName::Type):
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_object_type());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportWidth):
+			{
+				returnedAttributeData = get_width();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportHeight):
+			{
+				returnedAttributeData = get_height();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportX):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_viewport_x());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportY):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_viewport_y());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::CanvasWidth):
+			{
+				returnedAttributeData = get_canvas_width();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::CanvasHeight):
+			{
+				returnedAttributeData = get_canvas_height();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ViewportZoom):
+			{
+				std::memcpy(&returnedAttributeData, &viewportZoom, sizeof(returnedAttributeData));
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::GraphicsCursorX):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_graphics_cursor_x());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::GraphicsCursorY):
+			{
+				returnedAttributeData = static_cast<std::uint16_t>(get_graphics_cursor_y());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::ForegroundColour):
+			{
+				returnedAttributeData = get_foreground_colour();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::BackgroundColour):
+			{
+				returnedAttributeData = get_background_color();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::FontAttributesObject):
+			{
+				returnedAttributeData = get_font_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::LineAttributesObject):
+			{
+				returnedAttributeData = get_line_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::FillAttributesObject):
+			{
+				returnedAttributeData = get_fill_attributes();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::Format):
+			{
+				returnedAttributeData = static_cast<std::uint8_t>(get_format());
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::Options):
+			{
+				returnedAttributeData = get_options();
+			}
+			break;
+
+			case static_cast<std::uint8_t>(AttributeName::TransparencyColour):
+			{
+				returnedAttributeData = get_transparency_colour();
+			}
+			break;
+
+			default:
+			{
+				retVal = false;
+			}
+			break;
+		}
+		return retVal;
+	}
+
+	std::int16_t GraphicsContext::get_viewport_x() const
+	{
+		return viewportX;
+	}
+
+	void GraphicsContext::set_viewport_x(std::int16_t value)
+	{
+		viewportX = value;
+	}
+
+	std::int16_t GraphicsContext::get_viewport_y() const
+	{
+		return viewportY;
+	}
+
+	void GraphicsContext::set_viewport_y(std::int16_t value)
+	{
+		viewportY = value;
+	}
+
+	std::uint16_t GraphicsContext::get_canvas_width() const
+	{
+		return canvasWidth;
+	}
+
+	void GraphicsContext::set_canvas_width(std::uint16_t value)
+	{
+		canvasWidth = value;
+	}
+
+	std::uint16_t GraphicsContext::get_canvas_height() const
+	{
+		return canvasHeight;
+	}
+
+	void GraphicsContext::set_canvas_height(std::uint16_t value)
+	{
+		canvasHeight = value;
+	}
+
+	float GraphicsContext::get_viewport_zoom() const
+	{
+		return viewportZoom;
+	}
+
+	void GraphicsContext::set_viewport_zoom(float value)
+	{
+		viewportZoom = value;
+	}
+
+	std::int16_t GraphicsContext::get_graphics_cursor_x() const
+	{
+		return graphicsCursorX;
+	}
+
+	void GraphicsContext::set_graphics_cursor_x(std::int16_t value)
+	{
+		graphicsCursorX = value;
+	}
+
+	std::int16_t GraphicsContext::get_graphics_cursor_y() const
+	{
+		return graphicsCursorY;
+	}
+
+	void GraphicsContext::set_graphics_cursor_y(std::int16_t value)
+	{
+		graphicsCursorY = value;
+	}
+
+	std::uint8_t GraphicsContext::get_foreground_colour() const
+	{
+		return foregroundColour;
+	}
+
+	void GraphicsContext::set_foreground_colour(std::uint8_t value)
+	{
+		foregroundColour = value;
+	}
+
+	std::uint16_t GraphicsContext::get_font_attributes() const
+	{
+		return fontAttributes;
+	}
+
+	void GraphicsContext::set_font_attributes(std::uint16_t fontAttributesObject)
+	{
+		fontAttributes = fontAttributesObject;
+	}
+
+	std::uint16_t GraphicsContext::get_line_attributes() const
+	{
+		return lineAttributes;
+	}
+
+	void GraphicsContext::set_line_attributes(std::uint16_t lineAttributesObject)
+	{
+		lineAttributes = lineAttributesObject;
+	}
+
+	std::uint16_t GraphicsContext::get_fill_attributes() const
+	{
+		return fillAttributes;
+	}
+
+	void GraphicsContext::set_fill_attributes(std::uint16_t fillAttributesObject)
+	{
+		fillAttributes = fillAttributesObject;
+	}
+
+	GraphicsContext::Format GraphicsContext::get_format() const
+	{
+		return format;
+	}
+
+	void GraphicsContext::set_format(Format value)
+	{
+		format = value;
+	}
+
+	std::uint8_t GraphicsContext::get_options() const
+	{
+		return optionsBitfield;
+	}
+
+	void GraphicsContext::set_options(std::uint8_t value)
+	{
+		optionsBitfield = value;
+	}
+
+	bool GraphicsContext::get_option(Options option) const
+	{
+		return (0 != ((1 << static_cast<std::uint8_t>(option)) & optionsBitfield));
+	}
+
+	void GraphicsContext::set_option(Options option, bool value)
+	{
+		if (value)
+		{
+			optionsBitfield |= (1 << static_cast<std::uint8_t>(option));
+		}
+		else
+		{
+			optionsBitfield &= ~(1 << static_cast<std::uint8_t>(option));
+		}
+	}
+
+	std::uint8_t GraphicsContext::get_transparency_colour() const
+	{
+		return transparencyColour;
+	}
+
+	void GraphicsContext::set_transparency_colour(std::uint8_t value)
+	{
+		transparencyColour = value;
+	}
+
+	ObjectLabelReferenceList::ObjectLabel::ObjectLabel(std::uint16_t labelledObject, std::uint16_t labelString, std::uint8_t labelFontType, std::uint16_t labelGraphic) :
+	  objectID(labelledObject),
+	  stringVariableID(labelString),
+	  graphicID(labelGraphic),
+	  fontType(labelFontType)
+	{
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_object_id() const
+	{
+		return objectID;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_string_variable_id() const
+	{
+		return stringVariableID;
+	}
+
+	std::uint8_t ObjectLabelReferenceList::ObjectLabel::get_font_type() const
+	{
+		return fontType;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::ObjectLabel::get_graphic_id() const
+	{
+		return graphicID;
+	}
+
+	VirtualTerminalObjectType ObjectLabelReferenceList::get_object_type() const
+	{
+		return VirtualTerminalObjectType::ObjectLabelRefrenceList;
+	}
+
+	std::uint32_t ObjectLabelReferenceList::get_minumum_object_length() const
+	{
+		return MIN_OBJECT_LENGTH;
+	}
+
+	bool ObjectLabelReferenceList::get_is_valid(const std::map<std::uint16_t, std::shared_ptr<VTObject>> &) const
+	{
+		return true;
+	}
+
+	bool ObjectLabelReferenceList::set_attribute(std::uint8_t, std::uint32_t, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	{
+		returnedError = AttributeError::InvalidAttributeID;
+		return false;
+	}
+
+	bool ObjectLabelReferenceList::get_attribute(std::uint8_t attributeID, std::uint32_t &returnedAttributeData) const
+	{
+		bool retVal = false;
+
+		if (attributeID < static_cast<std::uint8_t>(AttributeName::NumberOfAttributes))
+		{
+			switch (static_cast<AttributeName>(attributeID))
+			{
+				case AttributeName::Type:
+				{
+					returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+					retVal = true;
+				}
+				break;
+
+				case AttributeName::NumberOfLabelledObjects:
+				{
+					returnedAttributeData = get_number_of_labelled_objects();
+					retVal = true;
+				}
+				break;
+
+				default:
+				{
+					// Do nothing return false
+				}
+				break;
+			}
+		}
+		return retVal;
+	}
+
+	bool ObjectLabelReferenceList::add_label(const ObjectLabel &label)
+	{
+		bool retVal = false;
+		const auto position = find_label(label.get_object_id());
+
+		if (((labels.end() == position) || (position->get_object_id() != label.get_object_id())) &&
+		    (labels.size() < std::numeric_limits<std::uint16_t>::max()))
+		{
+			labels.insert(position, label);
+			retVal = true;
+		}
+		return retVal;
+	}
+
+	std::uint16_t ObjectLabelReferenceList::get_number_of_labelled_objects() const
+	{
+		return static_cast<std::uint16_t>(labels.size());
+	}
+
+	const ObjectLabelReferenceList::ObjectLabel *ObjectLabelReferenceList::get_label_at(std::uint16_t index) const
+	{
+		const ObjectLabel *retVal = nullptr;
+
+		if (index < labels.size())
+		{
+			retVal = &labels[index];
+		}
+		return retVal;
+	}
+
+	const ObjectLabelReferenceList::ObjectLabel *ObjectLabelReferenceList::get_label(std::uint16_t labelledObjectID) const
+	{
+		const ObjectLabel *retVal = nullptr;
+		const auto position = find_label(labelledObjectID);
+
+		if ((labels.end() != position) && (position->get_object_id() == labelledObjectID))
+		{
+			retVal = &(*position);
+		}
+		return retVal;
+	}
+
+	bool ObjectLabelReferenceList::change_label(const ObjectLabel &label)
+	{
+		bool retVal = false;
+		const auto position = find_label(label.get_object_id());
+
+		if ((labels.end() != position) && (position->get_object_id() == label.get_object_id()))
+		{
+			labels[static_cast<std::size_t>(position - labels.begin())] = label;
+			retVal = true;
+		}
+		return retVal;
+	}
+
+	std::vector<ObjectLabelReferenceList::ObjectLabel>::const_iterator ObjectLabelReferenceList::find_label(std::uint16_t labelledObjectID) const
+	{
+		return std::lower_bound(labels.begin(), labels.end(), labelledObjectID, [](const ObjectLabel &label, std::uint16_t objectID) {
+			return label.get_object_id() < objectID;
+		});
 	}
 
 	VirtualTerminalObjectType WindowMask::get_object_type() const
@@ -8677,6 +10043,10 @@ namespace isobus
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
+			case AttributeName::Type:
+				returnedAttributeData = static_cast<std::uint32_t>(get_object_type());
+				return true;
+
 			case AttributeName::Width:
 				returnedAttributeData = width;
 				return true;
@@ -8691,6 +10061,10 @@ namespace isobus
 
 			case AttributeName::Options:
 				returnedAttributeData = optionsBitfield;
+				return true;
+
+			case AttributeName::Value:
+				returnedAttributeData = graphicID;
 				return true;
 
 			default:
@@ -8738,8 +10112,8 @@ namespace isobus
 
 	void ScaledGraphicObject::get_justification(VerticalJustification &vjust, HorizontalJustification &hjust) const
 	{
-		hjust = static_cast<HorizontalJustification>((scaleType & VERTICAL_JUSTIFICATION_MASK) >> 3);
-		vjust = static_cast<VerticalJustification>((scaleType & HORIZONTAL_JUSTIFICATION_MASK) >> 5);
+		hjust = static_cast<HorizontalJustification>((scaleType & HORIZONTAL_JUSTIFICATION_MASK) >> 3);
+		vjust = static_cast<VerticalJustification>((scaleType & VERTICAL_JUSTIFICATION_MASK) >> 5);
 	}
 
 	std::uint16_t ScaledGraphicObject::get_graphic_id() const
@@ -8757,7 +10131,7 @@ namespace isobus
 		return scaleType;
 	}
 
-	bool ScaledGraphicObject::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &, AttributeError &returnedError)
+	bool ScaledGraphicObject::set_attribute(std::uint8_t attributeID, std::uint32_t rawAttributeData, const std::map<std::uint16_t, std::shared_ptr<VTObject>> &objectPool, AttributeError &returnedError)
 	{
 		switch (static_cast<AttributeName>(attributeID))
 		{
@@ -8784,6 +10158,29 @@ namespace isobus
 			case AttributeName::Options:
 				optionsBitfield = static_cast<std::uint8_t>(rawAttributeData & 0xFF);
 				return true;
+
+			case AttributeName::Value:
+			{
+				const auto newGraphicID = static_cast<std::uint16_t>(rawAttributeData);
+
+				// The value is NULL or the ID of a graphic or an Object Pointer (ISO 11783-6 Table B.76)
+				if (NULL_OBJECT_ID != newGraphicID)
+				{
+					const auto graphic = get_object_by_id(newGraphicID, objectPool);
+
+					if ((nullptr == graphic) ||
+					    ((VirtualTerminalObjectType::PictureGraphic != graphic->get_object_type()) &&
+					     (VirtualTerminalObjectType::GraphicData != graphic->get_object_type()) &&
+					     (VirtualTerminalObjectType::ObjectPointer != graphic->get_object_type())))
+					{
+						returnedError = AttributeError::InvalidValue;
+						return false;
+					}
+				}
+				graphicID = newGraphicID;
+				return true;
+			}
+
 			default:
 				returnedError = AttributeError::InvalidAttributeID;
 				return false;
@@ -8810,18 +10207,15 @@ namespace isobus
 			// another Object Pointer object, or the NULL object.
 			auto object = get_object_by_id(graphicID, objectPool);
 
-			if (object && (VirtualTerminalObjectType::ObjectPointer == object->get_object_type()))
+			// Pointers that form a circle lead to no graphic, so the number of steps is limited to the size of the pool
+			for (std::size_t i = 0; (i < objectPool.size()) && object && (VirtualTerminalObjectType::ObjectPointer == object->get_object_type()); i++)
 			{
-				auto objectPointer = std::static_pointer_cast<ObjectPointer>(object);
-				if (NULL_OBJECT_ID != objectPointer->get_value())
+				const std::uint16_t target = std::static_pointer_cast<ObjectPointer>(object)->get_value();
+				object = (NULL_OBJECT_ID == target) ? nullptr : get_object_by_id(target, objectPool);
+
+				if ((NULL_OBJECT_ID != target) && (nullptr == object))
 				{
-					object = get_object_by_id(objectPointer->get_value(), objectPool);
-					if (object &&
-					    (VirtualTerminalObjectType::PictureGraphic != object->get_object_type()) &&
-					    (VirtualTerminalObjectType::GraphicData != object->get_object_type()))
-					{
-						return false;
-					}
+					return false; // The pointer leads to an object that doesn't exist
 				}
 			}
 

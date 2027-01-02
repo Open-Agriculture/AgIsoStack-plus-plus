@@ -312,10 +312,10 @@ namespace isobus
 
 		if (nullptr != guidanceSystemCommandTransmitData.get_sender_control_function())
 		{
-			float scaledCurvature = std::roundf(4 * ((guidanceSystemCommandTransmitData.get_curvature() + CURVATURE_COMMAND_OFFSET_INVERSE_KM) / CURVATURE_COMMAND_RESOLUTION_PER_BIT)) / 4.0f;
+			const float scaledCurvature = std::roundf(guidanceSystemCommandTransmitData.get_curvature() / CURVATURE_COMMAND_RESOLUTION_PER_BIT) + ZERO_CURVATURE_INVERSE_KM;
 			std::uint16_t encodedCurvature = ZERO_CURVATURE_INVERSE_KM;
 
-			if (guidanceMachineInfoTransmitData.get_estimated_curvature() > CURVATURE_COMMAND_MAX_INVERSE_KM)
+			if (guidanceSystemCommandTransmitData.get_curvature() > CURVATURE_COMMAND_MAX_INVERSE_KM)
 			{
 				encodedCurvature = 32127 + ZERO_CURVATURE_INVERSE_KM; // Clamp to maximum value
 				LOG_WARNING("[Guidance]: Transmitting a commanded curvature clamped to maximum value. Verify guidance calculations are accurate!");
@@ -355,7 +355,7 @@ namespace isobus
 
 		if (nullptr != guidanceMachineInfoTransmitData.get_sender_control_function())
 		{
-			float scaledCurvature = std::roundf(4 * ((guidanceMachineInfoTransmitData.get_estimated_curvature() + CURVATURE_COMMAND_OFFSET_INVERSE_KM) / CURVATURE_COMMAND_RESOLUTION_PER_BIT)) / 4.0f;
+			const float scaledCurvature = std::roundf(guidanceMachineInfoTransmitData.get_estimated_curvature() / CURVATURE_COMMAND_RESOLUTION_PER_BIT) + ZERO_CURVATURE_INVERSE_KM;
 			std::uint16_t encodedCurvature = ZERO_CURVATURE_INVERSE_KM;
 
 			if (guidanceMachineInfoTransmitData.get_estimated_curvature() > CURVATURE_COMMAND_MAX_INVERSE_KM)
@@ -433,17 +433,18 @@ namespace isobus
 			                                                           }),
 			                                            receivedGuidanceSystemCommandMessages.end());
 
+			// Each message is sent on a fixed grid, so the period does not grow by the latency of each update() call
 			if (SystemTiming::time_expired_ms(guidanceMachineInfoTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != guidanceMachineInfoTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendGuidanceMachineInfo));
-				guidanceMachineInfoTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				guidanceMachineInfoTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(guidanceMachineInfoTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			if (SystemTiming::time_expired_ms(guidanceSystemCommandTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS) &&
 			    (nullptr != guidanceSystemCommandTransmitData.get_sender_control_function()))
 			{
 				txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SendGuidanceSystemCommand));
-				guidanceSystemCommandTransmitTimestamp_ms = SystemTiming::get_timestamp_ms();
+				guidanceSystemCommandTransmitTimestamp_ms = SystemTiming::get_next_period_start_ms(guidanceSystemCommandTransmitTimestamp_ms, GUIDANCE_MESSAGE_TX_INTERVAL_MS);
 			}
 			txFlags.process_all_flags();
 		}

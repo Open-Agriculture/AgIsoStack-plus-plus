@@ -17,6 +17,9 @@
 
 namespace isobus
 {
+	/// The byte index of the amount of supported TIM auxiliary valves in the TIM functionality option bytes
+	constexpr std::uint8_t TIM_AUX_VALVE_COUNT_BYTE_INDEX = 8;
+
 	ControlFunctionFunctionalities::ControlFunctionFunctionalities(std::shared_ptr<InternalControlFunction> sourceControlFunction) :
 	  myControlFunction(sourceControlFunction),
 	  txFlags(static_cast<std::uint32_t>(TransmitFlags::NumberOfFlags), process_flags, this)
@@ -85,6 +88,7 @@ namespace isobus
 
 	std::uint8_t ControlFunctionFunctionalities::get_functionality_generation(Functionalities functionality)
 	{
+		LOCK_GUARD(Mutex, functionalitiesMutex);
 		std::uint8_t retVal = 0;
 
 		auto existingFunctionality = get_functionality(functionality);
@@ -205,13 +209,39 @@ namespace isobus
 		if ((supportedFunctionalities.end() != existingFunctionality) &&
 		    (option < TaskControllerGeoServerOptions::Reserved))
 		{
-			existingFunctionality->set_bit_in_option(0, static_cast<std::uint8_t>(option), optionState);
+			existingFunctionality->set_bit_in_option(1, static_cast<std::uint8_t>(option), optionState);
 		}
 	}
 
 	bool ControlFunctionFunctionalities::get_task_controller_geo_server_option_state(TaskControllerGeoServerOptions option)
 	{
-		return get_functionality_byte_option(Functionalities::TaskControllerGeoServer, 0, static_cast<std::uint8_t>(option));
+		return get_functionality_byte_option(Functionalities::TaskControllerGeoServer, 1, static_cast<std::uint8_t>(option));
+	}
+
+	void ControlFunctionFunctionalities::set_task_controller_geo_server_number_of_control_channels(std::uint8_t numberOfControlChannels)
+	{
+		LOCK_GUARD(Mutex, functionalitiesMutex);
+
+		auto existingFunctionality = get_functionality(Functionalities::TaskControllerGeoServer);
+
+		if ((supportedFunctionalities.end() != existingFunctionality) &&
+		    (numberOfControlChannels > 0))
+		{
+			existingFunctionality->serializedValue.at(0) = numberOfControlChannels;
+		}
+	}
+
+	std::uint8_t ControlFunctionFunctionalities::get_task_controller_geo_server_number_of_control_channels()
+	{
+		LOCK_GUARD(Mutex, functionalitiesMutex);
+		auto existingFunctionality = get_functionality(Functionalities::TaskControllerGeoServer);
+		std::uint8_t retVal = 0;
+
+		if (supportedFunctionalities.end() != existingFunctionality)
+		{
+			retVal = existingFunctionality->serializedValue.at(0);
+		}
+		return retVal;
 	}
 
 	void ControlFunctionFunctionalities::set_task_controller_geo_client_option(std::uint8_t numberOfControlChannels)
@@ -220,8 +250,7 @@ namespace isobus
 
 		auto existingFunctionality = get_functionality(Functionalities::TaskControllerGeoClient);
 
-		if ((supportedFunctionalities.end() != existingFunctionality) &&
-		    (numberOfControlChannels > 0))
+		if (supportedFunctionalities.end() != existingFunctionality)
 		{
 			existingFunctionality->serializedValue.at(0) = numberOfControlChannels;
 		}
@@ -472,6 +501,7 @@ namespace isobus
 		{
 			existingFunctionality->set_bit_in_option(auxValveIndex / 4, 1 << (2 * (auxValveIndex % 4)), stateSupported);
 			existingFunctionality->set_bit_in_option(auxValveIndex / 4, 1 << (2 * (auxValveIndex % 4) + 1), flowSupported);
+			update_tim_aux_valve_count(*existingFunctionality);
 		}
 	}
 
@@ -561,6 +591,7 @@ namespace isobus
 		{
 			existingFunctionality->set_bit_in_option(auxValveIndex / 4, 1 << (2 * (auxValveIndex % 4)), stateSupported);
 			existingFunctionality->set_bit_in_option(auxValveIndex / 4, 1 << (2 * (auxValveIndex % 4) + 1), flowSupported);
+			update_tim_aux_valve_count(*existingFunctionality);
 		}
 	}
 
@@ -613,7 +644,6 @@ namespace isobus
 			case Functionalities::AuxOFunctions:
 			case Functionalities::TaskControllerBasicServer:
 			case Functionalities::TaskControllerBasicClient:
-			case Functionalities::TaskControllerGeoServer:
 			case Functionalities::TaskControllerGeoClient:
 			case Functionalities::BasicTractorECUServer:
 			case Functionalities::BasicTractorECUImplementClient:
@@ -641,6 +671,14 @@ namespace isobus
 				serializedValue.resize(2);
 				serializedValue.at(0) = 0x00; // No options
 				serializedValue.at(1) = 0x00; // No options
+			}
+			break;
+
+			case Functionalities::TaskControllerGeoServer:
+			{
+				serializedValue.resize(2);
+				serializedValue.at(0) = 0x01; // A TC-GEO server shall support at least one control channel
+				serializedValue.at(1) = 0x00;
 			}
 			break;
 
@@ -831,38 +869,38 @@ namespace isobus
 
 			case TractorImplementManagementOptions::FrontPTOEngagementCCWIsSupported:
 			case TractorImplementManagementOptions::RearPTOEngagementCCWIsSupported:
+			case TractorImplementManagementOptions::FrontHitchPositionIsSupported:
+			case TractorImplementManagementOptions::RearHitchPositionIsSupported:
 			case TractorImplementManagementOptions::VehicleSpeedInReverseDirectionIsSupported:
 			{
 				retVal = 1;
 			}
 			break;
 
-			case TractorImplementManagementOptions::FrontHitchPositionIsSupported:
-			case TractorImplementManagementOptions::RearHitchPositionIsSupported:
+			case TractorImplementManagementOptions::FrontPTOengagementCWIsSupported:
+			case TractorImplementManagementOptions::RearPTOEngagementCWIsSupported:
 			case TractorImplementManagementOptions::VehicleSpeedStartMotionIsSupported:
 			{
 				retVal = 2;
 			}
 			break;
 
-			case TractorImplementManagementOptions::FrontPTOengagementCWIsSupported:
-			case TractorImplementManagementOptions::RearPTOEngagementCWIsSupported:
+			case TractorImplementManagementOptions::FrontPTOspeedCCWIsSupported:
+			case TractorImplementManagementOptions::RearPTOSpeedCCWIsSupported:
 			case TractorImplementManagementOptions::VehicleSpeedStopMotionIsSupported:
 			{
 				retVal = 3;
 			}
 			break;
 
-			case TractorImplementManagementOptions::FrontPTOspeedCCWIsSupported:
-			case TractorImplementManagementOptions::RearPTOSpeedCCWIsSupported:
+			case TractorImplementManagementOptions::FrontPTOspeedCWIsSupported:
+			case TractorImplementManagementOptions::RearPTOSpeedCWIsSupported:
 			case TractorImplementManagementOptions::VehicleSpeedForwardSetByServerIsSupported:
 			{
 				retVal = 4;
 			}
 			break;
 
-			case TractorImplementManagementOptions::FrontPTOspeedCWIsSupported:
-			case TractorImplementManagementOptions::RearPTOSpeedCWIsSupported:
 			case TractorImplementManagementOptions::VehicleSpeedReverseSetByServerIsSupported:
 			{
 				retVal = 5;
@@ -884,16 +922,36 @@ namespace isobus
 		return retVal;
 	}
 
-	void ControlFunctionFunctionalities::set_reply_destination(std::shared_ptr<ControlFunction> destination)
+	void ControlFunctionFunctionalities::update_tim_aux_valve_count(FunctionalityData &timFunctionality) const
 	{
-		LOCK_GUARD(Mutex, functionalitiesMutex);
-		replyDestination = destination;
+		std::uint8_t valveCount = 0;
+
+		for (std::uint8_t i = 0; i < NUMBER_TIM_AUX_VALVES; i++)
+		{
+			const std::uint8_t byteIndex = i / NUMBER_TIM_AUX_VALVES_PER_BYTE;
+			const std::uint8_t stateBit = static_cast<std::uint8_t>(1 << (2 * (i % NUMBER_TIM_AUX_VALVES_PER_BYTE)));
+			const std::uint8_t flowBit = static_cast<std::uint8_t>(stateBit << 1);
+
+			if (timFunctionality.get_bit_in_option(byteIndex, stateBit) || timFunctionality.get_bit_in_option(byteIndex, flowBit))
+			{
+				valveCount++;
+			}
+		}
+		timFunctionality.serializedValue.at(TIM_AUX_VALVE_COUNT_BYTE_INDEX) = valveCount;
 	}
 
-	std::shared_ptr<ControlFunction> ControlFunctionFunctionalities::get_reply_destination()
+	void ControlFunctionFunctionalities::add_reply_destination(std::shared_ptr<ControlFunction> destination)
 	{
 		LOCK_GUARD(Mutex, functionalitiesMutex);
-		return replyDestination;
+		if (nullptr == destination)
+		{
+			globalReplyPending = true;
+		}
+		else if (pendingReplyDestinations.end() == std::find(pendingReplyDestinations.begin(), pendingReplyDestinations.end(), destination))
+		{
+			// Each requester gets its own reply, also when a second request comes before the first one is answered
+			pendingReplyDestinations.push_back(destination);
+		}
 	}
 
 	bool ControlFunctionFunctionalities::pgn_request_handler(std::uint32_t parameterGroupNumber,
@@ -912,7 +970,7 @@ namespace isobus
 			acknowledge = false;
 			// ISO 11783-3: a reply that needs the transport protocol goes to the requester of a destination-specific
 			// request, and to the global address (BAM) for a global one
-			targetInterface->set_reply_destination((nullptr != destinationControlFunction) ? requestingControlFunction : nullptr);
+			targetInterface->add_reply_destination((nullptr != destinationControlFunction) ? requestingControlFunction : nullptr);
 			targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
 			retVal = true;
 		}
@@ -927,21 +985,61 @@ namespace isobus
 
 		if (static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage) == flag)
 		{
-			std::shared_ptr<ControlFunction> destination = targetInterface->get_reply_destination();
-
 			std::vector<std::uint8_t> messageBuffer;
 			targetInterface->get_message_content(messageBuffer);
+			const auto parameterGroupNumber = static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities);
 
-			// A single frame of this PDU2 message always goes to the global address
+			auto &replyMutex = targetInterface->functionalitiesMutex;
+			LOCK_GUARD(Mutex, replyMutex);
 			if (messageBuffer.size() <= CAN_DATA_LENGTH)
 			{
-				destination = nullptr;
+				// A single frame of this PDU2 message always goes to the global address, which answers every requester
+				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+				                                                                    messageBuffer.data(),
+				                                                                    messageBuffer.size(),
+				                                                                    targetInterface->myControlFunction);
+				if (transmitSuccessful)
+				{
+					targetInterface->globalReplyPending = false;
+					targetInterface->pendingReplyDestinations.clear();
+				}
 			}
-			transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities),
-			                                                                    messageBuffer.data(),
-			                                                                    messageBuffer.size(),
-			                                                                    targetInterface->myControlFunction,
-			                                                                    destination);
+			else
+			{
+				if (targetInterface->globalReplyPending)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+					                                                   messageBuffer.data(),
+					                                                   messageBuffer.size(),
+					                                                   targetInterface->myControlFunction))
+					{
+						targetInterface->globalReplyPending = false;
+					}
+					else
+					{
+						transmitSuccessful = false;
+					}
+				}
+
+				auto &destinations = targetInterface->pendingReplyDestinations;
+				for (auto destination = destinations.begin(); destination != destinations.end();)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber,
+					                                                   messageBuffer.data(),
+					                                                   messageBuffer.size(),
+					                                                   targetInterface->myControlFunction,
+					                                                   *destination))
+					{
+						destination = destinations.erase(destination);
+					}
+					else
+					{
+						// E.g. a transport session to this requester is still busy: retried on the next update
+						transmitSuccessful = false;
+						++destination;
+					}
+				}
+			}
 		}
 
 		if (!transmitSuccessful)

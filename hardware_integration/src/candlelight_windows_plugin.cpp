@@ -18,7 +18,9 @@
 //================================================================================================
 #include "isobus/hardware_integration/candlelight_windows_plugin.hpp"
 #include "candlelight_bittiming.hpp"
+#include "candlelight_device_list.hpp"
 #include "candlelight_overlapped.hpp"
+#include "candlelight_protocol.hpp"
 
 #include "isobus/isobus/can_stack_logger.hpp"
 
@@ -30,6 +32,8 @@
 #endif
 #include <windows.h>
 
+#include <cfgmgr32.h>
+#include <devpropdef.h>
 #include <setupapi.h>
 #include <usb100.h>
 #include <winusb.h>
@@ -49,58 +53,28 @@ namespace isobus
 	static constexpr DWORD READ_TIMEOUT_MS = 20;
 	static constexpr DWORD WRITE_TIMEOUT_MS = 100;
 	static constexpr DWORD CONTROL_TIMEOUT_MS = 1000;
-	static constexpr std::uint32_t RX_ECHO_ID = 0xFFFFFFFFu; ///< Marks a frame as "really received", not a TX echo
 
-	// --- Vendor control request numbers (candle_api's candle_ctrl_req.c) ---
-	enum : std::uint8_t
-	{
-		BREQ_HOST_FORMAT = 0,
-		BREQ_BITTIMING = 1,
-		BREQ_MODE = 2,
-		BREQ_BT_CONST = 4,
-	};
-	static constexpr std::uint8_t BM_REQUEST_OUT = 0x41; // OUT | VENDOR | INTERFACE
-	static constexpr std::uint8_t BM_REQUEST_IN = 0xC1; // IN  | VENDOR | INTERFACE
-
-	enum : std::uint32_t
-	{
-		MODE_RESET = 0,
-		MODE_START = 1
-	};
-	static constexpr std::uint32_t MODE_FLAG_HW_TIMESTAMP = (1u << 4);
-	static constexpr std::uint32_t FEATURE_HW_TIMESTAMP = (1u << 4);
-	static constexpr std::uint8_t GS_CAN_FLAG_FD = (1u << 1);
-
-#pragma pack(push, 1)
-	struct HostConfig
-	{
-		std::uint32_t byteOrder;
-	};
-	struct DeviceMode
-	{
-		std::uint32_t mode;
-		std::uint32_t flags;
-	};
 	using detail::BitTiming;
 	using detail::BitTimingConst;
-	/// The 24 byte frame exchanged on the bulk endpoints (20 byte base "host frame" + 4 byte hardware timestamp)
-	struct HostFrame
-	{
-		std::uint32_t echoID;
-		std::uint32_t canID;
-		std::uint8_t canDLC;
-		std::uint8_t channel;
-		std::uint8_t flags;
-		std::uint8_t reserved;
-		std::uint8_t data[8];
-		std::uint32_t timestampUs;
-	};
-#pragma pack(pop)
-	static_assert(sizeof(HostFrame) == 24, "HostFrame must match the wire layout exactly");
-
-	static constexpr std::uint32_t ID_FLAG_EXTENDED = 0x80000000u;
-	static constexpr std::uint32_t ID_FLAG_RTR = 0x40000000u;
-	static constexpr std::uint32_t ID_FLAG_ERR = 0x20000000u;
+	using detail::BM_REQUEST_IN;
+	using detail::BM_REQUEST_OUT;
+	using detail::BREQ_BITTIMING;
+	using detail::BREQ_BT_CONST;
+	using detail::BREQ_DEVICE_CONFIG;
+	using detail::BREQ_HOST_FORMAT;
+	using detail::BREQ_MODE;
+	using detail::DeviceConfig;
+	using detail::DeviceMode;
+	using detail::FEATURE_HW_TIMESTAMP;
+	using detail::HOST_FORMAT_LITTLE_ENDIAN;
+	using detail::HostConfig;
+	using detail::HostFrame;
+	using detail::HostFrameKind;
+	using detail::ID_FLAG_ERR;
+	using detail::MODE_FLAG_HW_TIMESTAMP;
+	using detail::MODE_RESET;
+	using detail::MODE_START;
+	using detail::RX_ECHO_ID;
 
 	struct CandleLightWindowsPlugin::Impl
 	{
@@ -303,7 +277,6 @@ namespace isobus
 		/// @details Host frames may contain 20-24 bytes; absent timestamp bytes are zeroed.
 		bool fill_rx(HostFrame &frame)
 		{
-			static constexpr std::size_t MIN_FRAME_SIZE = sizeof(HostFrame) - sizeof(frame.timestampUs);
 			DWORD received = 0;
 			if (!readPending)
 			{
@@ -350,14 +323,7 @@ namespace isobus
 				LOG_DEBUG("%s", dump.str().c_str());
 			}
 
-			if (received < MIN_FRAME_SIZE)
-			{
-				return false; // Too short to be a real frame; discard rather than read past what arrived
-			}
-
-			frame = HostFrame{}; // Zero first, so a missing timestamp trailer reads back as 0, not garbage
-			std::memcpy(&frame, readBuffer, (received < sizeof(HostFrame)) ? received : sizeof(HostFrame));
-			return true;
+			return detail::read_host_frame(readBuffer, received, frame);
 		}
 
 		/// Enabled by CANDLELIGHT_RAW_DUMP in open(); raw reads use the stack debug logger.
@@ -481,7 +447,7 @@ namespace isobus
 		}
 
 		// --- The setup handshake, matching candle_api's sequence ---
-		HostConfig hostConfig = { 0x0000beefu };
+		HostConfig hostConfig = { HOST_FORMAT_LITTLE_ENDIAN };
 		if (!impl->control_transfer(BM_REQUEST_OUT, BREQ_HOST_FORMAT, 1, 0, &hostConfig, sizeof(hostConfig), impl->lastError))
 		{
 			lastError = "Host format handshake failed: " + impl->lastError;
@@ -559,7 +525,9 @@ namespace isobus
 				return false;
 			}
 
-			if (RX_ECHO_ID != frame.echoID)
+			const HostFrameKind kind = detail::decode_host_frame(frame, channel, canFrame);
+
+			if (HostFrameKind::Echo == kind)
 			{
 				if (impl->debugRawDump)
 				{
@@ -568,7 +536,7 @@ namespace isobus
 				continue; // This is a TX-confirmation echo of our own earlier write_frame(), not incoming data
 			}
 
-			if (0 != (frame.canID & ID_FLAG_ERR))
+			if (HostFrameKind::Error == kind)
 			{
 				// This is a CAN controller error report (bus-off, no-ACK, arbitration loss, etc.),
 				// not a real received message -- AgIsoStack has no concept of an "error frame", so
@@ -584,18 +552,10 @@ namespace isobus
 			}
 
 			// The stack accepts classic data frames only, from this adapter channel.
-			if ((frame.channel != channel) || (frame.canID & ID_FLAG_RTR) ||
-			    (frame.flags & GS_CAN_FLAG_FD) || (frame.canDLC > 8))
+			if (HostFrameKind::Data != kind)
 			{
 				continue;
 			}
-			canFrame = {};
-			canFrame.identifier = frame.canID & 0x1FFFFFFFu;
-			canFrame.isExtendedFrame = (0 != (frame.canID & ID_FLAG_EXTENDED));
-			canFrame.dataLength = frame.canDLC;
-			std::memcpy(canFrame.data, frame.data, canFrame.dataLength);
-			canFrame.channel = frame.channel;
-			canFrame.timestamp_us = frame.timestampUs;
 			return true;
 		}
 		return false;
@@ -608,21 +568,16 @@ namespace isobus
 			return false;
 		}
 
-		if ((canFrame.dataLength > 8) ||
-		    (canFrame.identifier > (canFrame.isExtendedFrame ? 0x1FFFFFFFu : 0x7FFu)))
+		HostFrame frame;
+		if (!detail::encode_host_frame(canFrame, channel, frame))
 		{
 			return false;
 		}
-		HostFrame frame = {};
 		frame.echoID = impl->nextEchoId.fetch_add(1);
 		if (RX_ECHO_ID == frame.echoID)
 		{
 			frame.echoID = impl->nextEchoId.fetch_add(1); // Skip the one reserved value, extremely rare
 		}
-		frame.canID = (canFrame.identifier & 0x1FFFFFFFu) | (canFrame.isExtendedFrame ? ID_FLAG_EXTENDED : 0u);
-		frame.canDLC = canFrame.dataLength;
-		frame.channel = channel;
-		std::memcpy(frame.data, canFrame.data, frame.canDLC);
 
 		DWORD written = 0;
 		OVERLAPPED overlapped = {};
@@ -655,6 +610,170 @@ namespace isobus
 			}
 		}
 		return written == sizeof(frame) - sizeof(frame.timestampUs);
+	}
+
+	/// @brief Returns the device instance ID of a device node, like "USB\VID_1D50&PID_606F\0042003A"
+	static std::string get_instance_id(DEVINST deviceNode)
+	{
+		char instanceId[MAX_DEVICE_ID_LEN + 1] = {};
+
+		if (CR_SUCCESS != CM_Get_Device_IDA(deviceNode, instanceId, MAX_DEVICE_ID_LEN, 0))
+		{
+			return std::string();
+		}
+		return instanceId;
+	}
+
+	/// @brief Returns the name the USB device gives itself, or an empty string if Windows doesn't know it
+	static std::string get_usb_product_name(DEVINST deviceNode)
+	{
+		// DEVPKEY_Device_BusReportedDeviceDesc, defined here so no GUID has to be instantiated from devpkey.h
+		static const DEVPROPKEY BUS_REPORTED_DEVICE_DESC = { { 0x540b947e, 0x8b40, 0x45bc, { 0xa8, 0xa2, 0x6a, 0x0b, 0x89, 0x4c, 0xbd, 0xa2 } }, 4 };
+		DEVPROPTYPE type = DEVPROP_TYPE_EMPTY;
+		wchar_t name[256] = {};
+		ULONG size = sizeof(name) - sizeof(wchar_t);
+		std::string retVal;
+
+		if ((CR_SUCCESS == CM_Get_DevNode_PropertyW(deviceNode, &BUS_REPORTED_DEVICE_DESC, &type, reinterpret_cast<PBYTE>(name), &size, 0)) &&
+		    (DEVPROP_TYPE_STRING == type))
+		{
+			const int length = WideCharToMultiByte(CP_UTF8, 0, name, -1, nullptr, 0, nullptr, nullptr);
+
+			if (length > 1)
+			{
+				std::vector<char> utf8(static_cast<std::size_t>(length));
+				WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8.data(), length, nullptr, nullptr);
+				retVal = utf8.data();
+			}
+		}
+		return retVal;
+	}
+
+	std::vector<CANDeviceInfo> CandleLightWindowsPlugin::get_available_devices()
+	{
+		std::vector<CANDeviceInfo> retVal;
+		HDEVINFO infoSet = SetupDiGetClassDevsA(&CANDLE_DEVICE_GUID, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+
+		if (INVALID_HANDLE_VALUE == infoSet)
+		{
+			LOG_ERROR("[candleLight] Unable to list the adapters, SetupDiGetClassDevs failed (error " + std::to_string(GetLastError()) + ")");
+			return retVal;
+		}
+
+		// The same enumeration as find_device_path(), so the position is the constructor's device index
+		for (DWORD index = 0; index <= 0xFF; index++)
+		{
+			SP_DEVICE_INTERFACE_DATA interfaceData = {};
+			interfaceData.cbSize = sizeof(interfaceData);
+
+			if (!SetupDiEnumDeviceInterfaces(infoSet, nullptr, &CANDLE_DEVICE_GUID, index, &interfaceData))
+			{
+				break;
+			}
+
+			SP_DEVINFO_DATA deviceData = {};
+			deviceData.cbSize = sizeof(deviceData);
+			DWORD requiredSize = 0;
+			SetupDiGetDeviceInterfaceDetailA(infoSet, &interfaceData, nullptr, 0, &requiredSize, nullptr);
+			std::vector<std::uint8_t> buffer(requiredSize > sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A) ? requiredSize : sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A));
+			auto *interfaceDetail = reinterpret_cast<PSP_DEVICE_INTERFACE_DETAIL_DATA_A>(buffer.data());
+			interfaceDetail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
+
+			if (!SetupDiGetDeviceInterfaceDetailA(infoSet, &interfaceData, interfaceDetail, static_cast<DWORD>(buffer.size()), nullptr, &deviceData))
+			{
+				LOG_WARNING("[candleLight] Skipping adapter " + std::to_string(index) + ", SetupDiGetDeviceInterfaceDetail failed (error " + std::to_string(GetLastError()) + ")");
+				continue;
+			}
+
+			// The WinUSB interface of a composite device is a child of the USB device, which has the serial number
+			DEVINST usbDevice = deviceData.DevInst;
+			if (std::string::npos != get_instance_id(usbDevice).find("&MI_"))
+			{
+				DEVINST parent = 0;
+				if (CR_SUCCESS == CM_Get_Parent(&parent, usbDevice, 0))
+				{
+					usbDevice = parent;
+				}
+			}
+
+			const std::string serial = detail::serial_from_instance_id(get_instance_id(usbDevice));
+			std::string productName = get_usb_product_name(usbDevice);
+			if (productName.empty())
+			{
+				productName = "candleLight adapter";
+			}
+
+			// Opening the adapter for a moment is the only way to ask it how many channels it has
+			unsigned channelCount = 1;
+			bool inUse = false;
+			Impl probe;
+			probe.fileHandle = CreateFileA(interfaceDetail->DevicePath, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+
+			if (INVALID_HANDLE_VALUE == probe.fileHandle)
+			{
+				const DWORD error = GetLastError();
+				inUse = (ERROR_ACCESS_DENIED == error) || (ERROR_SHARING_VIOLATION == error);
+			}
+			else if (WinUsb_Initialize(probe.fileHandle, &probe.winusb) &&
+			         (nullptr != (probe.controlEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr))))
+			{
+				HostConfig hostConfig = { HOST_FORMAT_LITTLE_ENDIAN };
+				DeviceConfig deviceConfig = {};
+				std::string ignored;
+
+				if (probe.control_transfer(BM_REQUEST_OUT, BREQ_HOST_FORMAT, 1, 0, &hostConfig, sizeof(hostConfig), ignored) &&
+				    probe.control_transfer(BM_REQUEST_IN, BREQ_DEVICE_CONFIG, 1, 0, &deviceConfig, sizeof(deviceConfig), ignored))
+				{
+					channelCount = static_cast<unsigned>(deviceConfig.interfaceCount) + 1;
+				}
+			}
+			probe.release();
+
+			for (unsigned channelOnDevice = 0; channelOnDevice < channelCount; channelOnDevice++)
+			{
+				CANDeviceInfo info;
+				info.name = detail::make_candlelight_name(static_cast<std::uint8_t>(index), static_cast<std::uint8_t>(channelOnDevice));
+				info.serial = serial;
+
+				if ((!serial.empty()) && (0 != channelOnDevice))
+				{
+					info.serial += ":" + std::to_string(channelOnDevice);
+				}
+				info.description = productName;
+
+				if (channelCount > 1)
+				{
+					info.description += ", channel " + std::to_string(channelOnDevice + 1);
+				}
+				if (inUse)
+				{
+					info.description += " (in use)";
+				}
+				retVal.push_back(info);
+			}
+		}
+		SetupDiDestroyDeviceInfoList(infoSet);
+		return retVal;
+	}
+
+	bool CandleLightWindowsPlugin::parse_device_name(const std::string &name, std::uint8_t &deviceIndex, std::uint8_t &channel)
+	{
+		const std::size_t colon = name.find(':');
+		std::uint8_t parsedIndex = 0;
+		std::uint8_t parsedChannel = 0;
+
+		if (!detail::parse_byte(name.substr(0, colon), parsedIndex))
+		{
+			return false;
+		}
+		if ((std::string::npos != colon) &&
+		    ((!detail::parse_byte(name.substr(colon + 1), parsedChannel)) || (0 == parsedChannel)))
+		{
+			return false;
+		}
+		deviceIndex = parsedIndex;
+		channel = parsedChannel;
+		return true;
 	}
 }
 /// @endcond

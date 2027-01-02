@@ -86,7 +86,7 @@ namespace isobus
 
 	bool CANMessage::is_broadcast() const
 	{
-		return (!has_valid_destination_control_function()) || (destination->get_address() == CANIdentifier::GLOBAL_ADDRESS);
+		return (nullptr == destination) && (CANIdentifier::GLOBAL_ADDRESS == identifier.get_destination_address());
 	}
 
 	bool CANMessage::is_destination_our_device() const
@@ -211,18 +211,10 @@ namespace isobus
 
 	std::int32_t CANMessage::get_int24_at(const std::uint32_t index, const ByteFormat format) const
 	{
-		std::int32_t retVal;
-		if (ByteFormat::LittleEndian == format)
+		auto retVal = static_cast<std::int32_t>(get_uint24_at(index, format));
+		if (retVal >= 0x800000)
 		{
-			retVal = static_cast<std::int32_t>(data.at(index));
-			retVal |= static_cast<std::int32_t>(data.at(index + 1)) << 8;
-			retVal |= static_cast<std::int32_t>(data.at(index + 2)) << 16;
-		}
-		else
-		{
-			retVal = static_cast<std::int32_t>(data.at(index)) << 16;
-			retVal |= static_cast<std::int32_t>(data.at(index + 1)) << 8;
-			retVal |= static_cast<std::int32_t>(data.at(index + 2));
+			retVal -= 0x1000000;
 		}
 		return retVal;
 	}

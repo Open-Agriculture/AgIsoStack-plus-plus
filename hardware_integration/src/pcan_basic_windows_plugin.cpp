@@ -12,6 +12,7 @@
 #include "isobus/hardware_integration/pcan_basic_windows_plugin.hpp"
 #include "isobus/isobus/can_stack_logger.hpp"
 
+#include <cstring>
 #include <sstream>
 #include <thread>
 
@@ -121,5 +122,60 @@ namespace isobus
 		result = CAN_Write(handle, &msgCanMessage);
 
 		return (PCAN_ERROR_OK == result);
+	}
+
+	std::vector<CANDeviceInfo> PCANBasicWindowsPlugin::get_available_devices()
+	{
+		std::vector<CANDeviceInfo> retVal;
+		DWORD numberOfChannels = 0;
+		TPCANStatus status = CAN_GetValue(PCAN_NONEBUS, PCAN_ATTACHED_CHANNELS_COUNT, &numberOfChannels, sizeof(numberOfChannels));
+
+		if (PCAN_ERROR_OK != status)
+		{
+			std::ostringstream message;
+			message << std::hex << std::uppercase << "[PCAN]: Unable to get the number of attached channels (error 0x" << status << ")";
+			LOG_ERROR(message.str());
+			return retVal;
+		}
+
+		if (0 == numberOfChannels)
+		{
+			return retVal;
+		}
+
+		std::vector<TPCANChannelInformation> channels(numberOfChannels);
+		status = CAN_GetValue(PCAN_NONEBUS, PCAN_ATTACHED_CHANNELS, channels.data(), static_cast<DWORD>(channels.size() * sizeof(TPCANChannelInformation)));
+
+		if (PCAN_ERROR_OK != status)
+		{
+			std::ostringstream message;
+			message << std::hex << std::uppercase << "[PCAN]: Unable to list the attached channels (error 0x" << status << ")";
+			LOG_ERROR(message.str());
+			return retVal;
+		}
+
+		for (const TPCANChannelInformation &channel : channels)
+		{
+			CANDeviceInfo info;
+			// The driver doesn't promise a terminated name, so stop at the end of the buffer
+			const std::string deviceName(channel.device_name, strnlen(channel.device_name, MAX_LENGTH_HARDWARE_NAME));
+
+			info.name = std::to_string(channel.channel_handle);
+			info.serial = deviceName + "/" + std::to_string(channel.device_id);
+
+			if (0 != channel.controller_number)
+			{
+				info.serial += ":" + std::to_string(channel.controller_number);
+			}
+			info.description = deviceName + " (ID " + std::to_string(channel.device_id) + "), channel " + std::to_string(channel.controller_number + 1);
+
+			// PCAN-View shares the channel, so it doesn't make it unusable
+			if (PCAN_CHANNEL_OCCUPIED == channel.channel_condition)
+			{
+				info.description += " (in use)";
+			}
+			retVal.push_back(info);
+		}
+		return retVal;
 	}
 }
