@@ -303,6 +303,7 @@ namespace isobus
 		virtual std::uint16_t get_data_mask_area_size_y_pixels() const = 0;
 
 		/// @brief This function is called from update() when an End of Object Pool message was answered with an error,
+		/// when a pool that a Load Version restored was rejected,
 		/// or when a mask showed a missing object and its pool was deleted (see validate_shown_masks()), also when a runtime update of the pool
 		/// leaves the shown masks of the active working set with a missing object, which the End of Object Pool response reports
 		/// @details It follows object_pool_deleted() or object_pool_parse_finished() for that pool. Alert the operator that the working set is suspended, and why.
@@ -502,7 +503,7 @@ namespace isobus
 		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
 		/// @details If no working set was active and this one is selectable, select_working_set() has already been called for it,
 		/// unless get_is_user_layout_shown() returned true; then the application selects it when it leaves the User-Layout.
-		/// When a transferred pool failed, the server has already deleted it, and object_pool_deleted() follows. A failed Load Version doesn't delete the pool.
+		/// When the pool failed, the server has already deleted it, and object_pool_deleted() follows, also for a pool that a Load Version restored.
 		/// @param[in] workingSet The working set whose object pool was parsed
 		/// @param[in] success True if the object pool was accepted, false if the response reported an error
 		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
@@ -577,7 +578,7 @@ namespace isobus
 
 		/// @brief This function is called from update() after the server deleted an object pool, because delete_object_pool() returned true,
 		/// because an Object Pool Transfer of it was dropped (see set_max_rx_queue_size()), because its End of Object Pool failed,
-		/// or because reserve_object_pool_memory() returned false.
+		/// because a pool that a Load Version restored was rejected, or because reserve_object_pool_memory() returned false.
 		/// A failed End of Object Pool deletes the whole pool, also the pool from before an update (ISO 11783-6:2018 C.2.5, C.2.6).
 		/// @details This is the place to stop presenting the working set. For a Delete Object Pool command, delete_object_pool() is called before the pool is deleted.
 		/// The active working set is already cleared, and a new object pool from the same client is only answered after this call.
@@ -2229,6 +2230,18 @@ namespace isobus
 		                               std::uint16_t parentIDOfFaultingObject,
 		                               std::uint16_t faultingObjectID,
 		                               EndOfObjectPoolFailure &failure);
+
+		/// @brief Deletes an object pool that a Load Version restored but that is not valid, and answers the Load Version with the error
+		/// @details The working set can then transfer its pool instead (ISO 11783-6:2018 4.6.6.2, E.6).
+		/// update() then reports it with object_pool_parse_finished(), object_pool_deleted() and suspend_working_set()
+		/// @param[in] workingSet The working set whose restored object pool was rejected
+		/// @param[in] parentIDOfFaultingObject The parent of the faulting object, or NULL_OBJECT_ID
+		/// @param[in] faultingObjectID The faulting object, or NULL_OBJECT_ID
+		/// @param[out] failure The errors to pass to suspend_working_set()
+		void delete_rejected_restored_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+		                                          std::uint16_t parentIDOfFaultingObject,
+		                                          std::uint16_t faultingObjectID,
+		                                          EndOfObjectPoolFailure &failure);
 
 		/// @brief Passes a failed End of Object Pool response to suspend_working_set(), when there was one
 		/// @param[in] workingSet The working set that the response was sent to

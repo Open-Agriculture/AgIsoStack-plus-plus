@@ -2732,6 +2732,23 @@ namespace isobus
 		                                 &failure);
 	}
 
+	void VirtualTerminalServer::delete_rejected_restored_object_pool(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet,
+	                                                                 std::uint16_t parentIDOfFaultingObject,
+	                                                                 std::uint16_t faultingObjectID,
+	                                                                 EndOfObjectPoolFailure &failure)
+	{
+		// Only a version that loads without errors counts as transferred (ISO 11783-6:2018 E.6). Nothing of a rejected one stays,
+		// so the next transfer of the pool isn't parsed together with it or merged into its objects (4.6.6.2 step 9).
+		LOG_ERROR("[VT Server]: Client %u restored object pool is deleted, because it was rejected", workingSet->get_control_function()->get_address());
+		clear_object_pool(workingSet);
+		send_restored_object_pool_response(*workingSet, get_load_version_parse_error_bitfield());
+		// The operator is told the same as for a transferred pool, which gets byte 2 bit 0 "there are errors in the Object Pool"
+		failure = { 0x01,
+			          parentIDOfFaultingObject,
+			          faultingObjectID,
+			          static_cast<std::uint8_t>(get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::AnyOtherError)) | get_bit(static_cast<std::uint8_t>(ObjectPoolErrorBit::ObjectPoolWasDeletedFromVolatileMemory))) };
+	}
+
 	void VirtualTerminalServer::report_shut_down_working_sets()
 	{
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, UnexpectedShutdownReason>> parsedWorkingSets;
@@ -8605,14 +8622,15 @@ namespace isobus
 				{
 					if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 					{
-						send_restored_object_pool_response(*ws, get_load_version_parse_error_bitfield());
-						LOG_ERROR("[VT Server]: The object pool loaded from non-volatile memory contains no working set object. Rejecting the pool.");
+						LOG_ERROR("[VT Server]: The object pool loaded from non-volatile memory contains no working set object. Rejecting and deleting the pool.");
+						delete_rejected_restored_object_pool(ws, NULL_OBJECT_ID, NULL_OBJECT_ID, failure);
 					}
 					else
 					{
 						LOG_ERROR("[VT Server]: The object pool was parsed but contains no working set object. Rejecting and deleting the pool.");
-						deleted = true;
+						delete_failed_object_pool(ws, NULL_OBJECT_ID, NULL_OBJECT_ID, failure);
 					}
+					deleted = true;
 				}
 				else if (!reserve_object_pool_memory(ws))
 				{
@@ -8651,26 +8669,20 @@ namespace isobus
 						selectableWorkingSets.push_back(ws);
 					}
 				}
-				if (deleted)
-				{
-					delete_failed_object_pool(ws, NULL_OBJECT_ID, NULL_OBJECT_ID, failure);
-				}
 				parsedWorkingSets.push_back({ ws, success, failure, deleted });
 			}
 			else if ((!deletionPending) && (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail == processingState))
 			{
 				ws->join_parsing_thread();
-				bool deleted = false;
 				if (ws->get_was_object_pool_loaded_from_non_volatile_memory())
 				{
-					send_restored_object_pool_response(*ws, get_load_version_parse_error_bitfield());
+					delete_rejected_restored_object_pool(ws, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), failure);
 				}
 				else
 				{
 					delete_failed_object_pool(ws, ws->get_object_pool_faulting_parent_object_id(), ws->get_object_pool_faulting_object_id(), failure);
-					deleted = true;
 				}
-				parsedWorkingSets.push_back({ ws, false, failure, deleted });
+				parsedWorkingSets.push_back({ ws, false, failure, true });
 			}
 		}
 

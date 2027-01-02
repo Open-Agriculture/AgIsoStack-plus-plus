@@ -3162,6 +3162,42 @@ TEST_F(VirtualTerminalServerBusTest, LoadVersionResponseReportsPoolDataCorruptio
 	EXPECT_EQ(0x01, responseFrame.data[5]); // File system error or pool data corruption
 }
 
+// ISO 11783-6:2018 4.6.6.2 step 9: a working set whose Load Version fails transfers its pool instead
+TEST_F(VirtualTerminalServerBusTest, AFailedLoadVersionDoesNotBlockTheNextTransfer)
+{
+	server->versionToLoad = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	testPlugin.clear_queue();
+	CANMessageFrame responseFrame = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, responseFrame));
+	EXPECT_NE(0x00, responseFrame.data[5]);
+
+	// The working set transfers its pool instead
+	receive_tp_from_client(internalECU, client, SELECTABLE_OBJECT_POOL);
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	testPlugin.clear_queue();
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, responseFrame));
+	EXPECT_EQ(0x00, responseFrame.data[1]);
+	EXPECT_NE(nullptr, server->managedWorkingSetList.front()->get_working_set_object());
+}
+
+// ISO 11783-6:2018 E.6: only a version that loads without errors counts as transferred
+TEST_F(VirtualTerminalServerBusTest, ARestoredPoolWithoutAWorkingSetObjectLeavesNoObjects)
+{
+	// A Number Variable 5, but no Working Set object
+	server->versionToLoad = { 0x05, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00 };
+
+	receive_from_client(internalECU, client, { 0xFF, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+	testPlugin.clear_queue();
+	CANMessageFrame responseFrame = {};
+	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, responseFrame));
+	EXPECT_NE(0x00, responseFrame.data[5]);
+	EXPECT_EQ(nullptr, server->managedWorkingSetList.front()->get_object_by_id(5));
+}
+
 TEST_F(VirtualTerminalServerBusTest, LoadVersionResponseReportsAnyOtherErrorWhenARestoredObjectPoolFailsToParseOnVersion3)
 {
 	server->versionToLoad = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
@@ -8171,6 +8207,49 @@ TEST_F(VirtualTerminalServerOpenInputTest, AFailedUpdateDeletesThePoolAndTheWork
 	ASSERT_TRUE(poll_for_response(*server, testPlugin, 0x12, response));
 	EXPECT_EQ(0x00, response.data[1]);
 	EXPECT_NE(nullptr, workingSet->get_working_set_object());
+}
+
+// The application is told like for a failed transfer. A Number Variable 5 alone parses, but has no Working Set object.
+TEST_F(VirtualTerminalServerOpenInputTest, AFailedLoadVersionDeactivatesTheWorkingSet)
+{
+	const std::vector<std::uint8_t> unreadablePool = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+	const std::vector<std::uint8_t> poolWithoutWorkingSet = { 0x05, 0x00, static_cast<std::uint8_t>(VirtualTerminalObjectType::NumberVariable), 0x2A, 0x00, 0x00, 0x00 };
+	// Each with the faulting object that the application is told: the unreadable pool starts with object 0xAAAA
+	const std::vector<std::pair<std::vector<std::uint8_t>, std::uint16_t>> restoredPools = { { unreadablePool, 0xAAAA }, { poolWithoutWorkingSet, NULL_OBJECT_ID } };
+	std::vector<std::string> order;
+
+	server->onObjectPoolParseFinished = [&order](const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &parsed) {
+		order.push_back(describe_hook_call("parsed", parsed));
+	};
+	server->onObjectPoolDeleted = [&order](const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &deleted) {
+		order.push_back(describe_hook_call("deleted", deleted));
+	};
+	server->onSuspendWorkingSet = [&order](const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &suspended) {
+		order.push_back(describe_hook_call("suspended", suspended));
+	};
+
+	for (const auto &restoredPool : restoredPools)
+	{
+		ASSERT_TRUE(upload_pool(SELECTABLE_OBJECT_POOL));
+		workingSet = server->get_active_working_set(); // The upload starts with a new working set
+		ASSERT_NE(nullptr, workingSet);
+		order.clear();
+		server->suspensions.clear();
+		server->versionToLoad = restoredPool.first;
+
+		receive_from_client(internalECU, client, { 0xD1, 'V', 'E', 'R', 'S', 'I', 'O', 'N' });
+		CANMessageFrame responseFrame = {};
+		ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xD1, responseFrame));
+		EXPECT_EQ(0x01, responseFrame.data[5]); // File system error or pool data corruption
+
+		// The pool from before the Load Version is gone, so the working set can't stay active
+		EXPECT_EQ(nullptr, server->get_active_working_set());
+		EXPECT_FALSE(workingSet->get_any_object_pools());
+		EXPECT_EQ((std::vector<std::string>{ describe_hook_call("parsed", workingSet), describe_hook_call("deleted", workingSet), describe_hook_call("suspended", workingSet) }), order);
+		EXPECT_FALSE(server->parseResults.back());
+		EXPECT_EQ(nullptr, server->activeWorkingSetsWhenDeleted.back());
+		expect_single_suspension(0x01, NULL_OBJECT_ID, restoredPool.second, 0x0C);
+	}
 }
 
 TEST_F(VirtualTerminalServerOpenInputTest, DisablingTheOpenInputIsRefused)
