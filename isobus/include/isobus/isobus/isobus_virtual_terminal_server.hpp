@@ -794,6 +794,7 @@ namespace isobus
 		/// @brief Returns the assignment of each known Auxiliary Function
 		/// @details The Auxiliary Capabilities response reports these. An application that makes the assignments itself overrides this
 		/// to return its own. The server calls it from update().
+		/// Only an assignment with an inputWorkingSet, isAcknowledged true and hasFailed false is reported as assigned.
 		/// @returns The assignments, including unassigned functions
 		virtual std::vector<AuxiliaryAssignment> get_auxiliary_assignments() const;
 
