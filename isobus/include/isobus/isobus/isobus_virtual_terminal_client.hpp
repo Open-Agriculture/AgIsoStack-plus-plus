@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -614,6 +615,14 @@ namespace isobus
 		/// @brief The event dispatcher for when a user-layout object is hidden or shown
 		/// @returns A reference to the event dispatcher, used to add listeners
 		EventDispatcher<VTUserLayoutHideShowEvent> &get_vt_user_layout_hide_show_event_dispatcher();
+
+		/// @brief Sets whether the application keeps updating a Data Mask or Soft Key Mask while its working set is inactive
+		/// @details When the VT reports a mask as shown that isn't updated, the client answers "hidden", so the VT can
+		/// warn the operator that the mask might be out of date. By default every mask counts as updated.
+		/// Window Mask and Key Group objects must always be updated while they are shown, so don't turn it off for those.
+		/// @param[in] objectID The object ID of the Data Mask or Soft Key Mask
+		/// @param[in] updated true if the application updates the mask while inactive, false if it doesn't
+		void set_mask_updated_while_inactive(std::uint16_t objectID, bool updated);
 
 		/// @brief The event dispatcher for when an audio signal is terminated
 		/// @returns A reference to the event dispatcher, used to add listeners
@@ -2046,6 +2055,8 @@ namespace isobus
 		EventDispatcher<VTChangeSoftKeyMaskEvent> changeSoftKeyMaskEventDispatcher; ///< A list of all change soft key mask callbacks
 		EventDispatcher<VTChangeStringValueEvent> changeStringValueEventDispatcher; ///< A list of all change string value callbacks
 		EventDispatcher<VTUserLayoutHideShowEvent> userLayoutHideShowEventDispatcher; ///< A list of all user layout hide/show callbacks
+		std::set<std::uint16_t> masksNotUpdatedWhileInactive; ///< The masks to answer "hidden" for when the VT reports them as shown
+		mutable Mutex masksNotUpdatedWhileInactiveMutex; ///< Protects masksNotUpdatedWhileInactive, which the application may change while messages are received
 		EventDispatcher<VTAudioSignalTerminationEvent> audioSignalTerminationEventDispatcher; ///< A list of all control audio signal termination callbacks
 		EventDispatcher<AuxiliaryFunctionEvent> auxiliaryFunctionEventDispatcher; ///< A list of all auxiliary function callbacks
 		EventDispatcher<AuxiliaryAssignmentFailureEvent> auxiliaryAssignmentFailureEventDispatcher; ///< Listeners alerted when a preferred assignment transaction fails
@@ -2059,6 +2070,12 @@ namespace isobus
 		std::uint32_t lastObjectPoolIndex = 0; ///< The last object pool index that was processed
 
 	private:
+		/// @brief Gets the state to answer to a VT On User-Layout Hide/Show message for one of its objects
+		/// @param[in] objectID The object ID the VT reported
+		/// @param[in] state The state byte the VT reported
+		/// @returns The state byte, set to hidden if the application doesn't update the object while inactive
+		std::uint8_t get_user_layout_hide_show_response_state(std::uint16_t objectID, std::uint8_t state) const;
+
 		/// @brief Checks if the extended (32 character) version commands must be used for a version label
 		/// @param[in] versionLabel The object pool version label
 		/// @returns true if the VT supports extended versions and the label does not fit the 7 character ones
