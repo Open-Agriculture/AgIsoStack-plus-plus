@@ -43,6 +43,7 @@ set(TEST_SRC
     diagnostic_protocol_tests.cpp
     virtual_can_plugin_tests.cpp
     address_claim_tests.cpp
+    replaced_partner_tests.cpp
     can_name_tests.cpp
     hardware_interface_tests.cpp
     candlelight_bittiming_tests.cpp

@@ -1270,6 +1270,9 @@ namespace isobus
 			break;
 		}
 
+		replacedPartnerDetector.update(partnerControlFunction,
+		                               (0 == serverStatusMessageTimestamp_ms) || SystemTiming::time_expired_ms(serverStatusMessageTimestamp_ms, SIX_SECOND_TIMEOUT_MS));
+
 		// At least 200 ms between two status messages, also when the last one was sent late (ISO 11783-10:2015 B.8.2)
 		if ((enableStatusMessage) &&
 		    (SystemTiming::time_expired_ms(statusMessageTimestamp_ms, TWO_SECOND_TIMEOUT_MS)) &&

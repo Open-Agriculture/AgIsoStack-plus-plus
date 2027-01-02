@@ -1987,6 +1987,9 @@ namespace isobus
 		{
 			set_state(StateMachineState::Disconnected);
 		}
+		replacedPartnerDetector.update(partnerControlFunction,
+		                               (0 == lastVTStatusTimestamp_ms) || SystemTiming::time_expired_ms(lastVTStatusTimestamp_ms, VT_STATUS_TIMEOUT_MS));
+
 		if (StateMachineState::Connected == state)
 		{
 			update_auxiliary_assignment_transaction();
