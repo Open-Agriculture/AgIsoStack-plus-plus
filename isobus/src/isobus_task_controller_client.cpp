@@ -20,12 +20,15 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 #include <thread>
 #endif
 
 namespace isobus
 {
+	constexpr std::uint8_t TASK_TOTALS_ACTIVE_BIT = 0x01; ///< In the status byte of the TC status message
+
 	/// @brief Takes the oldest command off a queue and copies the callbacks for it under one lock, so that a callback registered while handling an earlier command sees this one.
 	/// @param[in] mutex The mutex that guards the queue and the registry
 	/// @param[in,out] queue The queue to take the command from
@@ -45,6 +48,154 @@ namespace isobus
 			queue.pop_front();
 			callbacks = registry;
 			retVal = true;
+		}
+		return retVal;
+	}
+
+	/// @brief Finds the device object in a binary DDOP
+	/// @param[in] binaryDDOP The DDOP, which does not have to be valid
+	/// @returns The index of the device object, or the size of the DDOP if there is none or an object before it can't be read
+	static std::uint32_t find_device_object(const CANDataSpan &binaryDDOP)
+	{
+		/// @brief The parts of an object's binary form that are needed to find its end
+		struct ObjectLayout
+		{
+			std::array<std::uint8_t, 3> tableID; ///< The object's type
+			std::uint8_t designatorLengthIndex; ///< Where the length of the designator is
+			std::uint8_t bytesAfterDesignator; ///< The size of what follows the designator, without the list of references
+			bool endsWithReferences; ///< If a list of object IDs follows, with their number in the two bytes before it
+		};
+		constexpr std::array<ObjectLayout, 4> OTHER_OBJECTS = { {
+			{ { { 'D', 'E', 'T' } }, 6, 6, true },
+			{ { { 'D', 'P', 'D' } }, 9, 2, false },
+			{ { { 'D', 'P', 'T' } }, 11, 2, false },
+			{ { { 'D', 'V', 'P' } }, 14, 0, false },
+		} };
+		constexpr std::array<std::uint8_t, 5> DEVICE_OBJECT_START = { 'D', 'V', 'C', 0, 0 }; // The table ID, then object ID 0
+		const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+		std::uint32_t objectStart = 0;
+		std::uint32_t retVal = ddopSize;
+
+		// Read object by object, because a designator and the number after it can look like the start of the device object.
+		while ((ddopSize == retVal) && ((objectStart + DEVICE_OBJECT_START.size()) < ddopSize))
+		{
+			if (std::equal(DEVICE_OBJECT_START.begin(), DEVICE_OBJECT_START.end(), binaryDDOP.begin() + objectStart))
+			{
+				retVal = objectStart;
+			}
+			else
+			{
+				std::uint32_t nextObjectStart = ddopSize;
+
+				for (const auto &layout : OTHER_OBJECTS)
+				{
+					const std::uint32_t designatorLengthIndex = objectStart + layout.designatorLengthIndex;
+
+					if ((designatorLengthIndex < ddopSize) &&
+					    std::equal(layout.tableID.begin(), layout.tableID.end(), binaryDDOP.begin() + objectStart))
+					{
+						nextObjectStart = designatorLengthIndex + 1 + binaryDDOP[designatorLengthIndex] + layout.bytesAfterDesignator;
+
+						if (layout.endsWithReferences && (nextObjectStart <= ddopSize))
+						{
+							const std::uint32_t numberOfReferences = binaryDDOP[nextObjectStart - 2] | (static_cast<std::uint32_t>(binaryDDOP[nextObjectStart - 1]) << 8);
+							nextObjectStart += 2 * numberOfReferences;
+						}
+					}
+				}
+				objectStart = nextObjectStart;
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief Finds the structure and localization labels of the device object in a binary DDOP
+	/// @param[in] binaryDDOP The DDOP, which does not have to be valid
+	/// @returns The index of the structure label, which the localization label follows, or the size of the DDOP if there is no readable device object
+	static std::uint32_t find_device_labels(const CANDataSpan &binaryDDOP)
+	{
+		// We don't control the content of this DDOP, and have no assurances that the schema is even valid,
+		// so every length is checked against what is left of the DDOP before it is used.
+		constexpr std::uint8_t DESIGNATOR_LENGTH_INDEX = 5; // After the table ID and the object ID
+		constexpr std::uint8_t CLIENT_NAME_LENGTH = 8;
+		constexpr std::uint32_t LABEL_LENGTH = task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
+		const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+		const std::uint32_t objectStart = find_device_object(binaryDDOP);
+		std::uint32_t retVal = ddopSize;
+
+		if (objectStart < ddopSize)
+		{
+			std::uint32_t index = objectStart + DESIGNATOR_LENGTH_INDEX;
+			index += binaryDDOP[index] + 1; // Designator
+			bool labelsFound = (index < ddopSize);
+
+			if (labelsFound)
+			{
+				index += binaryDDOP[index] + CLIENT_NAME_LENGTH + 1; // Software version and client NAME
+				labelsFound = (index < ddopSize);
+			}
+
+			if (labelsFound)
+			{
+				index += binaryDDOP[index] + 1; // Serial number
+
+				if ((index + 2 * LABEL_LENGTH) <= ddopSize)
+				{
+					retVal = index;
+				}
+			}
+		}
+		return retVal;
+	}
+
+	/// @brief Finds which version's format a binary DDOP is in
+	/// @details A version 4 device object has the length of the extended structure label, 0 to 32, after its labels.
+	/// A version 3 pool ends there, or goes on with the table ID of the next object, which is a letter.
+	/// @param[in] binaryDDOP The DDOP, which does not have to be valid
+	/// @returns 3 or 4, and 4 if there is no readable device object
+	static std::uint8_t find_binary_ddop_version(const CANDataSpan &binaryDDOP)
+	{
+		const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+		const std::uint32_t labelsStart = find_device_labels(binaryDDOP);
+		const auto extendedLabelStart = static_cast<std::uint32_t>(labelsStart + 2 * task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH);
+		auto retVal = TaskControllerClient::Version::SecondPublishedEdition;
+
+		if ((labelsStart < ddopSize) &&
+		    ((extendedLabelStart >= ddopSize) || (binaryDDOP[extendedLabelStart] > task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH)))
+		{
+			retVal = TaskControllerClient::Version::SecondEditionDraft;
+		}
+		return static_cast<std::uint8_t>(retVal);
+	}
+
+	/// @brief Generates the binary form of a pool for a version, without changing the pool
+	/// @param[in] pool The pool
+	/// @param[in] version The version to generate for. The pool's own level is used if this is higher.
+	/// @param[out] binaryPool The generated bytes
+	/// @returns true if the bytes were generated
+	static bool generate_binary_ddop(DeviceDescriptorObjectPool &pool, std::uint8_t version, std::vector<std::uint8_t> &binaryPool)
+	{
+		const std::uint8_t poolVersion = pool.get_task_controller_compatibility_level();
+		bool retVal = pool.generate_binary_object_pool(binaryPool);
+
+		if (retVal && (find_binary_ddop_version(CANDataSpan(binaryPool.data(), binaryPool.size())) < poolVersion))
+		{
+			// The application turned the extended structure label off, but version 4 still needs its length
+			const std::uint32_t labelsStart = find_device_labels(CANDataSpan(binaryPool.data(), binaryPool.size()));
+			binaryPool.insert(binaryPool.begin() + labelsStart + 2 * task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH, 0);
+		}
+
+		if (retVal && (version < poolVersion))
+		{
+			// Parsed back from the bytes, because a copy of the class would share the application's objects.
+			DeviceDescriptorObjectPool loweredPool(poolVersion);
+			retVal = loweredPool.deserialize_binary_object_pool(binaryPool);
+
+			if (retVal)
+			{
+				loweredPool.set_task_controller_compatibility_level(version);
+				retVal = loweredPool.generate_binary_object_pool(binaryPool);
+			}
 		}
 		return retVal;
 	}
@@ -89,9 +240,9 @@ namespace isobus
 #endif
 		LOCK_GUARD(Mutex, runMutex);
 
-		partnerControlFunction->add_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), process_rx_message, this);
-		partnerControlFunction->add_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge), process_rx_message, this);
-		CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), process_rx_message, this);
+		partnerControlFunction->add_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), store_rx_message, this);
+		partnerControlFunction->add_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge), store_rx_message, this);
+		CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), store_rx_message, this);
 
 		if (!languageCommandInterface.get_initialized())
 		{
@@ -106,6 +257,7 @@ namespace isobus
 
 		if (!initialized)
 		{
+			discard_rx_messages(); // An answer to the previous run must not stop this one
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 			if (spawnThread)
 			{
@@ -192,17 +344,8 @@ namespace isobus
 	                                     bool reportToTCSupportsPeerControlAssignment,
 	                                     bool reportToTCSupportsImplementSectionControl)
 	{
-		if (StateMachineState::Disconnected == get_state())
+		if (replace_ddop(StateMachineState::Disconnected, DDOPUploadType::ProgramaticallyGenerated, DDOP, nullptr, nullptr, 0))
 		{
-			assert(nullptr != DDOP); // Client will not work without a DDOP.
-			generatedBinaryDDOP.clear();
-			ddopStructureLabel.clear();
-			userSuppliedVectorDDOP = nullptr;
-			ddopLocalizationLabel.fill(0x00);
-			ddopUploadMode = DDOPUploadType::ProgramaticallyGenerated;
-			clientDDOP = DDOP;
-			userSuppliedBinaryDDOP = nullptr;
-			userSuppliedBinaryDDOPSize_bytes = 0;
 			set_common_config_items(maxNumberBoomsSupported,
 			                        maxNumberSectionsSupported,
 			                        maxNumberChannelsSupportedForPositionBasedControl,
@@ -230,17 +373,8 @@ namespace isobus
 	                                     bool reportToTCSupportsPeerControlAssignment,
 	                                     bool reportToTCSupportsImplementSectionControl)
 	{
-		if (StateMachineState::Disconnected == get_state())
+		if (replace_ddop(StateMachineState::Disconnected, DDOPUploadType::UserProvidedBinaryPointer, nullptr, nullptr, binaryDDOP, DDOPSize))
 		{
-			assert(nullptr != binaryDDOP); // Client will not work without a DDOP.
-			assert(0 != DDOPSize);
-			generatedBinaryDDOP.clear();
-			ddopStructureLabel.clear();
-			userSuppliedVectorDDOP = nullptr;
-			ddopLocalizationLabel.fill(0x00);
-			ddopUploadMode = DDOPUploadType::UserProvidedBinaryPointer;
-			userSuppliedBinaryDDOP = binaryDDOP;
-			userSuppliedBinaryDDOPSize_bytes = DDOPSize;
 			set_common_config_items(maxNumberBoomsSupported,
 			                        maxNumberSectionsSupported,
 			                        maxNumberChannelsSupportedForPositionBasedControl,
@@ -267,16 +401,8 @@ namespace isobus
 	                                     bool reportToTCSupportsPeerControlAssignment,
 	                                     bool reportToTCSupportsImplementSectionControl)
 	{
-		if (StateMachineState::Disconnected == get_state())
+		if (replace_ddop(StateMachineState::Disconnected, DDOPUploadType::UserProvidedVector, nullptr, binaryDDOP, nullptr, 0))
 		{
-			assert(nullptr != binaryDDOP); // Client will not work without a DDOP.
-			ddopStructureLabel.clear();
-			generatedBinaryDDOP.clear();
-			ddopLocalizationLabel.fill(0x00);
-			userSuppliedVectorDDOP = binaryDDOP;
-			ddopUploadMode = DDOPUploadType::UserProvidedVector;
-			userSuppliedBinaryDDOP = nullptr;
-			userSuppliedBinaryDDOPSize_bytes = 0;
 			set_common_config_items(maxNumberBoomsSupported,
 			                        maxNumberSectionsSupported,
 			                        maxNumberChannelsSupportedForPositionBasedControl,
@@ -298,7 +424,8 @@ namespace isobus
 		if (initialized)
 		{
 			LOCK_GUARD(Mutex, clientMutex);
-			set_state(StateMachineState::Disconnected);
+			stateChangedByApplication = true;
+			change_state(StateMachineState::Disconnected);
 		}
 	}
 
@@ -346,9 +473,9 @@ namespace isobus
 	{
 		if (nullptr != partnerControlFunction)
 		{
-			partnerControlFunction->remove_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), process_rx_message, this);
-			partnerControlFunction->remove_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge), process_rx_message, this);
-			CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), process_rx_message, this);
+			partnerControlFunction->remove_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), store_rx_message, this);
+			partnerControlFunction->remove_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge), store_rx_message, this);
+			CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData), store_rx_message, this);
 		}
 	}
 
@@ -436,29 +563,16 @@ namespace isobus
 
 	bool TaskControllerClient::get_is_task_active() const
 	{
-		return (get_is_connected() && (0 != (0x01 & tcStatusBitfield)));
+		return (get_is_connected() && (0 != (TASK_TOTALS_ACTIVE_BIT & tcStatusBitfield)));
 	}
 
 	bool TaskControllerClient::reupload_device_descriptor_object_pool(std::shared_ptr<std::vector<std::uint8_t>> binaryDDOP)
 	{
-		bool retVal = false;
-		LOCK_GUARD(Mutex, clientMutex);
+		assert((nullptr == binaryDDOP) || (!binaryDDOP->empty()) || (StateMachineState::Connected != get_state()));
+		const bool retVal = replace_ddop(StateMachineState::Connected, DDOPUploadType::UserProvidedVector, nullptr, binaryDDOP, nullptr, 0);
 
-		if (StateMachineState::Connected == get_state())
+		if (retVal)
 		{
-			assert(nullptr != binaryDDOP); // Client will not work without a DDOP.
-			assert(!binaryDDOP->empty()); // Client will not work without a DDOP.
-			ddopStructureLabel.clear();
-			generatedBinaryDDOP.clear();
-			ddopLocalizationLabel.fill(0x00);
-			userSuppliedVectorDDOP = binaryDDOP;
-			ddopUploadMode = DDOPUploadType::UserProvidedVector;
-			userSuppliedBinaryDDOP = nullptr;
-			userSuppliedBinaryDDOPSize_bytes = 0;
-			shouldReuploadAfterDDOPDeletion = true;
-			set_state(StateMachineState::DeactivateObjectPool);
-			clear_queues();
-			retVal = true;
 			LOG_INFO("[TC]: Requested to change the DDOP. Object pool will be deactivated for a little while.");
 		}
 		return retVal;
@@ -466,24 +580,10 @@ namespace isobus
 
 	bool TaskControllerClient::reupload_device_descriptor_object_pool(std::uint8_t const *binaryDDOP, std::uint32_t DDOPSize)
 	{
-		bool retVal = false;
-		LOCK_GUARD(Mutex, clientMutex);
+		const bool retVal = replace_ddop(StateMachineState::Connected, DDOPUploadType::UserProvidedBinaryPointer, nullptr, nullptr, binaryDDOP, DDOPSize);
 
-		if (StateMachineState::Connected == get_state())
+		if (retVal)
 		{
-			assert(nullptr != binaryDDOP); // Client will not work without a DDOP.
-			assert(0 != DDOPSize);
-			generatedBinaryDDOP.clear();
-			ddopStructureLabel.clear();
-			userSuppliedVectorDDOP = nullptr;
-			ddopLocalizationLabel.fill(0x00);
-			ddopUploadMode = DDOPUploadType::UserProvidedBinaryPointer;
-			userSuppliedBinaryDDOP = binaryDDOP;
-			userSuppliedBinaryDDOPSize_bytes = DDOPSize;
-			shouldReuploadAfterDDOPDeletion = true;
-			set_state(StateMachineState::DeactivateObjectPool);
-			clear_queues();
-			retVal = true;
 			LOG_INFO("[TC]: Requested to change the DDOP. Object pool will be deactivated for a little while.");
 		}
 		return retVal;
@@ -491,70 +591,73 @@ namespace isobus
 
 	bool TaskControllerClient::reupload_device_descriptor_object_pool(std::shared_ptr<DeviceDescriptorObjectPool> DDOP)
 	{
-		bool retVal = false;
-		LOCK_GUARD(Mutex, clientMutex);
+		const bool retVal = replace_ddop(StateMachineState::Connected, DDOPUploadType::ProgramaticallyGenerated, DDOP, nullptr, nullptr, 0);
 
-		if (StateMachineState::Connected == get_state())
+		if (retVal)
 		{
-			assert(nullptr != DDOP); // Client will not work without a DDOP.
-			generatedBinaryDDOP.clear();
-			ddopStructureLabel.clear();
-			userSuppliedVectorDDOP = nullptr;
-			ddopLocalizationLabel.fill(0x00);
-			ddopUploadMode = DDOPUploadType::ProgramaticallyGenerated;
-			clientDDOP = DDOP;
-			userSuppliedBinaryDDOP = nullptr;
-			userSuppliedBinaryDDOPSize_bytes = 0;
-			shouldReuploadAfterDDOPDeletion = true;
-			set_state(StateMachineState::DeactivateObjectPool);
-			clear_queues();
-			retVal = true;
 			LOG_INFO("[TC]: Requested to change the DDOP. Object pool will be deactivated for a little while.");
 		}
 		return retVal;
 	}
 
+	EventDispatcher<TaskControllerClient::ObjectPoolUploadResult> &TaskControllerClient::get_object_pool_upload_result_event_dispatcher()
+	{
+		return objectPoolUploadResultEventDispatcher;
+	}
+
 	void TaskControllerClient::set_distance(std::uint32_t distance)
 	{
+		LOCK_GUARD(Mutex, clientMutex);
 		if (distance != totalMachineDistance)
 		{
-			LOCK_GUARD(Mutex, clientMutex);
-
 			totalMachineDistance = distance;
 
 			// Check all defined distance triggers to see if we need to send a value to the TC
 			for (auto &distanceTrigger : measurementDistanceIntervalCommands)
 			{
-				// Ensures bit-wise correctness and prevents potential overflow.
-				std::uint32_t lastValueTemp = static_cast<std::uint32_t>(distanceTrigger.lastValue);
-				std::uint32_t processDataValueTemp = static_cast<std::uint32_t>(distanceTrigger.processDataValue);
+				const auto lastDistance = static_cast<std::uint32_t>(distanceTrigger.lastValue);
+				const std::uint32_t distanceDriven = totalMachineDistance - lastDistance; // Also right when the distance wraps
+				const bool movedBack = (totalMachineDistance < lastDistance) && (distanceDriven > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
 
-				if (totalMachineDistance >= (lastValueTemp + processDataValueTemp))
+				if (!movedBack && (distanceDriven >= static_cast<std::uint32_t>(distanceTrigger.processDataValue)))
 				{
-					ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false };
-
-					requestData.elementNumber = distanceTrigger.elementNumber;
-					requestData.ddi = distanceTrigger.ddi;
-					queuedValueRequests.push_back(requestData);
+					distanceTrigger.initialValuePending = true;
 					distanceTrigger.lastValue = static_cast<std::int32_t>(totalMachineDistance);
 				}
 			}
 		}
 	}
 
+	void TaskControllerClient::set_max_rx_queue_size(std::uint32_t sizeInBytes)
+	{
+		LOCK_GUARD(Mutex, rxMessageQueueMutex);
+		maxRxMessageQueueSize_bytes = sizeInBytes;
+	}
+
 	void TaskControllerClient::update()
 	{
 		const std::uint32_t run = runNumber; // An error found below stops this run only (request_termination())
+
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			if (ddopReplaced)
+			{
+				generatedBinaryDDOP.clear();
+				ddopStructureLabel.clear();
+				ddopLocalizationLabel.fill(0x00);
+				ddopReplaced = false;
+			}
+		}
+		process_rx_messages();
 
 		if (shouldProcessAllDefaultProcessDataRequests)
 		{
 			shouldProcessAllDefaultProcessDataRequests = false;
 
+			bool hasDefaultData = false;
 			std::vector<DefaultProcessDataRequestCallbackInfo> defaultCallbacks;
 			std::shared_ptr<DeviceDescriptorObjectPool> pool;
 			std::shared_ptr<std::vector<std::uint8_t>> vectorDDOP;
-			const std::uint8_t *binaryDDOP = nullptr;
-			std::uint32_t binaryDDOPSize_bytes = 0;
 			{
 				LOCK_GUARD(Mutex, clientMutex);
 				defaultCallbacks = defaultProcessDataRequestedCallbacks;
@@ -563,11 +666,13 @@ namespace isobus
 				{
 					pool = clientDDOP;
 				}
+				else if (nullptr != userSuppliedBinaryDDOP)
+				{
+					vectorDDOP = std::make_shared<std::vector<std::uint8_t>>(userSuppliedBinaryDDOP, userSuppliedBinaryDDOP + userSuppliedBinaryDDOPSize_bytes); // The application can replace and free its array meanwhile
+				}
 				else
 				{
 					vectorDDOP = userSuppliedVectorDDOP;
-					binaryDDOP = userSuppliedBinaryDDOP;
-					binaryDDOPSize_bytes = userSuppliedBinaryDDOPSize_bytes;
 				}
 			}
 
@@ -575,23 +680,17 @@ namespace isobus
 			{
 				// Need to parse the DDOP to know what the default process data is. This could fail if the DDOP is invalid
 				// so if it fails, you need to check your DDOP for issues and the log for [DDOP] events!
-				auto parsedPool = std::make_shared<DeviceDescriptorObjectPool>();
-				bool poolValid = false;
-
 				if (nullptr != vectorDDOP)
 				{
-					poolValid = parsedPool->deserialize_binary_object_pool(vectorDDOP->data(), static_cast<std::uint32_t>(vectorDDOP->size()), myControlFunction->get_NAME());
-				}
-				else if (nullptr != binaryDDOP)
-				{
-					poolValid = parsedPool->deserialize_binary_object_pool(binaryDDOP, binaryDDOPSize_bytes, myControlFunction->get_NAME());
+					auto parsedPool = std::make_shared<DeviceDescriptorObjectPool>(find_binary_ddop_version(CANDataSpan(vectorDDOP->data(), vectorDDOP->size())));
+
+					if (parsedPool->deserialize_binary_object_pool(vectorDDOP->data(), static_cast<std::uint32_t>(vectorDDOP->size()), myControlFunction->get_NAME()))
+					{
+						pool = parsedPool;
+					}
 				}
 
-				if (poolValid)
-				{
-					pool = parsedPool;
-				}
-				else
+				if (nullptr == pool)
 				{
 					LOG_ERROR("[TC]: Cannot proceed with default process data request without a valid DDOP. Check log for [DDOP] events and fix any logged issues in your DDOP.");
 				}
@@ -621,12 +720,18 @@ namespace isobus
 								auto processData = std::static_pointer_cast<task_controller_object::DeviceProcessDataObject>(childObject);
 								DefaultProcessDataSettings settings;
 
+								if (0 == (processData->get_properties_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet)))
+								{
+									continue;
+								}
+
 								for (const auto &callback : defaultCallbacks)
 								{
 									if (is_registered(clientMutex, defaultProcessDataRequestedCallbacks, callback) &&
 									    callback.callback(deviceElement->get_element_number(), processData->get_ddi(), settings, callback.parent))
 									{
 										populate_any_triggers_from_settings(processData, deviceElement->get_element_number(), processData->get_ddi(), settings);
+										hasDefaultData = true;
 										break;
 									}
 								}
@@ -635,16 +740,36 @@ namespace isobus
 					}
 				}
 			}
+
+			if (!hasDefaultData)
+			{
+				refuse_default_process_data_request(0);
+			}
 		}
 
-		switch (currentState)
+		bool stateChanged = false;
+		StateMachineState state = StateMachineState::Disconnected;
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			stateChanged = stateChangedByApplication.exchange(false); // From here on every decision is made on the state it left
+			state = currentState;
+		}
+		if (stateChanged)
+		{
+			discard_rx_messages(); // They were meant for the connection that has just ended
+		}
+
+		switch (state)
 		{
 			case StateMachineState::Disconnected:
 			{
+				clear_measurements();
 				enableStatusMessage = false;
 				shouldReuploadAfterDDOPDeletion = false;
+				reportedDDOPVersion = 0;
 
-				if (get_was_ddop_supplied())
+				// A client that has stopped waits here, the only state in which configure() takes another pool
+				if ((!shouldTerminate) && get_was_ddop_supplied())
 				{
 					set_state(StateMachineState::WaitForStartUpDelay);
 				}
@@ -655,6 +780,12 @@ namespace isobus
 			{
 				if (SystemTiming::time_expired_ms(stateMachineTimestamp_ms, SIX_SECOND_TIMEOUT_MS))
 				{
+					// Whatever arrived after the last connection ended belongs to it, not to the next one
+					clear_measurements();
+					{
+						LOCK_GUARD(Mutex, clientMutex);
+						clear_queues();
+					}
 					LOG_DEBUG("[TC]: Startup delay complete, waiting for TC server status message.");
 					set_state(StateMachineState::WaitForServerStatusMessage);
 				}
@@ -732,6 +863,7 @@ namespace isobus
 			{
 				if (send_request_version_response())
 				{
+					reportedDDOPVersion = get_ddop_version();
 					select_language_command_partner();
 					set_state(StateMachineState::RequestLanguage);
 				}
@@ -796,31 +928,48 @@ namespace isobus
 			case StateMachineState::ProcessDDOP:
 			{
 				bool poolProcessed = false;
+				std::shared_ptr<DeviceDescriptorObjectPool> pool;
+				{
+					LOCK_GUARD(Mutex, clientMutex);
+					if (DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode)
+					{
+						pool = clientDDOP;
+					}
+				}
 
 				if (!get_was_ddop_supplied())
 				{
 					LOG_ERROR("[TC]: Cannot proceed with connection to TC because the DDOP is null or empty. TC client will now terminate.");
 					request_termination(run);
 				}
-				else if (DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode)
+				else if (nullptr != pool)
 				{
-					assert(0 != clientDDOP->size()); // Need to have a valid object pool!
+					assert(0 != pool->size()); // Need to have a valid object pool!
 
-					if (serverVersion < clientDDOP->get_task_controller_compatibility_level())
-					{
-						clientDDOP->set_task_controller_compatibility_level(serverVersion); // Manipulate the DDOP slightly if needed to upload a version compatible DDOP
-						LOG_INFO("[TC]: DDOP will be generated using the server's version instead of the specified version. New version: " +
-						         isobus::to_string(static_cast<int>(serverVersion)));
-					}
+					const std::uint8_t ddopVersion = std::min(serverVersion.load(), pool->get_task_controller_compatibility_level());
+					const bool isNewPool = generatedBinaryDDOP.empty();
 
-					if (generatedBinaryDDOP.empty())
+					if (isNewPool || (ddopVersion != generatedDDOPVersion))
 					{
-						if (clientDDOP->generate_binary_object_pool(generatedBinaryDDOP))
+						std::vector<std::uint8_t> binaryPool;
+
+						if (ddopVersion < pool->get_task_controller_compatibility_level())
 						{
+							LOG_INFO("[TC]: DDOP will be generated using the server's version instead of the specified version. New version: " +
+							         isobus::to_string(static_cast<int>(serverVersion)));
+						}
+
+						if (generate_binary_ddop(*pool, ddopVersion, binaryPool))
+						{
+							{
+								LOCK_GUARD(Mutex, clientMutex);
+								generatedBinaryDDOP.swap(binaryPool);
+								generatedDDOPVersion = ddopVersion;
+							}
 							process_labels_from_ddop();
 							LOG_DEBUG("[TC]: DDOP Generated, size: " + isobus::to_string(static_cast<int>(generatedBinaryDDOP.size())));
 
-							if ((!previousStructureLabel.empty()) && (ddopStructureLabel == previousStructureLabel))
+							if (isNewPool && (!previousStructureLabel.empty()) && (ddopStructureLabel == previousStructureLabel))
 							{
 								LOG_ERROR("[TC]: You didn't properly update your new DDOP's structure label. ISO11783-10 states that an update to an object pool must include an updated structure label.");
 							}
@@ -863,13 +1012,37 @@ namespace isobus
 						LOG_DEBUG("[TC]: Reusing previously located device labels.");
 						poolProcessed = true;
 					}
+
+					const std::uint8_t ddopVersion = get_ddop_version();
+					if (poolProcessed && (serverVersion < ddopVersion))
+					{
+						LOG_ERROR("[TC]: The supplied DDOP is in version " + isobus::to_string(static_cast<int>(ddopVersion)) +
+						          " format, but the TC only supports version " + isobus::to_string(static_cast<int>(serverVersion)) +
+						          ". It is uploaded unchanged, and the TC may refuse it.");
+					}
 				}
 
 				if (poolProcessed)
 				{
-					// A replaced pool goes straight to the upload, because the TC deleted the old one already
-					set_state(shouldReuploadAfterDDOPDeletion ? StateMachineState::SendRequestTransferObjectPool : StateMachineState::RequestStructureLabel);
-					shouldReuploadAfterDDOPDeletion = false;
+					if ((0 != reportedDDOPVersion) && (get_ddop_version() != reportedDDOPVersion))
+					{
+						LOG_INFO("[TC]: The new DDOP is in another version than the one reported to the TC. Reconnecting to report it.");
+						set_state(StateMachineState::Disconnected);
+					}
+					else
+					{
+						// A replaced pool goes straight to the upload, because the TC deleted the old one already
+						set_state(shouldReuploadAfterDDOPDeletion ? StateMachineState::SendRequestTransferObjectPool : StateMachineState::RequestStructureLabel);
+						shouldReuploadAfterDDOPDeletion = false;
+					}
+				}
+				else
+				{
+					set_state(StateMachineState::Disconnected); // So that the application can configure another pool
+
+					ObjectPoolUploadResult result;
+					result.outcome = ObjectPoolUploadResult::Outcome::InvalidPool;
+					objectPoolUploadResultEventDispatcher.call(result);
 				}
 			}
 			break;
@@ -973,8 +1146,9 @@ namespace isobus
 			case StateMachineState::BeginTransferDDOP:
 			{
 				bool transmitSuccessful = false;
-				const auto dataLength = static_cast<std::uint32_t>(get_binary_ddop().size() + 1); // Account for Mux byte
+				const std::uint32_t dataLength = get_binary_ddop_size() + 1; // Account for Mux byte
 
+				// Never with clientMutex held: this can already send the first packets, and the upload callback takes it
 				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProcessData),
 				                                                                    nullptr,
 				                                                                    dataLength,
@@ -1054,6 +1228,8 @@ namespace isobus
 
 			case StateMachineState::DeactivateObjectPool:
 			{
+				clear_measurements();
+
 				if (send_object_pool_deactivate())
 				{
 					set_state(StateMachineState::WaitForObjectPoolDeactivateResponse);
@@ -1126,154 +1302,245 @@ namespace isobus
 		return (obj.callback == this->callback) && (obj.parent == this->parent);
 	}
 
-	void TaskControllerClient::add_measurement_change_threshold(ProcessDataCallbackInfo &info)
+	void TaskControllerClient::set_measurement(ProcessDataCommands command, const ProcessDataCallbackInfo &info, bool isFromTC)
 	{
-		auto previousCommand = std::find(measurementOnChangeThresholdCommands.begin(), measurementOnChangeThresholdCommands.end(), info);
-		if (measurementOnChangeThresholdCommands.end() == previousCommand)
+		std::list<ProcessDataCallbackInfo> *measurements = &measurementTimeIntervalCommands;
+		std::int32_t stopValue = 0;
+
+		switch (command)
 		{
-			measurementOnChangeThresholdCommands.push_back(info);
-			LOG_DEBUG("[TC]: New change threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " on change by at least: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
+			case ProcessDataCommands::MeasurementDistanceInterval:
+			{
+				measurements = &measurementDistanceIntervalCommands;
+			}
+			break;
+
+			case ProcessDataCommands::MeasurementMinimumWithinThreshold:
+			{
+				measurements = &measurementMinimumThresholdCommands;
+				stopValue = std::numeric_limits<std::int32_t>::max();
+			}
+			break;
+
+			case ProcessDataCommands::MeasurementMaximumWithinThreshold:
+			{
+				measurements = &measurementMaximumThresholdCommands;
+				stopValue = -std::numeric_limits<std::int32_t>::max();
+			}
+			break;
+
+			case ProcessDataCommands::MeasurementChangeThreshold:
+			{
+				measurements = &measurementOnChangeThresholdCommands;
+			}
+			break;
+
+			default:
+				break;
 		}
-		else
+
 		{
-			// Just update the existing one with the new value
-			previousCommand->processDataValue = info.processDataValue;
-			previousCommand->thresholdPassed = false;
-			LOG_DEBUG("[TC]: Altered change threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " new threshold: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
+			LOCK_GUARD(Mutex, clientMutex);
+			measurements->remove(info);
+			if (ProcessDataCommands::MeasurementDistanceInterval == command)
+			{
+				// A value that could not be sent waits here, only those of a distance interval are marked as pending
+				queuedValueRequests.remove_if([&info](const ProcessDataCallbackInfo &request) { return request.initialValuePending && (request == info); });
+			}
+			if (stopValue != info.processDataValue)
+			{
+				measurements->push_back(info);
+
+				if (isFromTC && (ProcessDataCommands::MeasurementDistanceInterval == command))
+				{
+					measurements->back().lastValue = static_cast<std::int32_t>(totalMachineDistance);
+				}
+			}
+		}
+
+		LOG_DEBUG("[TC]: Measurement %s. Command: %d, element: %d, DDI: %d, value: %d",
+		          (stopValue != info.processDataValue) ? "started or changed" : "stopped",
+		          static_cast<int>(command),
+		          static_cast<int>(info.elementNumber),
+		          static_cast<int>(info.ddi),
+		          static_cast<int>(info.processDataValue));
+	}
+
+	void TaskControllerClient::send_or_queue_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes)
+	{
+		bool othersWaiting = false;
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			othersWaiting = !pendingAcknowledgements.empty();
+		}
+
+		if (othersWaiting || !send_pdack(elementNumber, ddi, command, errorCodes))
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			if (StateMachineState::Connected == currentState)
+			{
+				pendingAcknowledgements.push_back({ elementNumber, ddi, command, errorCodes });
+			}
 		}
 	}
 
-	void TaskControllerClient::add_measurement_distance_interval(ProcessDataCallbackInfo &info)
+	void TaskControllerClient::process_measurement_command(ProcessDataCommands command, ProcessDataCallbackInfo &info)
 	{
-		auto previousCommand = std::find(measurementDistanceIntervalCommands.begin(), measurementDistanceIntervalCommands.end(), info);
-		if (measurementDistanceIntervalCommands.end() == previousCommand)
+		if (StateMachineState::Connected != currentState)
 		{
-			measurementDistanceIntervalCommands.push_back(info);
-			LOG_DEBUG("[TC]: New distance interval trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " mm.");
+			return;
 		}
-		else
+
+		const bool isVersion4 = (get_connection_version() >= static_cast<std::uint8_t>(Version::SecondPublishedEdition));
+		const std::uint8_t errorCodes = get_measurement_error_codes(command, info);
+
+		if (isVersion4 || (0 != errorCodes))
 		{
-			// Use the existing one and update the value
-			previousCommand->processDataValue = info.processDataValue;
-			LOG_DEBUG("[TC]: Altered distance interval trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " mm.");
+			send_or_queue_pdack(info.elementNumber, info.ddi, command, errorCodes);
+		}
+
+		if (0 == errorCodes)
+		{
+			info.initialValuePending = isVersion4;
+
+			if (ProcessDataCommands::MeasurementTimeInterval == command)
+			{
+				info.lastValue = static_cast<std::int32_t>(SystemTiming::get_timestamp_ms());
+			}
+			set_measurement(command, info, true);
 		}
 	}
 
-	void TaskControllerClient::add_measurement_time_interval(ProcessDataCallbackInfo &info)
+	std::uint8_t TaskControllerClient::get_measurement_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const
 	{
-		auto previousCommand = std::find(measurementTimeIntervalCommands.begin(), measurementTimeIntervalCommands.end(), info);
-		if (measurementTimeIntervalCommands.end() == previousCommand)
+		auto triggerMethod = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits);
+
+		if (ProcessDataCommands::MeasurementTimeInterval == command)
 		{
-			measurementTimeIntervalCommands.push_back(info);
-			LOG_DEBUG("[TC]: New time interval trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " milliseconds.");
+			triggerMethod = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::TimeInterval);
 		}
-		else
+		else if (ProcessDataCommands::MeasurementDistanceInterval == command)
 		{
-			// Use the existing one and update the value
-			previousCommand->processDataValue = info.processDataValue;
-			LOG_DEBUG("[TC]: Altered time interval trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " every: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)) +
-			          " milliseconds.");
+			triggerMethod = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::DistanceInterval);
+		}
+		else if (ProcessDataCommands::MeasurementChangeThreshold == command)
+		{
+			triggerMethod = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange);
+		}
+
+		// Intervals are compared unsigned, so a negative one can't be honoured
+		if (((ProcessDataCommands::MeasurementTimeInterval == command) || (ProcessDataCommands::MeasurementDistanceInterval == command)) &&
+		    (info.processDataValue < 0))
+		{
+			return static_cast<std::uint8_t>(ProcessDataErrorCodes::InvalidOrUnsupportedIntervalOrThreshold);
+		}
+
+		std::uint8_t retVal = 0;
+		const auto processData = find_process_data(info.elementNumber, info.ddi, retVal);
+
+		if ((nullptr != processData) && (0 == (processData->get_trigger_methods_bitfield() & triggerMethod)))
+		{
+			retVal = static_cast<std::uint8_t>(ProcessDataErrorCodes::TriggerMethodNotSupported);
+		}
+		return retVal;
+	}
+
+	std::uint8_t TaskControllerClient::get_value_error_codes(ProcessDataCommands command, const ProcessDataCallbackInfo &info) const
+	{
+		std::uint8_t retVal = 0;
+		find_process_data(info.elementNumber, info.ddi, retVal);
+
+		// Settable or not, a set value that nobody took is refused as not settable
+		if (0 == retVal)
+		{
+			retVal = static_cast<std::uint8_t>((ProcessDataCommands::RequestValue == command) ? ProcessDataErrorCodes::DDINotSupportedByElement : ProcessDataErrorCodes::ProcessDataNotSettable);
+		}
+		return retVal;
+	}
+
+	void TaskControllerClient::refuse_default_process_data_request(std::uint16_t elementNumber)
+	{
+		if (StateMachineState::Connected == currentState)
+		{
+			ProcessDataCallbackInfo request = { 0, 0, 0, 0, false, false, false };
+
+			request.elementNumber = elementNumber;
+			request.ddi = static_cast<std::uint16_t>(DataDescriptionIndex::RequestDefaultProcessData);
+			send_or_queue_pdack(request.elementNumber, request.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, request));
 		}
 	}
 
-	void TaskControllerClient::add_measurement_maximum_threshold(ProcessDataCallbackInfo &info)
+	std::shared_ptr<task_controller_object::DeviceProcessDataObject> TaskControllerClient::find_process_data(std::uint16_t elementNumber, std::uint16_t ddi, std::uint8_t &errorCodes) const
 	{
-		auto previousCommand = std::find(measurementMaximumThresholdCommands.begin(), measurementMaximumThresholdCommands.end(), info);
-		if (measurementMaximumThresholdCommands.end() == previousCommand)
+		std::shared_ptr<DeviceDescriptorObjectPool> pool;
 		{
-			measurementMaximumThresholdCommands.push_back(info);
-			LOG_DEBUG("[TC]: New maximum measurement threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is below the raw value: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
+			LOCK_GUARD(Mutex, clientMutex);
+			if (DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode)
+			{
+				pool = clientDDOP;
+			}
 		}
-		else
-		{
-			// Just update the existing one with the new value
-			previousCommand->processDataValue = info.processDataValue;
-			previousCommand->thresholdPassed = false;
 
-			LOG_DEBUG("[TC]: Altered maximum threshold trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " threshold: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
-		}
-	}
-
-	void TaskControllerClient::add_measurement_minimum_threshold(ProcessDataCallbackInfo &info)
-	{
-		auto previousCommand = std::find(measurementMinimumThresholdCommands.begin(), measurementMinimumThresholdCommands.end(), info);
-		if (measurementMinimumThresholdCommands.end() == previousCommand)
+		errorCodes = 0;
+		if (nullptr == pool)
 		{
-			measurementMinimumThresholdCommands.push_back(info);
-			LOG_DEBUG("[TC]: New minimum measurement threshold trigger. Element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " when it is above the raw value: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
+			return nullptr;
 		}
-		else
-		{
-			// Just update the existing one with the new value
-			previousCommand->processDataValue = info.processDataValue;
-			previousCommand->thresholdPassed = false;
 
-			LOG_DEBUG("[TC]: Altered minimum threshold trigger for element: " +
-			          isobus::to_string(static_cast<int>(info.elementNumber)) +
-			          " DDI: " +
-			          isobus::to_string(static_cast<int>(info.ddi)) +
-			          " threshold: " +
-			          isobus::to_string(static_cast<int>(info.processDataValue)));
+		errorCodes = static_cast<std::uint8_t>(ProcessDataErrorCodes::InvalidElementNumber);
+
+		for (std::size_t i = 0; i < pool->size(); i++)
+		{
+			const auto object = pool->get_object_by_index(static_cast<std::uint16_t>(i));
+
+			if (task_controller_object::ObjectTypes::DeviceElement == object->get_object_type())
+			{
+				const auto deviceElement = std::static_pointer_cast<task_controller_object::DeviceElementObject>(object);
+
+				if (elementNumber == deviceElement->get_element_number())
+				{
+					errorCodes = static_cast<std::uint8_t>(ProcessDataErrorCodes::DDINotSupportedByElement);
+
+					for (std::size_t j = 0; j < deviceElement->get_number_child_objects(); j++)
+					{
+						const auto childObject = pool->get_object_by_id(deviceElement->get_child_object_id(j));
+
+						if ((nullptr != childObject) &&
+						    (task_controller_object::ObjectTypes::DeviceProcessData == childObject->get_object_type()))
+						{
+							const auto processData = std::static_pointer_cast<task_controller_object::DeviceProcessDataObject>(childObject);
+
+							if (ddi == processData->get_ddi())
+							{
+								errorCodes = 0;
+								return processData;
+							}
+						}
+					}
+				}
+			}
 		}
+		return nullptr;
 	}
 
 	void TaskControllerClient::clear_queues()
 	{
 		queuedValueRequests.clear();
 		queuedValueCommands.clear();
+		pendingAcknowledgements.clear();
+		measurementDistanceIntervalCommands.clear();
+	}
+
+	void TaskControllerClient::clear_measurements()
+	{
 		measurementTimeIntervalCommands.clear();
 		measurementMinimumThresholdCommands.clear();
 		measurementMaximumThresholdCommands.clear();
 		measurementOnChangeThresholdCommands.clear();
+
+		LOCK_GUARD(Mutex, clientMutex);
 		measurementDistanceIntervalCommands.clear();
+		queuedValueRequests.remove_if([](const ProcessDataCallbackInfo &request) { return request.initialValuePending; });
 	}
 
 	CANDataSpan TaskControllerClient::get_binary_ddop() const
@@ -1294,9 +1561,38 @@ namespace isobus
 		return CANDataSpan(bytes, size);
 	}
 
+	std::uint32_t TaskControllerClient::get_binary_ddop_size() const
+	{
+		LOCK_GUARD(Mutex, clientMutex);
+		return static_cast<std::uint32_t>(get_binary_ddop().size());
+	}
+
+	std::uint8_t TaskControllerClient::get_ddop_version() const
+	{
+		std::uint8_t retVal = 0;
+		LOCK_GUARD(Mutex, clientMutex);
+
+		if ((DDOPUploadType::ProgramaticallyGenerated == ddopUploadMode) && (nullptr != clientDDOP))
+		{
+			// Our Version message already uses fields that came with version 3
+			retVal = std::max(clientDDOP->get_task_controller_compatibility_level(), static_cast<std::uint8_t>(Version::SecondEditionDraft));
+		}
+		else
+		{
+			retVal = find_binary_ddop_version(get_binary_ddop());
+		}
+		return retVal;
+	}
+
+	std::uint8_t TaskControllerClient::get_connection_version() const
+	{
+		return std::min(serverVersion.load(), get_ddop_version());
+	}
+
 	bool TaskControllerClient::get_was_ddop_supplied() const
 	{
 		bool retVal = false;
+		LOCK_GUARD(Mutex, clientMutex);
 
 		switch (ddopUploadMode)
 		{
@@ -1334,12 +1630,12 @@ namespace isobus
 			{
 				if (0 != (processDataObject->get_trigger_methods_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange)))
 				{
-					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false };
+					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false, false };
 
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
-					triggerData.processDataValue = settings.changeThreshold;
-					add_measurement_change_threshold(triggerData);
+					triggerData.processDataValue = std::max<std::int32_t>(1, settings.changeThreshold); // 0, the default, would stop the measurement
+					set_measurement(ProcessDataCommands::MeasurementChangeThreshold, triggerData);
 				}
 				else
 				{
@@ -1350,14 +1646,14 @@ namespace isobus
 			{
 				if (0 != (processDataObject->get_trigger_methods_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::DistanceInterval)))
 				{
-					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false };
+					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false, false };
 
 					// Distance triggers are weird because distance needs to be handled by the consuming application, not this interface.
 					// We track it anyways so that the value can be sent when the trigger is set at least.
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.distanceTriggerInterval_mm;
-					add_measurement_distance_interval(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementDistanceInterval, triggerData);
 				}
 				else
 				{
@@ -1368,12 +1664,12 @@ namespace isobus
 			{
 				if (0 != (processDataObject->get_trigger_methods_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits)))
 				{
-					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false };
+					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false, false };
 
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.maximumWithinThreshold;
-					add_measurement_maximum_threshold(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementMaximumWithinThreshold, triggerData);
 				}
 				else
 				{
@@ -1385,12 +1681,12 @@ namespace isobus
 			{
 				if (0 != (processDataObject->get_trigger_methods_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits)))
 				{
-					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false };
+					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false, false };
 
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.minimumWithinThreshold;
-					add_measurement_minimum_threshold(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementMinimumWithinThreshold, triggerData);
 				}
 				else
 				{
@@ -1402,13 +1698,13 @@ namespace isobus
 			{
 				if (0 != (processDataObject->get_trigger_methods_bitfield() & static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::TimeInterval)))
 				{
-					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false };
+					ProcessDataCallbackInfo triggerData = { 0, 0, 0, 0, false, false, false };
 
 					// We'll automatically send time interval triggers to the TC if we have the timestamp set to zero here, so no need to manually mess with sending the trigger.
 					triggerData.elementNumber = elementNumber;
 					triggerData.ddi = DDI;
 					triggerData.processDataValue = settings.timeTriggerInterval_ms;
-					add_measurement_time_interval(triggerData);
+					set_measurement(ProcessDataCommands::MeasurementTimeInterval, triggerData);
 				}
 				else
 				{
@@ -1420,8 +1716,7 @@ namespace isobus
 
 	void TaskControllerClient::process_labels_from_ddop()
 	{
-		constexpr std::array<std::uint8_t, 5> DEVICE_OBJECT_START = { 'D', 'V', 'C', 0, 0 }; // The table ID, then object ID 0
-		constexpr std::uint8_t CLIENT_NAME_LENGTH = 8;
+		LOCK_GUARD(Mutex, clientMutex);
 
 		switch (ddopUploadMode)
 		{
@@ -1447,39 +1742,14 @@ namespace isobus
 			case DDOPUploadType::UserProvidedBinaryPointer:
 			case DDOPUploadType::UserProvidedVector:
 			{
-				// We don't control the content of this DDOP, and have no assurances that the schema is even valid,
-				// so every length is checked against what is left of the DDOP before it is used.
 				const CANDataSpan binaryDDOP = get_binary_ddop();
-				const auto ddopSize = static_cast<std::uint32_t>(binaryDDOP.size());
+				const std::uint32_t labelsStart = find_device_labels(binaryDDOP);
 				constexpr std::uint32_t LABEL_LENGTH = task_controller_object::DeviceObject::MAX_STRUCTURE_AND_LOCALIZATION_LABEL_LENGTH;
-				bool labelsFound = false;
 
-				for (std::uint32_t objectStart = 0; (!labelsFound) && ((objectStart + DEVICE_OBJECT_START.size()) < ddopSize); objectStart++)
+				if (labelsStart < binaryDDOP.size())
 				{
-					if (std::equal(DEVICE_OBJECT_START.begin(), DEVICE_OBJECT_START.end(), binaryDDOP.begin() + objectStart))
-					{
-						std::uint32_t index = objectStart + static_cast<std::uint32_t>(DEVICE_OBJECT_START.size());
-						index += binaryDDOP[index] + 1; // Designator
-						labelsFound = (index < ddopSize);
-
-						if (labelsFound)
-						{
-							index += binaryDDOP[index] + CLIENT_NAME_LENGTH + 1; // Software version and client NAME
-							labelsFound = (index < ddopSize);
-						}
-
-						if (labelsFound)
-						{
-							index += binaryDDOP[index] + 1; // Serial number
-							labelsFound = ((index + 2 * LABEL_LENGTH) <= ddopSize);
-						}
-
-						if (labelsFound)
-						{
-							ddopStructureLabel.assign(binaryDDOP.begin() + index, binaryDDOP.begin() + index + LABEL_LENGTH);
-							std::copy_n(binaryDDOP.begin() + index + LABEL_LENGTH, LABEL_LENGTH, ddopLocalizationLabel.begin());
-						}
-					}
+					ddopStructureLabel.assign(binaryDDOP.begin() + labelsStart, binaryDDOP.begin() + labelsStart + LABEL_LENGTH);
+					std::copy_n(binaryDDOP.begin() + labelsStart + LABEL_LENGTH, LABEL_LENGTH, ddopLocalizationLabel.begin());
 				}
 			}
 			break;
@@ -1492,43 +1762,88 @@ namespace isobus
 	void TaskControllerClient::process_queued_commands()
 	{
 		// Called on copies, unlocked, so that a callback can call back into this client without deadlocking.
-		// A restart or DDOP change during a callback drops the queued commands, so each answer checks the state under the lock it is sent with.
+		// A restart or DDOP change during a callback drops the queued commands, so an answer is only sent while still connected.
+		// Sent unlocked, because a failed send is logged, and the log sink can call back into this client too.
 		std::vector<RequestValueCommandCallbackInfo> requestCallbacks;
 		std::vector<ValueCommandCallbackInfo> commandCallbacks;
 		bool transmitSuccessful = true;
-		ProcessDataCallbackInfo currentRequest = { 0, 0, 0, 0, false, false };
+		ProcessDataCallbackInfo currentRequest = { 0, 0, 0, 0, false, false, false };
+
+		std::list<PendingAcknowledgement> waitingAcknowledgements;
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			waitingAcknowledgements.swap(pendingAcknowledgements);
+		}
+
+		for (const auto &pending : waitingAcknowledgements)
+		{
+			if (StateMachineState::Connected == currentState)
+			{
+				send_or_queue_pdack(pending.elementNumber, pending.ddi, pending.command, pending.errorCodes);
+			}
+		}
+
+		{
+			LOCK_GUARD(Mutex, clientMutex);
+			if (!pendingAcknowledgements.empty())
+			{
+				return;
+			}
+
+			// Only queued now, so that stopping a measurement also drops the value it still had to send
+			for (auto &measurement : measurementDistanceIntervalCommands)
+			{
+				if (measurement.initialValuePending)
+				{
+					queuedValueRequests.push_back(measurement);
+					measurement.initialValuePending = false;
+				}
+			}
+		}
 
 		while (transmitSuccessful && pop_queued_command(clientMutex, queuedValueRequests, currentRequest, requestValueCallbacks, requestCallbacks))
 		{
 			std::int32_t newValue = 0;
-			if (request_value(requestCallbacks, currentRequest.elementNumber, currentRequest.ddi, newValue))
+			const bool hasValue = request_value(requestCallbacks, currentRequest.elementNumber, currentRequest.ddi, newValue);
+
+			if (StateMachineState::Connected == currentState)
+			{
+				if (hasValue)
+				{
+					transmitSuccessful = send_value_command(currentRequest.elementNumber, currentRequest.ddi, newValue);
+				}
+				else if (currentRequest.ackRequested)
+				{
+					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::RequestValue, get_value_error_codes(ProcessDataCommands::RequestValue, currentRequest));
+				}
+			}
+
+			if (!transmitSuccessful)
 			{
 				LOCK_GUARD(Mutex, clientMutex);
 				if (StateMachineState::Connected == currentState)
 				{
-					transmitSuccessful = send_value_command(currentRequest.elementNumber, currentRequest.ddi, newValue);
+					queuedValueRequests.push_front(currentRequest);
 				}
 			}
 		}
 		while (transmitSuccessful && pop_queued_command(clientMutex, queuedValueCommands, currentRequest, valueCommandsCallbacks, commandCallbacks))
 		{
+			bool accepted = false;
 			for (const auto &currentCallback : commandCallbacks)
 			{
 				if (is_registered(clientMutex, valueCommandsCallbacks, currentCallback) &&
 				    currentCallback.callback(currentRequest.elementNumber, currentRequest.ddi, currentRequest.processDataValue, currentCallback.parent))
 				{
+					accepted = true;
 					break;
 				}
 			}
 
-			//! @todo process PDACKs better
-			if (currentRequest.ackRequested)
+			if ((StateMachineState::Connected == currentState) && (currentRequest.ackRequested || !accepted))
 			{
-				LOCK_GUARD(Mutex, clientMutex);
-				if (StateMachineState::Connected == currentState)
-				{
-					transmitSuccessful = send_pdack(currentRequest.elementNumber, currentRequest.ddi, ProcessDataCommands::SetValueAndAcknowledge, 0);
-				}
+				const ProcessDataCommands command = currentRequest.ackRequested ? ProcessDataCommands::SetValueAndAcknowledge : ProcessDataCommands::Value;
+				send_or_queue_pdack(currentRequest.elementNumber, currentRequest.ddi, command, accepted ? 0 : get_value_error_codes(command, currentRequest));
 			}
 		}
 	}
@@ -1550,56 +1865,94 @@ namespace isobus
 		return retVal;
 	}
 
+	bool TaskControllerClient::replace_ddop(StateMachineState requiredState, DDOPUploadType uploadMode, std::shared_ptr<DeviceDescriptorObjectPool> pool, std::shared_ptr<std::vector<std::uint8_t>> vectorDDOP, const std::uint8_t *binaryDDOP, std::uint32_t binaryDDOPSize_bytes)
+	{
+		bool retVal = false;
+		LOCK_GUARD(Mutex, clientMutex);
+
+		if (requiredState == currentState)
+		{
+			assert((nullptr != pool) || (nullptr != vectorDDOP) || ((nullptr != binaryDDOP) && (0 != binaryDDOPSize_bytes))); // Client will not work without a DDOP.
+			ddopUploadMode = uploadMode;
+			clientDDOP.swap(pool); // The old pools are released by the caller, after the lock
+			userSuppliedVectorDDOP.swap(vectorDDOP);
+			userSuppliedBinaryDDOP = binaryDDOP;
+			userSuppliedBinaryDDOPSize_bytes = binaryDDOPSize_bytes;
+			ddopReplaced = true;
+
+			if (StateMachineState::Connected == requiredState)
+			{
+				shouldReuploadAfterDDOPDeletion = true;
+				stateChangedByApplication = true;
+				change_state(StateMachineState::DeactivateObjectPool);
+				clear_queues();
+			}
+			retVal = true;
+		}
+		return retVal;
+	}
+
 	void TaskControllerClient::process_queued_threshold_commands()
 	{
+		// This runs on every update, and most clients have no measurements to dispatch.
+		if (measurementTimeIntervalCommands.empty() &&
+		    measurementMaximumThresholdCommands.empty() &&
+		    measurementMinimumThresholdCommands.empty() &&
+		    measurementOnChangeThresholdCommands.empty())
+		{
+			return;
+		}
+
 		std::vector<RequestValueCommandCallbackInfo> callbacks;
 		{
 			LOCK_GUARD(Mutex, clientMutex);
-			// This runs on every update, and most clients have no measurements to dispatch.
-			// Returning under the lock leaves a measurement added after this check for the next update.
-			if (measurementTimeIntervalCommands.empty() &&
-			    measurementMaximumThresholdCommands.empty() &&
-			    measurementMinimumThresholdCommands.empty() &&
-			    measurementOnChangeThresholdCommands.empty())
-			{
-				return;
-			}
 			callbacks = requestValueCallbacks;
 		}
 
-		// A callback can restart the client, which clears these lists under the loop, so each answer checks the state under the lock it is sent with and stops there.
+		// A callback can end the connection, also when it returns no value. The measurements then belong to the old one, so the walk stops.
 		for (auto &measurementTimeCommand : measurementTimeIntervalCommands)
 		{
-			std::int32_t newValue = 0;
-			if (SystemTiming::time_expired_ms(static_cast<std::uint32_t>(measurementTimeCommand.lastValue), static_cast<std::uint32_t>(measurementTimeCommand.processDataValue)) &&
-			    request_value(callbacks, measurementTimeCommand.elementNumber, measurementTimeCommand.ddi, newValue))
+			if (measurementTimeCommand.initialValuePending ||
+			    SystemTiming::time_expired_ms(static_cast<std::uint32_t>(measurementTimeCommand.lastValue), static_cast<std::uint32_t>(measurementTimeCommand.processDataValue)))
 			{
-				LOCK_GUARD(Mutex, clientMutex);
+				std::int32_t newValue = 0;
+				const bool hasValue = request_value(callbacks, measurementTimeCommand.elementNumber, measurementTimeCommand.ddi, newValue);
+
 				if (StateMachineState::Connected != currentState)
 				{
 					return;
 				}
-				if (send_value_command(measurementTimeCommand.elementNumber, measurementTimeCommand.ddi, newValue))
+				if (hasValue && send_value_command(measurementTimeCommand.elementNumber, measurementTimeCommand.ddi, newValue))
 				{
 					// On a fixed grid, so the period does not grow by the latency of each update() call.
-					// A lastValue of zero means the command has not been sent yet, so the grid starts now.
+					// A lastValue of zero or a pending first value means the command has not been sent yet, so the grid starts now.
 					const auto lastDue_ms = static_cast<std::uint32_t>(measurementTimeCommand.lastValue);
-					const std::uint32_t nextPeriodStart_ms = (0 != lastDue_ms) ? SystemTiming::get_next_period_start_ms(lastDue_ms, static_cast<std::uint32_t>(measurementTimeCommand.processDataValue)) : SystemTiming::get_timestamp_ms();
+					const std::uint32_t nextPeriodStart_ms = ((0 != lastDue_ms) && !measurementTimeCommand.initialValuePending) ? SystemTiming::get_next_period_start_ms(lastDue_ms, static_cast<std::uint32_t>(measurementTimeCommand.processDataValue)) : SystemTiming::get_timestamp_ms();
 					measurementTimeCommand.lastValue = static_cast<std::int32_t>(nextPeriodStart_ms);
+					measurementTimeCommand.initialValuePending = false;
 				}
 			}
 		}
 		for (auto &measurementMaxCommand : measurementMaximumThresholdCommands)
 		{
 			std::int32_t newValue = 0;
-			if (request_value(callbacks, measurementMaxCommand.elementNumber, measurementMaxCommand.ddi, newValue))
+			const bool hasValue = request_value(callbacks, measurementMaxCommand.elementNumber, measurementMaxCommand.ddi, newValue);
+
+			if (StateMachineState::Connected != currentState)
 			{
-				LOCK_GUARD(Mutex, clientMutex);
-				if (StateMachineState::Connected != currentState)
+				return;
+			}
+			if (hasValue)
+			{
+				if (measurementMaxCommand.initialValuePending)
 				{
-					return;
+					if (send_value_command(measurementMaxCommand.elementNumber, measurementMaxCommand.ddi, newValue))
+					{
+						measurementMaxCommand.initialValuePending = false;
+						measurementMaxCommand.thresholdPassed = (newValue < measurementMaxCommand.processDataValue);
+					}
 				}
-				if (!measurementMaxCommand.thresholdPassed)
+				else if (!measurementMaxCommand.thresholdPassed)
 				{
 					if ((newValue < measurementMaxCommand.processDataValue) &&
 					    (send_value_command(measurementMaxCommand.elementNumber, measurementMaxCommand.ddi, newValue)))
@@ -1616,14 +1969,23 @@ namespace isobus
 		for (auto &measurementMinCommand : measurementMinimumThresholdCommands)
 		{
 			std::int32_t newValue = 0;
-			if (request_value(callbacks, measurementMinCommand.elementNumber, measurementMinCommand.ddi, newValue))
+			const bool hasValue = request_value(callbacks, measurementMinCommand.elementNumber, measurementMinCommand.ddi, newValue);
+
+			if (StateMachineState::Connected != currentState)
 			{
-				LOCK_GUARD(Mutex, clientMutex);
-				if (StateMachineState::Connected != currentState)
+				return;
+			}
+			if (hasValue)
+			{
+				if (measurementMinCommand.initialValuePending)
 				{
-					return;
+					if (send_value_command(measurementMinCommand.elementNumber, measurementMinCommand.ddi, newValue))
+					{
+						measurementMinCommand.initialValuePending = false;
+						measurementMinCommand.thresholdPassed = (newValue > measurementMinCommand.processDataValue);
+					}
 				}
-				if (!measurementMinCommand.thresholdPassed)
+				else if (!measurementMinCommand.thresholdPassed)
 				{
 					if ((newValue > measurementMinCommand.processDataValue) &&
 					    (send_value_command(measurementMinCommand.elementNumber, measurementMinCommand.ddi, newValue)))
@@ -1640,22 +2002,54 @@ namespace isobus
 		for (auto &measurementChangeCommand : measurementOnChangeThresholdCommands)
 		{
 			std::int32_t newValue = 0;
-			if (request_value(callbacks, measurementChangeCommand.elementNumber, measurementChangeCommand.ddi, newValue))
+			const bool hasValue = request_value(callbacks, measurementChangeCommand.elementNumber, measurementChangeCommand.ddi, newValue);
+
+			if (StateMachineState::Connected != currentState)
 			{
-				LOCK_GUARD(Mutex, clientMutex);
-				if (StateMachineState::Connected != currentState)
-				{
-					return;
-				}
+				return;
+			}
+			if (hasValue)
+			{
 				const std::int64_t distance = std::abs(static_cast<std::int64_t>(newValue) - measurementChangeCommand.lastValue);
 
-				if ((newValue != measurementChangeCommand.lastValue) &&
-				    (distance >= measurementChangeCommand.processDataValue) &&
+				if ((measurementChangeCommand.initialValuePending ||
+				     ((newValue != measurementChangeCommand.lastValue) && (distance >= measurementChangeCommand.processDataValue))) &&
 				    (send_value_command(measurementChangeCommand.elementNumber, measurementChangeCommand.ddi, newValue)))
 				{
 					measurementChangeCommand.lastValue = newValue;
+					measurementChangeCommand.initialValuePending = false;
 				}
 			}
+		}
+	}
+
+	void TaskControllerClient::process_rx_messages()
+	{
+		const std::uint32_t run = runNumber;
+		std::deque<QueuedMessage> rxMessages;
+		std::uint32_t droppedMessages = 0;
+		{
+			LOCK_GUARD(Mutex, rxMessageQueueMutex);
+			rxMessages.swap(rxMessageQueue);
+			rxMessageQueueSize_bytes = 0;
+			droppedMessages = droppedRxMessageCount;
+			droppedRxMessageCount = 0;
+		}
+
+		if (0 != droppedMessages)
+		{
+			LOG_WARNING("[TC]: Dropped %u received messages, as the queue was full", droppedMessages);
+		}
+
+		for (const auto &entry : rxMessages)
+		{
+			// The rest was meant for the connection or the run that has just ended
+			if (stateChangedByApplication || (run != runNumber))
+			{
+				break;
+			}
+			rxMessageArrivalTimestamp_ms = entry.arrivalTimestamp_ms;
+			process_rx_message(entry.message, this);
 		}
 	}
 
@@ -1666,15 +2060,6 @@ namespace isobus
 		    (nullptr != message.get_source_control_function()))
 		{
 			auto parentTC = static_cast<TaskControllerClient *>(parentPointer);
-
-			// The partner's callbacks get destination-specific messages sent to any internal control function,
-			// so ignore those meant for another one. Broadcasts have no destination and still reach every client.
-			const auto destination = message.get_destination_control_function();
-			if ((nullptr != destination) && (destination != parentTC->myControlFunction))
-			{
-				return;
-			}
-
 			const std::uint32_t run = parentTC->runNumber; // An error found below stops this run only (request_termination())
 			auto &clientMutex = parentTC->clientMutex;
 			(void)clientMutex;
@@ -1875,7 +2260,13 @@ namespace isobus
 										else
 										{
 											LOG_ERROR("[TC]: Server states that there is not enough memory available for our DDOP. Client will terminate.");
+											parentTC->set_state(StateMachineState::Disconnected);
 											parentTC->request_termination(run);
+
+											ObjectPoolUploadResult result;
+											result.outcome = ObjectPoolUploadResult::Outcome::NotEnoughMemory;
+											result.errorCodes = messageData[1];
+											parentTC->objectPoolUploadResultEventDispatcher.call(result);
 										}
 									}
 									else
@@ -1893,18 +2284,24 @@ namespace isobus
 										{
 											LOG_INFO("[TC]: DDOP Activated without error.");
 											parentTC->set_state(StateMachineState::Connected);
+											parentTC->objectPoolUploadResultEventDispatcher.call(ObjectPoolUploadResult());
 										}
 										else
 										{
+											ObjectPoolUploadResult result;
+											result.outcome = ObjectPoolUploadResult::Outcome::ActivationRefused;
+											result.errorCodes = messageData[1];
+											result.objectPoolErrorCodes = messageData[6];
+											result.parentObjectID = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[2]) | static_cast<std::uint16_t>(messageData[3] << 8));
+											result.faultyObjectID = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[4]) | static_cast<std::uint16_t>(messageData[5] << 8));
+
 											LOG_ERROR("[TC]: DDOP was not activated.");
 											if (0x01 & messageData[1])
 											{
 												LOG_ERROR("[TC]: There are errors in the DDOP. Faulting parent ID: " +
-												          isobus::to_string(static_cast<int>(static_cast<std::uint16_t>(messageData[2]) |
-												                                             static_cast<std::uint16_t>(messageData[3] << 8))) +
+												          isobus::to_string(static_cast<int>(result.parentObjectID)) +
 												          " Faulting object: " +
-												          isobus::to_string(static_cast<int>(static_cast<std::uint16_t>(messageData[4]) |
-												                                             static_cast<std::uint16_t>(messageData[5] << 8))));
+												          isobus::to_string(static_cast<int>(result.faultyObjectID)));
 												if (0x01 & messageData[6])
 												{
 													LOG_ERROR("[TC]: Method or attribute not supported by the TC");
@@ -1945,6 +2342,7 @@ namespace isobus
 											parentTC->set_state(StateMachineState::Disconnected);
 											LOG_ERROR("[TC]: Client terminated.");
 											parentTC->request_termination(run);
+											parentTC->objectPoolUploadResultEventDispatcher.call(result);
 										}
 									}
 									else if (StateMachineState::WaitForObjectPoolDeactivateResponse == parentTC->get_state())
@@ -2002,7 +2400,13 @@ namespace isobus
 												LOG_ERROR("[TC]: DDOP upload completed but TC had some unknown error.");
 											}
 											LOG_ERROR("[TC]: Client terminated.");
+											parentTC->set_state(StateMachineState::Disconnected);
 											parentTC->request_termination(run);
+
+											ObjectPoolUploadResult result;
+											result.outcome = ObjectPoolUploadResult::Outcome::TransferRefused;
+											result.errorCodes = messageData[1];
+											parentTC->objectPoolUploadResultEventDispatcher.call(result);
 										}
 									}
 									else
@@ -2023,19 +2427,21 @@ namespace isobus
 
 						case ProcessDataCommands::StatusMessage:
 						{
-							if (parentTC->partnerControlFunction->get_NAME() == message.get_source_control_function()->get_NAME())
+							// Many values in the status message were undefined in version 2 and before, so the
+							// standard explicitly tells us to ignore those attributes. The only things that really
+							// matter are that we got the mesesage, and bytes 5, 6 and 7.
+							if (0 != ((parentTC->tcStatusBitfield ^ messageData[4]) & TASK_TOTALS_ACTIVE_BIT))
 							{
-								// Many values in the status message were undefined in version 2 and before, so the
-								// standard explicitly tells us to ignore those attributes. The only things that really
-								// matter are that we got the mesesage, and bytes 5, 6 and 7.
-								parentTC->tcStatusBitfield = messageData[4];
-								parentTC->sourceAddressOfCommandBeingExecuted = messageData[5];
-								parentTC->commandBeingExecuted = messageData[6];
-								parentTC->serverStatusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-								if (StateMachineState::WaitForServerStatusMessage == parentTC->currentState)
-								{
-									parentTC->set_state(StateMachineState::SendWorkingSetMaster);
-								}
+								parentTC->clear_measurements();
+								parentTC->shouldProcessAllDefaultProcessDataRequests = false;
+							}
+							parentTC->tcStatusBitfield = messageData[4];
+							parentTC->sourceAddressOfCommandBeingExecuted = messageData[5];
+							parentTC->commandBeingExecuted = messageData[6];
+							parentTC->serverStatusMessageTimestamp_ms = parentTC->rxMessageArrivalTimestamp_ms;
+							if (StateMachineState::WaitForServerStatusMessage == parentTC->currentState)
+							{
+								parentTC->set_state(StateMachineState::SendWorkingSetMaster);
 							}
 						}
 						break;
@@ -2048,10 +2454,9 @@ namespace isobus
 
 						case ProcessDataCommands::RequestValue:
 						{
-							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
+							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false, false };
 
-							requestData.ackRequested = false;
+							requestData.ackRequested = true;
 							requestData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
 							requestData.ddi = static_cast<std::uint16_t>(messageData[2]) |
 							  (static_cast<std::uint16_t>(messageData[3]) << 8);
@@ -2059,8 +2464,6 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->queuedValueRequests.push_back(requestData);
-
 							// Handle requests for default process data specially. Ask the app for all the defaults and send a response.
 							if (static_cast<std::uint16_t>(DataDescriptionIndex::RequestDefaultProcessData) == requestData.ddi)
 							{
@@ -2073,15 +2476,20 @@ namespace isobus
 								else
 								{
 									LOG_WARNING("[TC]: Server requested default process data from an illegal element.");
+									parentTC->refuse_default_process_data_request(requestData.elementNumber);
 								}
+							}
+							else
+							{
+								LOCK_GUARD(Mutex, clientMutex);
+								parentTC->queuedValueRequests.push_back(requestData);
 							}
 						}
 						break;
 
 						case ProcessDataCommands::Value:
 						{
-							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
+							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false, false };
 
 							requestData.ackRequested = false;
 							requestData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
@@ -2091,14 +2499,16 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->queuedValueCommands.push_back(requestData);
+							{
+								LOCK_GUARD(Mutex, clientMutex);
+								parentTC->queuedValueCommands.push_back(requestData);
+							}
 						}
 						break;
 
 						case ProcessDataCommands::SetValueAndAcknowledge:
 						{
-							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
+							ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false, false };
 
 							requestData.ackRequested = true;
 							requestData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
@@ -2108,79 +2518,21 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->queuedValueCommands.push_back(requestData);
+							{
+								LOCK_GUARD(Mutex, clientMutex);
+								parentTC->queuedValueCommands.push_back(requestData);
+							}
 						}
 						break;
 
 						case ProcessDataCommands::MeasurementTimeInterval:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							commandData.lastValue = static_cast<std::int32_t>(SystemTiming::get_timestamp_ms());
-							parentTC->add_measurement_time_interval(commandData);
-						}
-						break;
-
-						case ProcessDataCommands::MeasurementMaximumWithinThreshold:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_maximum_threshold(commandData);
-						}
-						break;
-
+						case ProcessDataCommands::MeasurementDistanceInterval:
 						case ProcessDataCommands::MeasurementMinimumWithinThreshold:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_minimum_threshold(commandData);
-						}
-						break;
-
+						case ProcessDataCommands::MeasurementMaximumWithinThreshold:
 						case ProcessDataCommands::MeasurementChangeThreshold:
 						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
-
-							commandData.elementNumber = (static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
-							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
-							  (static_cast<std::uint16_t>(messageData[3]) << 8);
-							commandData.processDataValue = (static_cast<std::int32_t>(messageData[4]) |
-							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
-							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
-							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_change_threshold(commandData);
-						}
-						break;
-
-						case ProcessDataCommands::MeasurementDistanceInterval:
-						{
-							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false };
-							LOCK_GUARD(Mutex, clientMutex);
+							const auto command = static_cast<ProcessDataCommands>(messageData[0] & 0x0F);
+							ProcessDataCallbackInfo commandData = { 0, 0, 0, 0, false, false, false };
 
 							commandData.elementNumber = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
 							commandData.ddi = static_cast<std::uint16_t>(messageData[2]) |
@@ -2189,7 +2541,23 @@ namespace isobus
 							                                (static_cast<std::int32_t>(messageData[5]) << 8) |
 							                                (static_cast<std::int32_t>(messageData[6]) << 16) |
 							                                (static_cast<std::int32_t>(messageData[7]) << 24));
-							parentTC->add_measurement_distance_interval(commandData);
+							parentTC->process_measurement_command(command, commandData);
+						}
+						break;
+
+						case ProcessDataCommands::PeerControlAssignment:
+						case ProcessDataCommands::Reserved1:
+						case ProcessDataCommands::Reserved2:
+						{
+							const auto command = static_cast<ProcessDataCommands>(messageData[0] & 0x0F);
+							const auto elementNumber = static_cast<std::uint16_t>(static_cast<std::uint16_t>(messageData[0] >> 4) | (static_cast<std::uint16_t>(messageData[1]) << 4));
+							const auto ddi = static_cast<std::uint16_t>(messageData[2] | (static_cast<std::uint16_t>(messageData[3]) << 8));
+							const bool answeredByApplication = (ProcessDataCommands::PeerControlAssignment == command) && parentTC->get_supports_peer_control_assignment();
+
+							if (parentTC->get_is_connected() && !answeredByApplication)
+							{
+								parentTC->send_or_queue_pdack(elementNumber, ddi, command, static_cast<std::uint8_t>(ProcessDataErrorCodes::CommandNotSupported));
+							}
 						}
 						break;
 
@@ -2219,6 +2587,47 @@ namespace isobus
 		}
 	}
 
+	void TaskControllerClient::store_rx_message(const CANMessage &message, void *parentPointer)
+	{
+		if (nullptr != parentPointer)
+		{
+			auto parentTC = static_cast<TaskControllerClient *>(parentPointer);
+
+			// The partner's callbacks get destination-specific messages sent to any internal control function,
+			// so ignore those meant for another one. Broadcasts have no destination and still reach every client,
+			// but another ECU can send those too, and only the TC's count.
+			const auto destination = message.get_destination_control_function();
+			if ((message.get_source_control_function() != parentTC->partnerControlFunction) ||
+			    ((nullptr != destination) && (destination != parentTC->myControlFunction)))
+			{
+				return;
+			}
+
+			QueuedMessage queuedMessage = { message, SystemTiming::get_timestamp_ms() };
+			Mutex &queueMutex = parentTC->rxMessageQueueMutex;
+			(void)queueMutex;
+			LOCK_GUARD(Mutex, queueMutex);
+
+			if (parentTC->rxMessageQueueSize_bytes < parentTC->maxRxMessageQueueSize_bytes)
+			{
+				parentTC->rxMessageQueue.push_back(std::move(queuedMessage));
+				parentTC->rxMessageQueueSize_bytes += static_cast<std::uint32_t>(sizeof(QueuedMessage)) + message.get_data_length();
+			}
+			else
+			{
+				parentTC->droppedRxMessageCount++;
+			}
+		}
+	}
+
+	void TaskControllerClient::discard_rx_messages()
+	{
+		std::deque<QueuedMessage> rxMessages; // Released after the lock
+		LOCK_GUARD(Mutex, rxMessageQueueMutex);
+		rxMessages.swap(rxMessageQueue);
+		rxMessageQueueSize_bytes = 0;
+	}
+
 	bool TaskControllerClient::process_internal_object_pool_upload_callback(std::uint32_t,
 	                                                                        std::uint32_t bytesOffset,
 	                                                                        std::uint32_t numberOfBytesNeeded,
@@ -2234,24 +2643,30 @@ namespace isobus
 		assert(nullptr != chunkBuffer);
 		assert(0 != numberOfBytesNeeded);
 
-		const CANDataSpan binaryDDOP = parentTCClient->get_binary_ddop();
-
-		if ((static_cast<std::uint64_t>(bytesOffset) + numberOfBytesNeeded) <= (binaryDDOP.size() + 1))
 		{
-			retVal = true;
-			if (0 == bytesOffset)
+			Mutex &clientMutex = parentTCClient->clientMutex;
+			(void)clientMutex;
+			LOCK_GUARD(Mutex, clientMutex);
+			const CANDataSpan binaryDDOP = parentTCClient->get_binary_ddop();
+
+			if ((static_cast<std::uint64_t>(bytesOffset) + numberOfBytesNeeded) <= (binaryDDOP.size() + 1))
 			{
-				chunkBuffer[0] = static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) |
-				  (static_cast<std::uint8_t>(DeviceDescriptorCommands::ObjectPoolTransfer) << 4);
-				memcpy(&chunkBuffer[1], binaryDDOP.begin(), numberOfBytesNeeded - 1);
-			}
-			else
-			{
-				// Subtract off 1 to account for the mux in the first byte of the message
-				memcpy(chunkBuffer, binaryDDOP.begin() + (bytesOffset - 1), numberOfBytesNeeded);
+				retVal = true;
+				if (0 == bytesOffset)
+				{
+					chunkBuffer[0] = static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) |
+					  (static_cast<std::uint8_t>(DeviceDescriptorCommands::ObjectPoolTransfer) << 4);
+					memcpy(&chunkBuffer[1], binaryDDOP.begin(), numberOfBytesNeeded - 1);
+				}
+				else
+				{
+					// Subtract off 1 to account for the mux in the first byte of the message
+					memcpy(chunkBuffer, binaryDDOP.begin() + (bytesOffset - 1), numberOfBytesNeeded);
+				}
 			}
 		}
-		else
+
+		if (!retVal)
 		{
 			LOG_ERROR("[TC]: DDOP internal data callback received out of range request.");
 		}
@@ -2271,17 +2686,22 @@ namespace isobus
 		{
 			auto parent = reinterpret_cast<TaskControllerClient *>(parentPointer);
 
-			if (StateMachineState::WaitForDDOPTransfer == parent->get_state())
+			bool uploadFailed = false;
 			{
-				if (successful)
+				Mutex &clientMutex = parent->clientMutex;
+				(void)clientMutex;
+				LOCK_GUARD(Mutex, clientMutex);
+
+				if (StateMachineState::WaitForDDOPTransfer == parent->get_state())
 				{
-					parent->set_state(StateMachineState::WaitForObjectPoolTransferResponse);
+					parent->change_state(successful ? StateMachineState::WaitForObjectPoolTransferResponse : StateMachineState::Disconnected);
+					uploadFailed = !successful;
 				}
-				else
-				{
-					LOG_ERROR("[TC]: DDOP upload did not complete. Resetting.");
-					parent->set_state(StateMachineState::Disconnected);
-				}
+			}
+
+			if (uploadFailed)
+			{
+				LOG_ERROR("[TC]: DDOP upload did not complete. Resetting.");
 			}
 		}
 	}
@@ -2337,7 +2757,7 @@ namespace isobus
 
 	bool TaskControllerClient::send_pdack(std::uint16_t elementNumber, std::uint16_t ddi, ProcessDataCommands command, std::uint8_t errorCodes) const
 	{
-		const std::uint8_t acknowledgedCommand = (serverVersion >= static_cast<std::uint8_t>(Version::SecondPublishedEdition)) ? static_cast<std::uint8_t>(0xF0 | static_cast<std::uint8_t>(command)) : 0xFF;
+		const std::uint8_t acknowledgedCommand = (get_connection_version() >= static_cast<std::uint8_t>(Version::SecondPublishedEdition)) ? static_cast<std::uint8_t>(0xF0 | static_cast<std::uint8_t>(command)) : 0xFF;
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(static_cast<std::uint8_t>(ProcessDataCommands::ProcessDataAcknowledge) |
 			                                                                                   static_cast<std::uint8_t>(elementNumber & 0x0F) << 4),
 			                                                         static_cast<std::uint8_t>(elementNumber >> 4),
@@ -2362,7 +2782,7 @@ namespace isobus
 
 	bool TaskControllerClient::send_request_object_pool_transfer() const
 	{
-		const std::size_t binaryPoolSize = get_binary_ddop().size();
+		const std::uint32_t binaryPoolSize = get_binary_ddop_size();
 
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { static_cast<std::uint8_t>(ProcessDataCommands::DeviceDescriptor) |
 			                                                           (static_cast<std::uint8_t>(DeviceDescriptorCommands::RequestObjectPoolTransfer) << 4),
@@ -2391,7 +2811,7 @@ namespace isobus
 	bool TaskControllerClient::send_request_version_response() const
 	{
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = { (static_cast<std::uint8_t>(TechnicalDataMessageCommands::ParameterVersion) << 4),
-			                                                         static_cast<std::uint8_t>(Version::SecondPublishedEdition),
+			                                                         get_ddop_version(),
 			                                                         0xFF, // Must be 0xFF when a client sends it (boot time)
 			                                                         static_cast<std::uint8_t>(static_cast<std::uint8_t>(supportsDocumentation) |
 			                                                                                   (static_cast<std::uint8_t>(supportsTCGEOWithoutPositionBasedControl) << 1) |
@@ -2416,7 +2836,7 @@ namespace isobus
 			                                                         0xFF, // Element number N/A
 			                                                         0xFF, // DDI N/A
 			                                                         0xFF, // DDI N/A
-			                                                         static_cast<std::uint8_t>(tcStatusBitfield & 0x01), // Actual TC or DL status
+			                                                         static_cast<std::uint8_t>(tcStatusBitfield & TASK_TOTALS_ACTIVE_BIT), // Actual TC or DL status
 			                                                         0x00, // Reserved (0)
 			                                                         0x00, // Reserved (0)
 			                                                         0x00 }; // Reserved (0)
@@ -2481,7 +2901,7 @@ namespace isobus
 		supportsImplementSectionControl = reportToTCSupportsImplementSectionControl;
 	}
 
-	void TaskControllerClient::set_state(StateMachineState newState)
+	void TaskControllerClient::change_state(StateMachineState newState)
 	{
 		if (newState != currentState)
 		{
@@ -2495,8 +2915,18 @@ namespace isobus
 		}
 	}
 
+	void TaskControllerClient::set_state(StateMachineState newState)
+	{
+		LOCK_GUARD(Mutex, clientMutex);
+		if (!stateChangedByApplication)
+		{
+			change_state(newState);
+		}
+	}
+
 	void TaskControllerClient::set_state(StateMachineState newState, std::uint32_t timestamp)
 	{
+		LOCK_GUARD(Mutex, clientMutex);
 		stateMachineTimestamp_ms = timestamp;
 		currentState = newState;
 	}
@@ -2568,16 +2998,17 @@ namespace isobus
 	{
 		Version retVal = Version::Unknown;
 
-		if (serverVersion <= static_cast<std::uint8_t>(Version::SecondPublishedEdition))
+		const std::uint8_t version = serverVersion;
+		if (version <= static_cast<std::uint8_t>(Version::SecondPublishedEdition))
 		{
-			retVal = static_cast<Version>(serverVersion);
+			retVal = static_cast<Version>(version);
 		}
 		return retVal;
 	}
 
 	void TaskControllerClient::on_value_changed_trigger(std::uint16_t elementNumber, std::uint16_t DDI)
 	{
-		ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false };
+		ProcessDataCallbackInfo requestData = { 0, 0, 0, 0, false, false, false };
 		LOCK_GUARD(Mutex, clientMutex);
 
 		requestData.ackRequested = false;

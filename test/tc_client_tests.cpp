@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <functional>
 #include <limits>
 #include <thread>
 
@@ -124,6 +127,11 @@ public:
 	bool test_wrapper_get_termination_requested() const
 	{
 		return TaskControllerClient::get_termination_requested();
+	}
+
+	void test_wrapper_process_rx_messages()
+	{
+		TaskControllerClient::process_rx_messages();
 	}
 
 	static const std::uint8_t testBinaryDDOP[];
@@ -616,6 +624,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF; // Reserved
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendWorkingSetMaster);
 
@@ -665,6 +674,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 
 	// Test the values parsed in this state machine state
 	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForRequestVersionFromServer, interfaceUnderTest.test_wrapper_get_state());
@@ -701,6 +711,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0x00; // PGN
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Disconnected);
 
 	// Test send structure request state
@@ -732,6 +743,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF; // Reserved
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendRequestTransferObjectPool);
 
 	// Test send activate object pool state
@@ -770,6 +782,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF; // Reserved
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendRequestVersionResponse);
 	// Test strange technical command doesn't change the state
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForRequestVersionFromServer);
@@ -786,6 +799,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF; // Reserved
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::WaitForRequestVersionFromServer);
 
 	// Test WaitForStructureLabelResponse State
@@ -803,6 +817,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF; // No Label
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendRequestTransferObjectPool);
 
 	// Need a DDOP to test some states...
@@ -815,6 +830,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	ASSERT_EQ(true, testDDOP->add_device("AgIsoStack++ UnitTest", "1.0.0", "123", "I++1.0", { 0x01 }, std::vector<std::uint8_t>(), 0));
 	ASSERT_EQ(true, testDDOP->add_device_element("Device", 0, 0, task_controller_object::DeviceElementObject::Type::Device, 1));
 	interfaceUnderTest.configure(testDDOP, 6, 64, 32, false, false, false, false, false);
+	interfaceUnderTest.update();
 
 	// Now try it with a valid structure label
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStructureLabelResponse);
@@ -831,6 +847,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendDeleteObjectPool);
 
 	// Now try it with a matching structure label
@@ -849,6 +866,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = ' ';
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::RequestLocalizationLabel);
 
 	// Test structure label with binary DDOP
@@ -871,6 +889,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = ' ';
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::RequestLocalizationLabel);
 
 	// Test Begin transfer DDOP state with the binary DDOP
@@ -879,12 +898,18 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	EXPECT_NO_THROW(interfaceUnderTest.update());
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::WaitForDDOPTransfer);
 
+	// The TC aborts the upload. Left open, it would outlive this client.
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x1CC883F7, { 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0x00, 0xCB, 0x00 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Disconnected);
+
 	// Pretend we got connected, and simulate replacing the DDOP. Should leave the connected state to
 	// process the DDOP again.
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
 	interfaceUnderTest.reupload_device_descriptor_object_pool(DerivedTestTCClient::testBinaryDDOP, sizeof(DerivedTestTCClient::testBinaryDDOP));
 	EXPECT_NE(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
+	interfaceUnderTest.update();
 
 	// And one more time for a vector
 	auto testVectorDDOP = std::make_shared<std::vector<std::uint8_t>>(DerivedTestTCClient::testBinaryDDOP, DerivedTestTCClient::testBinaryDDOP + sizeof(DerivedTestTCClient::testBinaryDDOP));
@@ -892,12 +917,14 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
 	interfaceUnderTest.reupload_device_descriptor_object_pool(testVectorDDOP);
 	EXPECT_NE(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
+	interfaceUnderTest.update();
 
 	// Test the same conditions with a binary DDOP
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
 	interfaceUnderTest.reupload_device_descriptor_object_pool(testDDOP);
 	EXPECT_NE(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
+	interfaceUnderTest.update();
 
 	// Cleanup
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
@@ -928,6 +955,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = ' ';
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::RequestLocalizationLabel);
 	// Cleanup
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
@@ -951,6 +979,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendRequestTransferObjectPool);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForLocalizationLabelResponse);
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::WaitForLocalizationLabelResponse);
@@ -968,6 +997,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendDeleteObjectPool);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForLocalizationLabelResponse);
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::WaitForLocalizationLabelResponse);
@@ -986,6 +1016,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendObjectPoolActivate);
 
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForDDOPTransfer);
@@ -1021,6 +1052,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendObjectPoolActivate);
 
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolTransferResponse);
@@ -1031,6 +1063,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[1] = 0x01; // Ran out of memory!
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_NE(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::SendObjectPoolActivate);
 	interfaceUnderTest.initialize(false); // Fix the interface after terminate was called
 
@@ -1043,6 +1076,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[1] = 0x00;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::BeginTransferDDOP);
 
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForRequestTransferObjectPoolResponse);
@@ -1053,6 +1087,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[1] = 0x01; // Not enough memory!
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_NE(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::BeginTransferDDOP);
 	interfaceUnderTest.initialize(false); // Fix the interface after terminate was called
 
@@ -1078,6 +1113,11 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::BeginTransferDDOP);
 	interfaceUnderTest.update();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::WaitForDDOPTransfer);
+
+	// The TC aborts this upload too
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(0x1CEC83F7, { 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0x00, 0xCB, 0x00 }));
+	CANNetworkManager::CANNetwork.update();
+	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Disconnected);
 
 	// Switch to a trash DDOP
 	auto testJunkDDOP = std::make_shared<DeviceDescriptorObjectPool>();
@@ -1112,6 +1152,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
@@ -1128,6 +1169,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	testFrame.data[7] = 0xFF;
 	CANNetworkManager::CANNetwork.process_receive_can_message_frame(testFrame);
 	CANNetworkManager::CANNetwork.update();
+	interfaceUnderTest.test_wrapper_process_rx_messages();
 	EXPECT_NE(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Connected);
 
 	// Test version request state
@@ -1139,6 +1181,7 @@ TEST_F(TaskControllerClientTest, StateMachineTests)
 	// Test resetting the state machine
 	interfaceUnderTest.restart();
 	EXPECT_EQ(interfaceUnderTest.test_wrapper_get_state(), TaskControllerClient::StateMachineState::Disconnected);
+	interfaceUnderTest.update();
 
 	//! @Todo Add other states
 
@@ -1528,8 +1571,9 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 	ASSERT_TRUE(serverTC.get_queue_empty());
 	// End boilerplate **********************************
 
-	auto blankDDOP = std::make_shared<DeviceDescriptorObjectPool>();
-	interfaceUnderTest.configure(blankDDOP, 1, 32, 32, true, false, true, false, true);
+	// Supplied bytes are not checked, a pool object refuses measurements of elements it does not have
+	auto suppliedBytes = std::make_shared<std::vector<std::uint8_t>>(DerivedTestTCClient::testBinaryDDOP, DerivedTestTCClient::testBinaryDDOP + sizeof(DerivedTestTCClient::testBinaryDDOP));
+	interfaceUnderTest.configure(suppliedBytes, 1, 32, 32, true, false, true, false, true);
 	interfaceUnderTest.add_request_value_callback(request_value_command_callback, nullptr);
 	interfaceUnderTest.add_value_command_callback(value_command_callback, nullptr);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
@@ -1711,6 +1755,7 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 	// Toggle states to clear the commands list
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::SendStatusMessage); // Arbitrary
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected); // Clear commands
+	interfaceUnderTest.update();
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected); // Arbitrary
 	valueRequested = false;
 	requestedDDI = 0;
@@ -1735,6 +1780,7 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 
 	// Toggle states to clear the commands list
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected); // Clear commands
+	interfaceUnderTest.update();
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected); // Arbitrary
 	valueRequested = false;
 	requestedDDI = 0;
@@ -1759,6 +1805,7 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 
 	// Toggle states to clear the commands list
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected); // Clear commands
+	interfaceUnderTest.update();
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected); // Arbitrary
 	valueRequested = false;
 	requestedDDI = 0;
@@ -1782,6 +1829,7 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 	EXPECT_EQ(requestedDDI, 0x3B19);
 
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected); // Clear commands
+	interfaceUnderTest.update();
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected); // Arbitrary
 	valueRequested = false;
 	requestedDDI = 0;
@@ -1825,6 +1873,7 @@ TEST_F(TaskControllerClientTest, CallbackTests)
 
 	// Reset
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected); // Clear commands
+	interfaceUnderTest.update();
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected); // Arbitrary
 	valueRequested = false;
 	requestedDDI = 0;
@@ -2132,7 +2181,8 @@ TEST_F(TaskControllerClientTest, DeclinedRequestValueIsIgnored)
 
 	DerivedTestTCClient interfaceUnderTest(TestPartnerTC, internalECU);
 	interfaceUnderTest.initialize(false);
-	interfaceUnderTest.configure(std::make_shared<DeviceDescriptorObjectPool>(), 1, 32, 32, true, false, true, false, true);
+	auto suppliedBytes = std::make_shared<std::vector<std::uint8_t>>(1, 0x00); // Not checked, unlike a pool object, which would refuse the measurement
+	interfaceUnderTest.configure(suppliedBytes, 1, 32, 32, true, false, true, false, true);
 	interfaceUnderTest.add_request_value_callback(write_value_and_decline, nullptr);
 	interfaceUnderTest.add_request_value_callback(record_value_and_accept, nullptr);
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
@@ -2198,7 +2248,8 @@ TEST_F(TaskControllerClientTest, NoAnswerIsSentAfterACallbackRestartsTheClient)
 
 	DerivedTestTCClient interfaceUnderTest(TestPartnerTC, internalECU);
 	interfaceUnderTest.initialize(false);
-	interfaceUnderTest.configure(std::make_shared<DeviceDescriptorObjectPool>(), 1, 32, 32, true, false, true, false, true);
+	auto suppliedBytes = std::make_shared<std::vector<std::uint8_t>>(1, 0x00); // Not checked, unlike a pool object, which would refuse the measurement
+	interfaceUnderTest.configure(suppliedBytes, 1, 32, 32, true, false, true, false, true);
 	interfaceUnderTest.add_request_value_callback(request_value_and_restart, &interfaceUnderTest);
 	interfaceUnderTest.add_value_command_callback(value_command_and_restart, &interfaceUnderTest);
 
@@ -2224,6 +2275,7 @@ TEST_F(TaskControllerClientTest, NoAnswerIsSentAfterACallbackRestartsTheClient)
 	interfaceUnderTest.update();
 	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, interfaceUnderTest.test_wrapper_get_state());
 	expect_no_answer_sent();
+	interfaceUnderTest.update();
 
 	// Set value and acknowledge for element 4, DDI 3
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
@@ -2232,6 +2284,7 @@ TEST_F(TaskControllerClientTest, NoAnswerIsSentAfterACallbackRestartsTheClient)
 	interfaceUnderTest.update();
 	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, interfaceUnderTest.test_wrapper_get_state());
 	expect_no_answer_sent();
+	interfaceUnderTest.update();
 
 	// Minimum threshold of 0 for element 4, DDI 3
 	interfaceUnderTest.test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
@@ -2240,6 +2293,7 @@ TEST_F(TaskControllerClientTest, NoAnswerIsSentAfterACallbackRestartsTheClient)
 	interfaceUnderTest.update();
 	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, interfaceUnderTest.test_wrapper_get_state());
 	expect_no_answer_sent();
+	interfaceUnderTest.update();
 
 	interfaceUnderTest.terminate();
 	CANHardwareInterface::stop();
@@ -2500,19 +2554,172 @@ protected:
 		AgIsoStackTestFixture::TearDown();
 	}
 
-	void receive(std::initializer_list<std::uint8_t> data)
+	struct MeasurementKind
+	{
+		std::uint8_t command;
+		std::int32_t start;
+		std::int32_t stop;
+	};
+
+	// Time interval, distance interval, minimum, maximum and change
+	static constexpr std::array<MeasurementKind, 5> MEASUREMENTS = { { { 0x04, 100, 0 },
+		                                                                 { 0x05, 10, 0 },
+		                                                                 { 0x06, -1000, std::numeric_limits<std::int32_t>::max() },
+		                                                                 { 0x07, 1000, -std::numeric_limits<std::int32_t>::max() },
+		                                                                 { 0x08, 1, 0 } } };
+	static constexpr std::array<std::uint8_t, 4> TC_VERSIONS = { 0, 2, 3, 4 }; // 0 is also what the client has until the TC reports its version
+	static constexpr std::array<std::uint8_t, 4> WALKED_MEASUREMENTS = { 0x04, 0x06, 0x07, 0x08 }; // Time interval, minimum, maximum and change
+
+	class CallbackLogger : public CANStackLogger
+	{
+	public:
+		void sink_CAN_stack_log(LoggingLevel, const std::string &text) override
+		{
+			onLog(text);
+		}
+
+		std::function<void(const std::string &)> onLog; ///< Called for every logged line
+	};
+
+	// Holds up the first thread that reads the time
+	class PausingTimeSource : public TimeSource
+	{
+	public:
+		std::uint32_t get_current_time_ms() const override
+		{
+			if (!paused.exchange(true))
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			return 100000;
+		}
+
+		std::uint64_t get_current_time_us() const override
+		{
+			return 100000000;
+		}
+
+		mutable std::atomic<bool> paused{ false };
+	};
+
+	void queue_message(std::initializer_list<std::uint8_t> data)
 	{
 		const std::uint32_t identifier = 0x18CB0000 | (static_cast<std::uint32_t>(CLIENT_ADDRESS) << 8) | TC_ADDRESS;
 		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(identifier, data));
 		CANNetworkManager::CANNetwork.update();
 	}
 
+	void receive(std::initializer_list<std::uint8_t> data)
+	{
+		queue_message(data);
+		client->test_wrapper_process_rx_messages();
+	}
+
+	void receive_command(std::uint8_t command, std::int32_t value, std::uint8_t element = 4, std::uint16_t ddi = 3)
+	{
+		const auto raw = static_cast<std::uint32_t>(value);
+		receive({ static_cast<std::uint8_t>(((element & 0x0F) << 4) | command),
+		          static_cast<std::uint8_t>(element >> 4),
+		          static_cast<std::uint8_t>(ddi),
+		          static_cast<std::uint8_t>(ddi >> 8),
+		          static_cast<std::uint8_t>(raw),
+		          static_cast<std::uint8_t>(raw >> 8),
+		          static_cast<std::uint8_t>(raw >> 16),
+		          static_cast<std::uint8_t>(raw >> 24) });
+	}
+
+	void receive_version(std::uint8_t version)
+	{
+		receive({ 0x10, version, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	}
+
+	void queue_status(std::uint8_t status = 0x01) // Task totals active
+	{
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, status, 0x00, 0x00, 0xFF }));
+		CANNetworkManager::CANNetwork.update();
+	}
+
+	void queue_nack()
+	{
+		const std::uint32_t identifier = 0x18E80000 | (static_cast<std::uint32_t>(CLIENT_ADDRESS) << 8) | TC_ADDRESS;
+		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_raw(identifier, { 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xCB, 0x00 }));
+		CANNetworkManager::CANNetwork.update();
+	}
+
 	void connect()
 	{
 		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
-		CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, partnerTC, { 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0xFF }));
-		CANNetworkManager::CANNetwork.update();
+		queue_status();
+		client->test_wrapper_process_rx_messages();
 		read_sent_frames();
+	}
+
+	// Two measurements, so that a walk over them goes on after the first
+	void connect_with_two_measurements(std::uint8_t command)
+	{
+		connect();
+		receive({ static_cast<std::uint8_t>(0x40 | command), 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 });
+		receive({ static_cast<std::uint8_t>(0x50 | command), 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 });
+		time_source.simulate_delay_ms(2); // Makes a time interval of 1 ms due
+		valueRequests = 0;
+	}
+
+	void expect_callback_ends_the_walk(TaskControllerClient::RequestValueCommandCallback callback, const std::string &label)
+	{
+		client->add_request_value_callback(callback, this);
+		for (const std::uint8_t command : WALKED_MEASUREMENTS)
+		{
+			connect_with_two_measurements(command);
+			client->update();
+			EXPECT_EQ(1u, valueRequests) << label << ", command " << static_cast<int>(command);
+			EXPECT_FALSE(client->get_is_connected()) << label << ", command " << static_cast<int>(command);
+			EXPECT_TRUE(sent_frames(0x03).empty()) << label << ", command " << static_cast<int>(command);
+			client->update(); // Drops the measurements
+		}
+		client->remove_request_value_callback(callback, this);
+	}
+
+	// Repeats the work while a thread reads upload chunks as the transport protocol does, and counts the chunks that mix two pools
+	std::uint32_t count_mixed_chunks_during(std::uint32_t minimumRepetitions, const std::function<void(std::uint32_t)> &work)
+	{
+		constexpr std::uint32_t MINIMUM_CHUNKS = 100;
+		std::atomic<bool> done{ false };
+		std::atomic<std::uint32_t> chunks{ 0 };
+		std::atomic<std::uint32_t> mixedChunks{ 0 };
+		std::thread networkThread([this, &done, &chunks, &mixedChunks]() {
+			std::array<std::uint8_t, 7> chunk = {};
+
+			while (!done)
+			{
+				if (client->test_wrapper_process_internal_object_pool_upload_callback(0, 7, 7, chunk.data(), client.get()))
+				{
+					chunks++;
+					if (static_cast<std::ptrdiff_t>(chunk.size()) != std::count(chunk.begin(), chunk.end(), chunk.front()))
+					{
+						mixedChunks++;
+					}
+				}
+			}
+		});
+
+		for (std::uint32_t i = 0; (i < minimumRepetitions) || (chunks < MINIMUM_CHUNKS); i++)
+		{
+			work(i);
+		}
+		done = true;
+		networkThread.join();
+		return mixedChunks;
+	}
+
+	void fill_transmit_queue()
+	{
+		CANMessageFrame frame = {};
+		frame.identifier = 0x18FF00B1;
+		frame.isExtendedFrame = true;
+		frame.dataLength = 8;
+		while (CANHardwareInterface::transmit_can_frame(frame))
+		{
+		}
 	}
 
 	std::vector<CANMessageFrame> read_sent_frames()
@@ -2543,14 +2750,15 @@ protected:
 		return processDataFrames;
 	}
 
-	std::shared_ptr<DeviceDescriptorObjectPool> make_pool(std::uint16_t ddi)
+	static constexpr auto THRESHOLD_AND_CHANGE_TRIGGERS = static_cast<std::uint8_t>(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits) |
+	                                                                                static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange));
+
+	std::shared_ptr<DeviceDescriptorObjectPool> make_pool(std::uint16_t ddi, std::uint8_t version = 4, std::uint8_t triggers = THRESHOLD_AND_CHANGE_TRIGGERS)
 	{
 		constexpr std::uint16_t ELEMENT_ID = 1;
 		constexpr std::uint16_t PROCESS_DATA_ID = 2;
 		const auto properties = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::MemberOfDefaultSet);
-		const auto triggers = static_cast<std::uint8_t>(static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::ThresholdLimits) |
-		                                                static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange));
-		auto pool = std::make_shared<DeviceDescriptorObjectPool>();
+		auto pool = std::make_shared<DeviceDescriptorObjectPool>(version);
 
 		EXPECT_TRUE(pool->add_device("Test", "1.0", "123", "I++1.0", { 0x01 }, std::vector<std::uint8_t>(), internalECU->get_NAME().get_full_name()));
 		EXPECT_TRUE(pool->add_device_element("Device", 0, 0, task_controller_object::DeviceElementObject::Type::Device, ELEMENT_ID));
@@ -2559,12 +2767,49 @@ protected:
 		return pool;
 	}
 
-	std::shared_ptr<std::vector<std::uint8_t>> make_binary_pool(std::uint16_t ddi)
+	std::shared_ptr<std::vector<std::uint8_t>> make_binary_pool(std::uint16_t ddi, std::uint8_t version = 4)
 	{
 		auto binaryPool = std::make_shared<std::vector<std::uint8_t>>();
 
-		EXPECT_TRUE(make_pool(ddi)->generate_binary_object_pool(*binaryPool));
+		EXPECT_TRUE(make_pool(ddi, version)->generate_binary_object_pool(*binaryPool));
 		return binaryPool;
+	}
+
+	// The element's designator is 20 characters of 2 bytes, within version 4's limit of 32 characters but over version 3's 32 bytes
+	std::shared_ptr<DeviceDescriptorObjectPool> make_pool_with_long_designator()
+	{
+		std::string designator;
+		for (std::uint8_t i = 0; i < 20; i++)
+		{
+			designator += "\xC3\xA9";
+		}
+		auto pool = make_pool(0x8D);
+		pool->get_object_by_id(1)->set_designator(designator);
+		return pool;
+	}
+
+	// Counts in matchingLines, until the test sets another log sink
+	void count_logged_lines_containing(const std::string &text)
+	{
+		matchingLines = 0;
+		lineCounter.onLog = [this, text](const std::string &line) { matchingLines += (std::string::npos != line.find(text)) ? 1 : 0; };
+		CANStackLogger::set_can_stack_logger_sink(&lineCounter);
+	}
+
+	// The version our Version message reports, 0 if none was sent
+	std::uint8_t reported_version()
+	{
+		std::uint8_t version = 0;
+
+		EXPECT_TRUE(client->test_wrapper_send_request_version_response());
+		for (const auto &frame : sent_frames(0x00))
+		{
+			if (0x10 == frame.data[0])
+			{
+				version = frame.data[1];
+			}
+		}
+		return version;
 	}
 
 	std::vector<std::uint16_t> request_default_data()
@@ -2640,16 +2885,54 @@ protected:
 		connect();
 	}
 
-	void expect_replaced_pool_uploaded_whole(const std::vector<std::uint8_t> &expected, const std::string &label)
+	void let_the_tc_delete_the_pool()
 	{
 		client->update();
 		receive({ 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Deactivated
 		client->update();
 		receive({ 0xB1, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Deleted
+	}
+
+	void expect_replaced_pool_uploaded_whole(const std::vector<std::uint8_t> &expected, const std::string &label)
+	{
+		let_the_tc_delete_the_pool();
 		EXPECT_EQ(TaskControllerClient::StateMachineState::ProcessDDOP, client->test_wrapper_get_state()) << label;
 		client->update();
 		EXPECT_EQ(TaskControllerClient::StateMachineState::SendRequestTransferObjectPool, client->test_wrapper_get_state()) << label;
 		expect_whole_upload_of(expected, label);
+	}
+
+	// Element 0 has DDI 0x8D that can't be set, DDI 0x90 that can, and the property 0x46
+	std::shared_ptr<DeviceDescriptorObjectPool> make_pool_with_a_settable_value_and_a_property()
+	{
+		const auto settable = static_cast<std::uint8_t>(task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable);
+		auto pool = make_pool(0x8D);
+		auto element = std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1));
+
+		EXPECT_TRUE(pool->add_device_process_data("Settable", 0x90, NULL_OBJECT_ID, settable, THRESHOLD_AND_CHANGE_TRIGGERS, 3));
+		EXPECT_TRUE(pool->add_device_property("Property", 1, 0x46, NULL_OBJECT_ID, 4));
+		element->add_reference_to_child_object(3);
+		element->add_reference_to_child_object(4);
+		return pool;
+	}
+
+	void expect_acknowledgement(std::uint8_t version, std::uint8_t command, std::uint8_t element, std::uint16_t ddi, std::uint8_t errorCodes)
+	{
+		const std::string label = "TC version " + std::to_string(version) + ", command " + std::to_string(command) + ", element " + std::to_string(element) + ", DDI " + std::to_string(ddi);
+		const std::array<std::uint8_t, 8> expected = { static_cast<std::uint8_t>(((element & 0x0F) << 4) | 0x0D),
+			                                             static_cast<std::uint8_t>(element >> 4),
+			                                             static_cast<std::uint8_t>(ddi),
+			                                             static_cast<std::uint8_t>(ddi >> 8),
+			                                             errorCodes,
+			                                             static_cast<std::uint8_t>((4 == version) ? (0xF0 | command) : 0xFF),
+			                                             0xFF,
+			                                             0xFF };
+
+		receive_command(command, 1, element, ddi);
+		client->update();
+		const auto acknowledgements = sent_frames(0x0D);
+		ASSERT_EQ(1u, acknowledgements.size()) << label;
+		EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label << ", error " << static_cast<int>(acknowledgements.front().data[4]);
 	}
 
 	std::size_t values_sent_for(std::int32_t value)
@@ -2659,16 +2942,54 @@ protected:
 		return sent_frames(0x03).size();
 	}
 
+	void record_upload_results()
+	{
+		client->get_object_pool_upload_result_event_dispatcher().add_listener([this](const TaskControllerClient::ObjectPoolUploadResult &result) { uploadResults.push_back(result); });
+	}
+
+	// Expects one result since the last call, and forgets it
+	void expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome outcome,
+	                          const std::string &label,
+	                          std::uint8_t errorCodes = 0,
+	                          std::uint8_t objectPoolErrorCodes = 0,
+	                          std::uint16_t parentObjectID = NULL_OBJECT_ID,
+	                          std::uint16_t faultyObjectID = NULL_OBJECT_ID)
+	{
+		ASSERT_EQ(1u, uploadResults.size()) << label;
+		EXPECT_EQ(outcome, uploadResults.front().outcome) << label;
+		EXPECT_EQ(errorCodes, uploadResults.front().errorCodes) << label;
+		EXPECT_EQ(objectPoolErrorCodes, uploadResults.front().objectPoolErrorCodes) << label;
+		EXPECT_EQ(parentObjectID, uploadResults.front().parentObjectID) << label;
+		EXPECT_EQ(faultyObjectID, uploadResults.front().faultyObjectID) << label;
+		uploadResults.clear();
+	}
+
 	static bool report_current_value(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
 	{
-		value = static_cast<TaskControllerClientConnectedTest *>(parentPointer)->currentValue;
-		return true;
+		const auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+		fixture->valueRequests++;
+		value = fixture->currentValue;
+		return fixture->hasCurrentValue;
+	}
+
+	static bool take_value(std::uint16_t, std::uint16_t, std::int32_t, void *parentPointer)
+	{
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->valueCommands++;
+		return fixture->acceptsValues;
 	}
 
 	static bool offer_minimum_threshold_of_100(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
 	{
 		settings.enableMinimumWithinThresholdTrigger = true;
 		settings.minimumWithinThreshold = 100;
+		return true;
+	}
+
+	static bool offer_change_trigger_without_threshold(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &settings, void *)
+	{
+		settings.enableChangeThresholdTrigger = true;
 		return true;
 	}
 
@@ -2684,12 +3005,80 @@ protected:
 		return false;
 	}
 
+	static bool nack_and_answer(std::uint16_t, std::uint16_t, std::int32_t &value, void *parentPointer)
+	{
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->valueRequests++;
+		fixture->queue_nack();
+		value = 0;
+		return true;
+	}
+
+	static bool restart_and_decline(std::uint16_t, std::uint16_t, std::int32_t &, void *parentPointer)
+	{
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->valueRequests++;
+		fixture->client->restart();
+		return false;
+	}
+
+	static bool reupload_and_decline(std::uint16_t, std::uint16_t, std::int32_t &, void *parentPointer)
+	{
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->valueRequests++;
+		fixture->client->reupload_device_descriptor_object_pool(fixture->replacementPool);
+		return false;
+	}
+
+	static bool count_requests(std::uint16_t, std::uint16_t, std::int32_t &, void *parentPointer)
+	{
+		static_cast<TaskControllerClientConnectedTest *>(parentPointer)->valueRequests++;
+		return true;
+	}
+
+	static bool count_requests_slowly(std::uint16_t, std::uint16_t, std::int32_t &, void *parentPointer)
+	{
+		static_cast<TaskControllerClientConnectedTest *>(parentPointer)->valueRequests++;
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+		return true;
+	}
+
+	static bool queue_a_request_and_restart(std::uint16_t, std::uint16_t, std::int32_t &, void *parentPointer)
+	{
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->valueRequests++;
+		fixture->queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 });
+		fixture->client->restart();
+		return false;
+	}
+
+	static bool queue_a_request_and_restart_when_offered(std::uint16_t, std::uint16_t, TaskControllerClient::DefaultProcessDataSettings &, void *parentPointer)
+	{
+		auto fixture = static_cast<TaskControllerClientConnectedTest *>(parentPointer);
+
+		fixture->queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 });
+		fixture->client->restart();
+		return false;
+	}
+
 	VirtualCANPlugin serverTC;
 	std::shared_ptr<InternalControlFunction> internalECU;
 	std::shared_ptr<PartneredControlFunction> partnerTC;
 	std::unique_ptr<DerivedTestTCClient> client;
 	std::vector<std::uint16_t> offeredDDIs;
 	std::int32_t currentValue = 0;
+	bool hasCurrentValue = true;
+	bool acceptsValues = true;
+	std::uint32_t valueCommands = 0;
+	std::atomic<std::uint32_t> valueRequests{ 0 };
+	std::shared_ptr<std::vector<std::uint8_t>> replacementPool;
+	CallbackLogger lineCounter;
+	std::uint32_t matchingLines = 0;
+	std::vector<TaskControllerClient::ObjectPoolUploadResult> uploadResults;
 };
 
 TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
@@ -2704,6 +3093,27 @@ TEST_F(TaskControllerClientConnectedTest, DefaultDataIsReadFromTheSuppliedBytes)
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
 	client->configure(bytes->data(), static_cast<std::uint32_t>(bytes->size()), 1, 32, 32, true, false, true, false, true);
 	EXPECT_EQ(expected, request_default_data()) << "pointer";
+}
+
+TEST_F(TaskControllerClientConnectedTest, TheDefaultDataRequestIsNotAskedAsAValue)
+{
+	client->add_request_value_callback(count_requests, this);
+	connect();
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+	receive({ 0x12, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 }); // From element 1
+	client->update();
+	EXPECT_EQ(0u, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, OnlyMarkedDataIsOffered)
+{
+	const auto pool = make_pool(0x8D);
+	EXPECT_TRUE(pool->add_device_process_data("Unmarked", 0x8E, NULL_OBJECT_ID, 0, THRESHOLD_AND_CHANGE_TRIGGERS, 3));
+	std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1))->add_reference_to_child_object(3);
+
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(std::vector<std::uint16_t>{ 0x8D }, request_default_data());
 }
 
 TEST_F(TaskControllerClientConnectedTest, DefaultDataFollowsASwitchFromAPoolObjectToBytes)
@@ -2721,11 +3131,79 @@ TEST_F(TaskControllerClientConnectedTest, UnreadableBytesOfferNoDefaultData)
 {
 	client->add_default_process_data_requested_callback(record_offered_ddi, this);
 	client->configure(DerivedTestTCClient::testBinaryDDOP, sizeof(DerivedTestTCClient::testBinaryDDOP), 1, 32, 32, true, false, true, false, true);
-	EXPECT_TRUE(request_default_data().empty()) << "version 3 bytes";
+	EXPECT_TRUE(request_default_data().empty()) << "another client's bytes";
 
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
 	client->configure(std::make_shared<std::vector<std::uint8_t>>(std::vector<std::uint8_t>{ 'D', 'V', 'C' }), 1, 32, 32, true, false, true, false, true);
 	EXPECT_TRUE(request_default_data().empty()) << "cut off bytes";
+}
+
+TEST_F(TaskControllerClientConnectedTest, OffersTheDefaultDataOfBothPoolVersions)
+{
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_binary_pool(0x8D, version), 1, 32, 32, true, false, true, false, true);
+		EXPECT_EQ(std::vector<std::uint16_t>{ 0x8D }, request_default_data()) << "version " << static_cast<int>(version);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTheVersionOfItsObjectPool)
+{
+	for (const std::uint8_t version : { 4, 3 })
+	{
+		client->configure(make_pool(0x8D, version), 1, 32, 32, true, false, true, false, true);
+		EXPECT_EQ(version, reported_version()) << "object, version " << static_cast<int>(version);
+
+		client->configure(make_binary_pool(0x8D, version), 1, 32, 32, true, false, true, false, true);
+		EXPECT_EQ(version, reported_version()) << "bytes, version " << static_cast<int>(version);
+	}
+
+	const auto bytes = make_binary_pool(0x8D, 3);
+	const std::array<std::uint8_t, 3> elementTableID = { 'D', 'E', 'T' };
+	const auto deviceObjectEnd = std::search(bytes->begin(), bytes->end(), elementTableID.begin(), elementTableID.end());
+	client->configure(std::make_shared<std::vector<std::uint8_t>>(bytes->begin(), deviceObjectEnd), 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(3, reported_version()) << "nothing after the device object";
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTheVersionOfAReplacedObjectPool)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(make_pool(0x8D, 3)));
+	EXPECT_EQ(3, reported_version());
+}
+
+TEST_F(TaskControllerClientConnectedTest, AReuploadInAnotherVersionReconnects)
+{
+	receive({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 4
+
+	for (const std::uint8_t version : { 4, 3 })
+	{
+		client->restart();
+		client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+		client->update();
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::SendRequestVersionResponse);
+		client->update();
+		connect();
+
+		ASSERT_TRUE(client->reupload_device_descriptor_object_pool(make_pool(0x01, version)));
+		let_the_tc_delete_the_pool();
+		client->update();
+
+		if (4 == version)
+		{
+			EXPECT_EQ(TaskControllerClient::StateMachineState::SendRequestTransferObjectPool, client->test_wrapper_get_state());
+		}
+		else
+		{
+			EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+			client->update();
+			EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+			EXPECT_FALSE(client->test_wrapper_get_termination_requested());
+		}
+	}
 }
 
 TEST_F(TaskControllerClientConnectedTest, DefaultDataCallbackCanRestartTheClient)
@@ -2734,6 +3212,7 @@ TEST_F(TaskControllerClientConnectedTest, DefaultDataCallbackCanRestartTheClient
 	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
 	request_default_data();
 	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+	EXPECT_TRUE(sent_frames(0x0D).empty());
 }
 
 TEST_F(TaskControllerClientConnectedTest, EveryKindOfPoolIsUploadedWhole)
@@ -2755,14 +3234,112 @@ TEST_F(TaskControllerClientConnectedTest, EveryKindOfPoolIsUploadedWhole)
 	expect_whole_upload_of(*bytes, "vector");
 }
 
+TEST_F(TaskControllerClientConnectedTest, KeepsTheObjectPoolUnchangedForAnOlderTaskController)
+{
+	std::vector<std::uint8_t> version4Bytes;
+	std::vector<std::uint8_t> version3Bytes;
+	const auto expectedPool = make_pool_with_long_designator();
+	ASSERT_TRUE(expectedPool->generate_binary_object_pool(version4Bytes));
+	expectedPool->set_task_controller_compatibility_level(3);
+	ASSERT_TRUE(expectedPool->generate_binary_object_pool(version3Bytes));
+	const auto pool = make_pool_with_long_designator();
+
+	count_logged_lines_containing("didn't properly update");
+	receive({ 0x10, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 3
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	expect_whole_upload_of(version3Bytes, "TC version 3");
+	EXPECT_EQ(4, pool->get_task_controller_compatibility_level());
+	EXPECT_EQ(40u, pool->get_object_by_id(1)->get_designator().size());
+
+	receive({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 4
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	expect_whole_upload_of(version4Bytes, "TC version 4");
+	CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+	EXPECT_EQ(0u, matchingLines);
+}
+
+TEST_F(TaskControllerClientConnectedTest, UploadsAPoolWithItsExtendedStructureLabelTurnedOff)
+{
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		std::vector<std::uint8_t> expected;
+		const auto expectedPool = make_pool_with_long_designator();
+		expectedPool->set_task_controller_compatibility_level(version);
+		ASSERT_TRUE(expectedPool->generate_binary_object_pool(expected));
+		const auto pool = make_pool_with_long_designator();
+		std::static_pointer_cast<task_controller_object::DeviceObject>(pool->get_object_by_id(0))->set_use_extended_structure_label(false);
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		receive({ 0x10, version, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version
+		client->configure(pool, 1, 32, 32, true, false, true, false, true);
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+		client->update();
+		expect_whole_upload_of(expected, "TC version " + std::to_string(version));
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, UploadsAPoolWithAnElementCalledDVCBeforeTheDevice)
+{
+	const auto pool = std::make_shared<DeviceDescriptorObjectPool>(4);
+	const auto bytes = std::make_shared<std::vector<std::uint8_t>>();
+
+	ASSERT_TRUE(pool->add_device_element("DVC", 0, 0, task_controller_object::DeviceElementObject::Type::Device, 1));
+	ASSERT_TRUE(pool->add_device("", "", "", "I++1.0", { 0x01 }, {}, internalECU->get_NAME().get_full_name()));
+	ASSERT_TRUE(pool->generate_binary_object_pool(*bytes));
+
+	receive({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 4
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	expect_whole_upload_of(*bytes, "pool object");
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+	client->configure(bytes, 1, 32, 32, true, false, true, false, true);
+	EXPECT_EQ(4, reported_version());
+}
+
+TEST_F(TaskControllerClientConnectedTest, GeneratesThePoolOncePerTaskControllerVersion)
+{
+	receive({ 0x10, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 3
+	client->configure(make_pool_with_long_designator(), 1, 32, 32, true, false, true, false, true);
+
+	count_logged_lines_containing("truncated");
+	for (std::uint8_t i = 0; i < 2; i++)
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+		client->update();
+	}
+	CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+	EXPECT_EQ(1u, matchingLines);
+}
+
+TEST_F(TaskControllerClientConnectedTest, WarnsWhenSuppliedBytesAreNewerThanTheTaskController)
+{
+	receive({ 0x10, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // TC version 3
+
+	for (const std::uint8_t version : { 4, 3 })
+	{
+		const auto bytes = make_binary_pool(0x8D, version);
+
+		count_logged_lines_containing("uploaded unchanged");
+		process_pool(*bytes);
+		expect_whole_upload_of(*bytes, "version " + std::to_string(version));
+		CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+		EXPECT_EQ((4 == version) ? 1u : 0u, matchingLines) << "version " << static_cast<int>(version);
+	}
+}
+
 TEST_F(TaskControllerClientConnectedTest, DeviceObjectCanBeAnywhereInThePool)
 {
 	const std::uint8_t *const pool = DerivedTestTCClient::testBinaryDDOP;
 	std::vector<std::uint8_t> deviceLast(pool + DEVICE_OBJECT_SIZE, pool + sizeof(DerivedTestTCClient::testBinaryDDOP));
 	deviceLast.insert(deviceLast.end(), pool, pool + DEVICE_OBJECT_SIZE);
 
-	// An element called "DVC" is not the device object
-	std::vector<std::uint8_t> elementCalledDVCFirst = { 'D', 'E', 'T', 0x64, 0x00, 0x02, 0x03, 'D', 'V', 'C', 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	// An element called "DVC" is not the device object, although its number 0 makes it look like one
+	std::vector<std::uint8_t> elementCalledDVCFirst = { 'D', 'E', 'T', 0x64, 0x00, 0x02, 0x03, 'D', 'V', 'C', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 	elementCalledDVCFirst.insert(elementCalledDVCFirst.end(), deviceLast.begin(), deviceLast.end());
 
 	const std::vector<std::pair<std::string, std::vector<std::uint8_t>>> pools = { { "device object last", deviceLast }, { "element called DVC first", elementCalledDVCFirst } };
@@ -2780,18 +3357,25 @@ TEST_F(TaskControllerClientConnectedTest, DeviceObjectCanBeAnywhereInThePool)
 TEST_F(TaskControllerClientConnectedTest, PoolCutShortIsRefused)
 {
 	const std::uint8_t *const pool = DerivedTestTCClient::testBinaryDDOP;
+	const std::vector<std::uint8_t> deviceOnly(pool, pool + DEVICE_OBJECT_SIZE);
+	std::vector<std::uint8_t> elementFirst = { 'D', 'E', 'T', 0x64, 0x00, 0x01, 0x03, 'D', 'V', 'C', 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x65, 0x00 };
+	elementFirst.insert(elementFirst.end(), deviceOnly.begin(), deviceOnly.end());
 
-	for (std::size_t length = 0; length < DEVICE_OBJECT_SIZE; length++)
+	for (const auto &bytes : { deviceOnly, elementFirst })
 	{
-		process_pool(std::vector<std::uint8_t>(pool, pool + length));
-		EXPECT_TRUE(client->test_wrapper_get_termination_requested()) << length;
-		EXPECT_NE(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state()) << length;
+		for (std::size_t length = 0; length < bytes.size(); length++)
+		{
+			process_pool(std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + length));
+			EXPECT_TRUE(client->test_wrapper_get_termination_requested()) << length;
+			EXPECT_NE(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state()) << length;
+			client->initialize(false);
+		}
+
+		process_pool(bytes);
+		EXPECT_FALSE(client->test_wrapper_get_termination_requested()) << bytes.size();
+		EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state()) << bytes.size();
 		client->initialize(false);
 	}
-
-	process_pool(std::vector<std::uint8_t>(pool, pool + DEVICE_OBJECT_SIZE));
-	EXPECT_FALSE(client->test_wrapper_get_termination_requested());
-	EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state());
 }
 
 TEST_F(TaskControllerClientConnectedTest, MissingPoolIsRefused)
@@ -2799,7 +3383,7 @@ TEST_F(TaskControllerClientConnectedTest, MissingPoolIsRefused)
 	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
 	client->update();
 	EXPECT_TRUE(client->test_wrapper_get_termination_requested());
-	EXPECT_EQ(TaskControllerClient::StateMachineState::ProcessDDOP, client->test_wrapper_get_state());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
 }
 
 TEST_F(TaskControllerClientConnectedTest, ReplacedPoolIsUploadedWhole)
@@ -2840,6 +3424,7 @@ TEST_F(TaskControllerClientConnectedTest, SetValueIsAcknowledgedWithoutErrors)
 		const std::string label = "TC version " + std::to_string(versionAndCommand.first);
 
 		receive({ 0x10, versionAndCommand.first, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		client->add_value_command_callback(take_value, this);
 		connect();
 		receive({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Set value and acknowledge, element 4, DDI 3
 		client->update();
@@ -2850,6 +3435,227 @@ TEST_F(TaskControllerClientConnectedTest, SetValueIsAcknowledgedWithoutErrors)
 		const std::array<std::uint8_t, 8> expected = { 0x4D, 0x00, 0x03, 0x00, 0x00, versionAndCommand.second, 0xFF, 0xFF };
 		EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label;
 	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnansweredRequestsAreRefused)
+{
+	// Element, DDI, error codes
+	const std::vector<std::array<std::uint16_t, 3>> refusals = { { 4, 0x8D, 0x02 }, { 0, 0x03, 0x04 }, { 0, 0x8D, 0x04 }, { 0, 0x46, 0x04 } };
+
+	client->add_request_value_callback(report_current_value, this);
+	hasCurrentValue = false;
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_pool_with_a_settable_value_and_a_property(), 1, 32, 32, true, false, true, false, true);
+		receive_version(version);
+		connect();
+		for (const auto &refusal : refusals)
+		{
+			expect_acknowledgement(version, 0x02, static_cast<std::uint8_t>(refusal[0]), refusal[1], static_cast<std::uint8_t>(refusal[2]));
+		}
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+		connect();
+		expect_acknowledgement(version, 0x02, 4, 0x8D, 0x04);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, DefaultDataRequestsThatStartNothingAreRefused)
+{
+	constexpr std::uint16_t REQUEST_DEFAULT_DATA = 0xDFFF;
+	const auto pool = make_pool(0x8D);
+	EXPECT_TRUE(pool->add_device_element("Function", 1, 1, task_controller_object::DeviceElementObject::Type::Function, 3));
+
+	client->add_default_process_data_requested_callback(record_offered_ddi, this); // Declines all of it
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(pool, 1, 32, 32, true, false, true, false, true);
+		receive_version(version);
+		connect();
+		expect_acknowledgement(version, 0x02, 0, REQUEST_DEFAULT_DATA, 0x04);
+		expect_acknowledgement(version, 0x02, 1, REQUEST_DEFAULT_DATA, 0x04);
+		expect_acknowledgement(version, 0x02, 2, REQUEST_DEFAULT_DATA, 0x02); // The pool has no element 2
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(std::make_shared<std::vector<std::uint8_t>>(std::vector<std::uint8_t>{ 'D', 'V', 'C' }), 1, 32, 32, true, false, true, false, true);
+		connect();
+		expect_acknowledgement(version, 0x02, 0, REQUEST_DEFAULT_DATA, 0x04);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADefaultDataRequestThatStartsSomethingIsNotRefused)
+{
+	client->add_default_process_data_requested_callback(offer_minimum_threshold_of_100, nullptr);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true); // Without an object for the request itself
+	receive_version(4);
+	request_default_data();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnacceptedValuesAreRefused)
+{
+	// Element, DDI, error codes
+	const std::vector<std::array<std::uint16_t, 3>> refusals = { { 4, 0x8D, 0x02 }, { 0, 0x03, 0x04 }, { 0, 0x8D, 0x10 }, { 0, 0x90, 0x10 } };
+
+	client->add_value_command_callback(take_value, this);
+	for (const std::uint8_t version : { 3, 4 })
+	{
+		acceptsValues = false;
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_pool_with_a_settable_value_and_a_property(), 1, 32, 32, true, false, true, false, true);
+		receive_version(version);
+		connect();
+		for (const std::uint8_t command : { 0x03, 0x0A })
+		{
+			for (const auto &refusal : refusals)
+			{
+				expect_acknowledgement(version, command, static_cast<std::uint8_t>(refusal[0]), refusal[1], static_cast<std::uint8_t>(refusal[2]));
+			}
+		}
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+		connect();
+		expect_acknowledgement(version, 0x03, 4, 0x8D, 0x10);
+		expect_acknowledgement(version, 0x0A, 4, 0x8D, 0x10);
+
+		acceptsValues = true;
+		expect_acknowledgement(version, 0x0A, 0, 0x90, 0x00);
+		receive_command(0x03, 1, 0, 0x90);
+		client->update();
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "TC version " << static_cast<int>(version);
+
+		// Peer control assignment and the reserved commands
+		for (const std::uint8_t command : { 0x09, 0x0B, 0x0C })
+		{
+			expect_acknowledgement(version, command, 0, 0x90, 0x01);
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, RefusedCommandsOutsideAConnectionAreIgnored)
+{
+	receive_version(4);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStartUpDelay);
+	for (const std::uint8_t command : { 0x09, 0x0B, 0x0C })
+	{
+		receive_command(command, 1);
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "command " << static_cast<int>(command);
+	}
+	for (const std::uint8_t element : { 0, 1 })
+	{
+		receive_command(0x02, 0, element, 0xDFFF);
+		client->update();
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "default data of element " << static_cast<int>(element);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, PeerControlIsLeftToAnApplicationThatSupportsIt)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, true, true);
+	receive_version(4);
+	connect();
+	receive_command(0x09, 1);
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	expect_acknowledgement(4, 0x0B, 0, 0x8D, 0x01);
+}
+
+TEST_F(TaskControllerClientConnectedTest, OwnRequestsAreNotRefused)
+{
+	client->add_request_value_callback(report_current_value, this);
+	hasCurrentValue = false;
+	receive_version(4);
+	connect();
+	receive_command(0x05, 10); // Asks for the first value
+	EXPECT_EQ(1u, sent_frames(0x0D).size());
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty()) << "first value";
+
+	client->on_value_changed_trigger(4, 3);
+	client->set_distance(10);
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty()) << "value changed and distance";
+}
+
+TEST_F(TaskControllerClientConnectedTest, AnAnswerWaitsForTheTransmitQueue)
+{
+	// Command, command of the answer: request value, set value and acknowledge, time interval
+	const std::vector<std::pair<std::uint8_t, std::uint8_t>> commandsAndAnswers = { { 0x02, 0x03 }, { 0x0A, 0x0D }, { 0x04, 0x0D } };
+
+	client->add_request_value_callback(count_requests, this);
+	client->add_value_command_callback(take_value, this);
+	receive_version(4);
+	for (const auto &commandAndAnswer : commandsAndAnswers)
+	{
+		const std::string label = "command " + std::to_string(commandAndAnswer.first);
+
+		connect();
+		queue_message({ static_cast<std::uint8_t>(0x40 | commandAndAnswer.first), 0x00, 0x03, 0x00, 0x64, 0x00, 0x00, 0x00 });
+		fill_transmit_queue();
+		client->update();
+		EXPECT_TRUE(sent_frames(commandAndAnswer.second).empty()) << label;
+		client->update();
+		EXPECT_EQ(1u, sent_frames(commandAndAnswer.second).size()) << label;
+		client->update();
+		EXPECT_TRUE(sent_frames(commandAndAnswer.second).empty()) << label;
+	}
+	EXPECT_EQ(1u, valueCommands);
+}
+
+TEST_F(TaskControllerClientConnectedTest, WaitingAcknowledgementsKeepTheirOrder)
+{
+	client->add_value_command_callback(take_value, this);
+	connect();
+	queue_message({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 });
+	queue_message({ 0x4A, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00 });
+	fill_transmit_queue();
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	EXPECT_EQ(2u, valueCommands);
+
+	client->update();
+	const auto acknowledgements = sent_frames(0x0D);
+	ASSERT_EQ(2u, acknowledgements.size());
+	EXPECT_EQ(0x03, acknowledgements[0].data[2]);
+	EXPECT_EQ(0x04, acknowledgements[1].data[2]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, NoRequestIsAnsweredBeforeAWaitingRefusal)
+{
+	client->add_request_value_callback(report_current_value, this);
+	hasCurrentValue = false;
+	connect();
+	queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	queue_message({ 0x42, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 });
+	fill_transmit_queue();
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	EXPECT_EQ(1u, valueRequests);
+
+	client->update();
+	const auto refusals = sent_frames(0x0D);
+	ASSERT_EQ(2u, refusals.size());
+	EXPECT_EQ(0x03, refusals[0].data[2]);
+	EXPECT_EQ(0x04, refusals[1].data[2]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARestartDropsTheWaitingAnswers)
+{
+	client->add_value_command_callback(take_value, this);
+	connect();
+	queue_message({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 });
+	fill_transmit_queue();
+	client->update();
+	read_sent_frames();
+
+	client->restart();
+	client->update();
+	connect();
+	client->update();
+	EXPECT_TRUE(sent_frames(0x0D).empty());
 }
 
 TEST_F(TaskControllerClientConnectedTest, MinimumThresholdSendsWhenTheValueRisesAboveIt)
@@ -2893,6 +3699,18 @@ TEST_F(TaskControllerClientConnectedTest, DefaultMinimumThresholdUsesTheConfigur
 	EXPECT_EQ(1u, values_sent_for(150));
 }
 
+TEST_F(TaskControllerClientConnectedTest, DefaultChangeTriggerWithoutAThresholdSendsEveryChange)
+{
+	client->add_default_process_data_requested_callback(offer_change_trigger_without_threshold, nullptr);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	request_default_data();
+	client->add_request_value_callback(report_current_value, this);
+
+	EXPECT_EQ(1u, values_sent_for(5));
+	EXPECT_EQ(1u, values_sent_for(6));
+	EXPECT_EQ(0u, values_sent_for(6));
+}
+
 TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheThreshold)
 {
 	constexpr std::int32_t MAX = std::numeric_limits<std::int32_t>::max();
@@ -2911,4 +3729,942 @@ TEST_F(TaskControllerClientConnectedTest, OnChangeSendsWhenTheChangeReachesTheTh
 	EXPECT_EQ(1u, values_sent_for(MAX));
 	EXPECT_EQ(0u, values_sent_for(MAX - 9));
 	EXPECT_EQ(1u, values_sent_for(MIN));
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStopValueEndsTheMeasurement)
+{
+	std::uint32_t distance = 0;
+
+	client->add_request_value_callback(report_current_value, this);
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		const std::string label = "command " + std::to_string(measurement.command);
+		const auto drive = [&](std::int32_t value) {
+			distance += 10;
+			client->set_distance(distance);
+			time_source.simulate_delay_ms(100);
+			return values_sent_for(value);
+		};
+
+		connect();
+		receive_command(measurement.command, measurement.start);
+		EXPECT_LE(1u, drive(5)) << label;
+
+		receive_command(measurement.command, measurement.stop);
+		for (std::uint32_t i = 0; i < 20; i++)
+		{
+			EXPECT_EQ(0u, drive((0 == (i % 2)) ? std::numeric_limits<std::int32_t>::min() : std::numeric_limits<std::int32_t>::max())) << label << ", update " << i;
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStopValueLeavesTheOtherMeasurementsRunning)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x08, 1, 4);
+	receive_command(0x08, 1, 5);
+	receive_command(0x08, 0, 4);
+
+	currentValue = 5;
+	client->update();
+	const auto values = sent_frames(0x03);
+	ASSERT_EQ(1u, values.size());
+	EXPECT_EQ(0x53, values.front().data[0]) << "element 5";
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementCommandsAreAcknowledged)
+{
+	for (const std::uint8_t version : TC_VERSIONS)
+	{
+		receive_version(version);
+		connect();
+		for (const auto &measurement : MEASUREMENTS)
+		{
+			const std::string label = "TC version " + std::to_string(version) + ", command " + std::to_string(measurement.command);
+
+			receive_command(measurement.command, measurement.start);
+			const auto acknowledgements = sent_frames(0x0D);
+			ASSERT_EQ((4 == version) ? 1u : 0u, acknowledgements.size()) << label;
+
+			if (4 == version)
+			{
+				const std::array<std::uint8_t, 8> expected = { 0x4D, 0x00, 0x03, 0x00, 0x00, static_cast<std::uint8_t>(0xF0 | measurement.command), 0xFF, 0xFF };
+				EXPECT_TRUE(std::equal(expected.begin(), expected.end(), acknowledgements.front().data)) << label;
+			}
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AVersion3PoolGetsTheVersion3Answers)
+{
+	client->add_request_value_callback(report_current_value, this);
+	client->configure(make_binary_pool(0x8D, 3), 1, 32, 32, true, false, true, false, true);
+	receive_version(4);
+	connect();
+
+	receive_command(0x04, 100);
+	EXPECT_TRUE(sent_frames(0x0D).empty());
+	EXPECT_EQ(0u, values_sent_for(0));
+
+	receive({ 0x4A, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Set value and acknowledge
+	client->update();
+	const auto acknowledgements = sent_frames(0x0D);
+	ASSERT_EQ(1u, acknowledgements.size());
+	EXPECT_EQ(0xFF, acknowledgements.front().data[5]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementCommandsOutsideAConnectionAreIgnored)
+{
+	client->add_request_value_callback(report_current_value, this);
+	receive_version(4);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStartUpDelay);
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start);
+		EXPECT_TRUE(sent_frames(0x0D).empty()) << "command " << static_cast<int>(measurement.command);
+	}
+
+	connect();
+	client->set_distance(10);
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(0u, values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalStartsAtTheCurrentDistance)
+{
+	std::uint32_t distance = 1000;
+
+	client->add_request_value_callback(report_current_value, this);
+	for (const std::uint8_t version : TC_VERSIONS)
+	{
+		const std::string label = "TC version " + std::to_string(version);
+
+		client->set_distance(distance);
+		receive_version(version);
+		connect();
+		receive_command(0x05, 100);
+		EXPECT_EQ((4 == version) ? 1u : 0u, values_sent_for(0)) << label;
+		client->set_distance(distance + 99);
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		client->set_distance(distance + 100);
+		EXPECT_EQ(1u, values_sent_for(0)) << label;
+
+		receive_command(0x05, 0);
+		distance += 1000;
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceIntervalContinuesWhenTheDistanceWraps)
+{
+	const std::uint32_t distance = std::numeric_limits<std::uint32_t>::max() - 5;
+
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(distance);
+	connect();
+	receive_command(0x05, 100);
+	values_sent_for(0); // The first value
+
+	for (const std::uint32_t driven : { 1, 2, 99, 100, 101, 199, 200 })
+	{
+		client->set_distance(distance + driven);
+		EXPECT_EQ((0 == (driven % 100)) ? 1u : 0u, values_sent_for(0)) << "after " << driven << " mm";
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADistanceThatGoesBackSendsNoValue)
+{
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(5000);
+	connect();
+	receive_command(0x05, 100);
+	values_sent_for(0); // The first value
+
+	for (const std::uint32_t distance : { 4999, 0, 5099, 5100 })
+	{
+		client->set_distance(distance);
+		EXPECT_EQ((5100 == distance) ? 1u : 0u, values_sent_for(0)) << "at " << distance << " mm";
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStoppedDistanceIntervalDropsItsWaitingValue)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x05, 10);
+	client->set_distance(10);
+	receive_command(0x05, 0);
+	EXPECT_EQ(0u, values_sent_for(5)) << "stop command";
+
+	receive_command(0x05, 10);
+	client->set_distance(20);
+	queue_status(0x00);
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(0u, values_sent_for(5)) << "task stopped";
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStoppedDistanceIntervalDropsAValueThatCouldNotBeSent)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x05, 10);
+	client->set_distance(10);
+	fill_transmit_queue();
+	client->update();
+	read_sent_frames();
+	receive_command(0x05, 0);
+	EXPECT_EQ(0u, values_sent_for(5)) << "stop command";
+
+	receive_command(0x05, 10);
+	client->set_distance(20);
+	fill_transmit_queue();
+	client->update();
+	read_sent_frames();
+	queue_status(0x00);
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(0u, values_sent_for(5)) << "task stopped";
+}
+
+TEST_F(TaskControllerClientConnectedTest, UnsupportedMeasurementsAreRefused)
+{
+	struct Refusal
+	{
+		std::uint8_t command;
+		std::int32_t value;
+		std::uint8_t element;
+		std::uint16_t ddi;
+		std::uint8_t errorCodes;
+	};
+	// The pool has element 0 with DDI 0x8D, and no trigger method
+	const std::vector<Refusal> refusals = { { 0x08, 1, 4, 0x8D, 0x02 },
+		                                      { 0x08, 1, 0, 0x03, 0x04 },
+		                                      { 0x04, 100, 0, 0x8D, 0x08 },
+		                                      { 0x05, 10, 0, 0x8D, 0x08 },
+		                                      { 0x06, 1, 0, 0x8D, 0x08 },
+		                                      { 0x07, 1, 0, 0x8D, 0x08 },
+		                                      { 0x08, 1, 0, 0x8D, 0x08 },
+		                                      { 0x08, 0, 0, 0x8D, 0x08 },
+		                                      { 0x04, -1, 0, 0x8D, 0x20 },
+		                                      { 0x05, -1, 0, 0x8D, 0x20 } };
+	std::uint32_t distance = 0;
+
+	client->configure(make_pool(0x8D, 4, 0), 1, 32, 32, true, false, true, false, true);
+	client->add_request_value_callback(report_current_value, this);
+	for (const std::uint8_t version : TC_VERSIONS)
+	{
+		receive_version(version);
+		connect();
+		for (const auto &refusal : refusals)
+		{
+			const std::string label = "TC version " + std::to_string(version) + ", command " + std::to_string(refusal.command) + ", error " + std::to_string(refusal.errorCodes);
+
+			receive_command(refusal.command, refusal.value, refusal.element, refusal.ddi);
+			const auto acknowledgements = sent_frames(0x0D);
+			ASSERT_EQ(1u, acknowledgements.size()) << label;
+			EXPECT_EQ(refusal.errorCodes, acknowledgements.front().data[4]) << label;
+			EXPECT_EQ((4 == version) ? (0xF0 | refusal.command) : 0xFF, acknowledgements.front().data[5]) << label;
+
+			distance += 100;
+			client->set_distance(distance);
+			time_source.simulate_delay_ms(100);
+			EXPECT_EQ(0u, values_sent_for(5)) << label;
+		}
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARefusedCommandLeavesTheMeasurementRunning)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	receive_command(0x04, 100);
+	receive_command(0x04, -1);
+
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(1u, values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, SupportedMeasurementsOfAPoolObjectAreAccepted)
+{
+	client->configure(make_pool(0x8D, 4, 0x1F), 1, 32, 32, true, false, true, false, true);
+	receive_version(4);
+	connect();
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start, 0, 0x8D);
+		const auto acknowledgements = sent_frames(0x0D);
+		ASSERT_EQ(1u, acknowledgements.size()) << "command " << static_cast<int>(measurement.command);
+		EXPECT_EQ(0, acknowledgements.front().data[4]) << "command " << static_cast<int>(measurement.command);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, SuppliedBytesAreNotCheckedForMeasurements)
+{
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	receive_version(4);
+	connect();
+	receive_command(0x08, 1);
+
+	const auto acknowledgements = sent_frames(0x0D);
+	ASSERT_EQ(1u, acknowledgements.size());
+	EXPECT_EQ(0, acknowledgements.front().data[4]);
+}
+
+TEST_F(TaskControllerClientConnectedTest, AMeasurementStartsWithTheCurrentValue)
+{
+	// Command, interval or threshold (0 is on the far side of it), and a value that fires it
+	const std::vector<std::array<std::int32_t, 3>> measurements = { { 0x04, 100, 0 }, { 0x05, 10, 0 }, { 0x06, 1000, 2000 }, { 0x07, -1000, -2000 }, { 0x08, 1, 1 } };
+	std::uint32_t distance = 1000;
+
+	client->add_request_value_callback(report_current_value, this);
+	client->set_distance(distance);
+	receive_version(4);
+	for (const auto &measurement : measurements)
+	{
+		const std::string label = "command " + std::to_string(measurement[0]);
+
+		connect();
+		receive_command(static_cast<std::uint8_t>(measurement[0]), measurement[1]);
+		EXPECT_EQ(1u, sent_frames(0x0D).size()) << label;
+		EXPECT_EQ(1u, values_sent_for(0)) << label;
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		client->set_distance(distance + 9);
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+
+		distance += 10;
+		client->set_distance(distance);
+		time_source.simulate_delay_ms(100);
+		EXPECT_EQ(1u, values_sent_for(measurement[2])) << label;
+		receive_command(static_cast<std::uint8_t>(measurement[0]), MEASUREMENTS[measurement[0] - 0x04].stop);
+	}
+
+	// A value that starts inside the threshold is not sent twice
+	connect();
+	receive_command(0x06, -1000);
+	EXPECT_EQ(1u, values_sent_for(0)) << "minimum";
+	EXPECT_EQ(0u, values_sent_for(0)) << "minimum";
+	receive_command(0x07, 1000, 5);
+	EXPECT_EQ(1u, values_sent_for(0)) << "maximum";
+	EXPECT_EQ(0u, values_sent_for(0)) << "maximum";
+}
+
+TEST_F(TaskControllerClientConnectedTest, TheFirstValueWaitsForTheApplication)
+{
+	// Not the distance interval, whose first value is a single request
+	const std::vector<std::pair<std::uint8_t, std::int32_t>> measurements = { { 0x04, 100 }, { 0x06, 1000 }, { 0x07, -1000 }, { 0x08, 1 } };
+
+	client->add_request_value_callback(report_current_value, this);
+	receive_version(4);
+	for (std::size_t i = 0; i < measurements.size(); i++)
+	{
+		const std::string label = "command " + std::to_string(measurements[i].first);
+
+		connect();
+		hasCurrentValue = false;
+		receive_command(measurements[i].first, measurements[i].second, static_cast<std::uint8_t>(i));
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		hasCurrentValue = true;
+		EXPECT_EQ(1u, values_sent_for(0)) << label;
+		EXPECT_EQ(0u, values_sent_for(0)) << label;
+		receive_command(measurements[i].first, MEASUREMENTS[measurements[i].first - 0x04].stop, static_cast<std::uint8_t>(i));
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, AnOlderTaskControllerGetsNoFirstValue)
+{
+	const std::vector<std::pair<std::uint8_t, std::int32_t>> measurements = { { 0x04, 100 }, { 0x05, 10 }, { 0x06, 1000 }, { 0x07, -1000 }, { 0x08, 1 } };
+
+	client->add_request_value_callback(report_current_value, this);
+	receive_version(3);
+	connect();
+	for (const auto &measurement : measurements)
+	{
+		receive_command(measurement.first, measurement.second);
+		EXPECT_EQ(0u, values_sent_for(0)) << "command " << static_cast<int>(measurement.first);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsStopWhenTheTaskStartsOrStops)
+{
+	std::uint32_t distance = 0;
+
+	client->add_request_value_callback(report_current_value, this);
+	connect(); // In a task
+	for (const std::uint8_t status : { 0x00, 0x01 })
+	{
+		for (const auto &measurement : MEASUREMENTS)
+		{
+			receive_command(measurement.command, measurement.start);
+		}
+		queue_status(status);
+		client->test_wrapper_process_rx_messages();
+
+		distance += 10;
+		client->set_distance(distance);
+		time_source.simulate_delay_ms(100);
+		EXPECT_EQ(0u, values_sent_for(5)) << "status " << static_cast<int>(status);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsSurviveOtherStatusChanges)
+{
+	client->add_request_value_callback(report_current_value, this);
+	connect();
+	for (const auto &measurement : MEASUREMENTS)
+	{
+		receive_command(measurement.command, measurement.start);
+	}
+	queue_status(0x09);
+	client->test_wrapper_process_rx_messages();
+
+	client->set_distance(10);
+	time_source.simulate_delay_ms(100);
+	EXPECT_EQ(MEASUREMENTS.size(), values_sent_for(5));
+}
+
+TEST_F(TaskControllerClientConnectedTest, ADefaultDataRequestIsDroppedWhenTheTaskStops)
+{
+	client->add_default_process_data_requested_callback(record_offered_ddi, this);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 });
+	queue_status(0x00);
+	client->update();
+	EXPECT_TRUE(offeredDDIs.empty());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReceivedMessagesAreHandledInUpdate)
+{
+	queue_message({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_EQ(TaskControllerClient::Version::DraftInternationalStandard, client->get_connected_tc_version());
+
+	client->update();
+	EXPECT_EQ(TaskControllerClient::Version::SecondPublishedEdition, client->get_connected_tc_version());
+}
+
+TEST_F(TaskControllerClientConnectedTest, NackDuringAValueCallbackIsSafe)
+{
+	client->add_request_value_callback(nack_and_answer, this);
+	for (const std::uint8_t command : WALKED_MEASUREMENTS)
+	{
+		connect_with_two_measurements(command);
+		client->update();
+		EXPECT_EQ(2u, valueRequests) << "command " << static_cast<int>(command);
+		EXPECT_TRUE(client->get_is_connected()) << "command " << static_cast<int>(command); // The refusal waits for the next update
+
+		client->update();
+		EXPECT_FALSE(client->get_is_connected()) << "command " << static_cast<int>(command);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ACallbackCanRestartTheClientAndDecline)
+{
+	replacementPool = make_binary_pool(0x8D);
+
+	expect_callback_ends_the_walk(restart_and_decline, "restart");
+	expect_callback_ends_the_walk(reupload_and_decline, "re-upload");
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARestartDuringAStateChangeIsKept)
+{
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->update();
+
+	CallbackLogger logger;
+	logger.onLog = [this](const std::string &text) {
+		if (std::string::npos != text.find("Startup delay complete"))
+		{
+			client->restart();
+		}
+	};
+	CANStackLogger::set_can_stack_logger_sink(&logger);
+
+	time_source.simulate_delay_ms(6001);
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+
+	CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ARestartFromAnotherThreadDuringUpdateIsKept)
+{
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForStartUpDelay, 0);
+	queue_message({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Version, logged by update() before it looks at the state
+
+	PausingTimeSource pausingTimeSource;
+	std::thread appThread;
+	CallbackLogger logger;
+	logger.onLog = [this, &pausingTimeSource, &appThread](const std::string &) {
+		if (!appThread.joinable())
+		{
+			appThread = std::thread([this]() { client->restart(); });
+			while (!pausingTimeSource.paused)
+			{
+				std::this_thread::yield();
+			}
+		}
+	};
+	SystemTiming::override_time_source(&pausingTimeSource);
+	CANStackLogger::set_can_stack_logger_sink(&logger);
+
+	client->update();
+	CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+	const bool appThreadStarted = appThread.joinable();
+	if (appThreadStarted)
+	{
+		appThread.join();
+	}
+	SystemTiming::override_time_source(&time_source);
+	ASSERT_TRUE(appThreadStarted);
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ALogSinkCanCallBackIntoTheClient)
+{
+	std::uint32_t lines = 0;
+	CallbackLogger logger;
+	logger.onLog = [this, &lines](const std::string &) {
+		lines++;
+		client->on_value_changed_trigger(4, 3); // Takes the client's lock
+	};
+	CANStackLogger::set_can_stack_logger_sink(&logger);
+
+	connect();
+	receive({ 0x45, 0x00, 0x03, 0x00, 0x0A, 0x00, 0x00, 0x00 }); // New distance interval
+	receive({ 0x45, 0x00, 0x03, 0x00, 0x14, 0x00, 0x00, 0x00 }); // Altered distance interval
+	receive({ 0x02, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 }); // Default data request
+	receive({ 0x12, 0x00, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00 }); // Default data request for element 1
+	EXPECT_TRUE(client->reupload_device_descriptor_object_pool(make_binary_pool(0x8D)));
+	EXPECT_LE(5u, lines);
+
+	CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ALogSinkCanRestartTheClientWhenSendingFails)
+{
+	// Request value, set value and acknowledge, time interval, minimum, maximum and change
+	const std::vector<std::pair<std::uint8_t, std::uint8_t>> commandsAndValues = { { 0x42, 0 }, { 0x4A, 1 }, { 0x44, 1 }, { 0x46, 1 }, { 0x47, 10 }, { 0x48, 1 } };
+
+	currentValue = 5;
+	client->add_request_value_callback(report_current_value, this);
+	for (const auto &commandAndValue : commandsAndValues)
+	{
+		connect();
+		receive({ commandAndValue.first, 0x00, 0x03, 0x00, commandAndValue.second, 0x00, 0x00, 0x00 });
+		time_source.simulate_delay_ms(2); // Makes a time interval of 1 ms due
+
+		CallbackLogger logger;
+		logger.onLog = [this](const std::string &) { client->restart(); };
+		CANHardwareInterface::stop(); // Logs one error at the next transmit
+		CANStackLogger::set_can_stack_logger_sink(&logger);
+		client->update();
+		CANStackLogger::set_can_stack_logger_sink(&discardingLogger);
+		CANHardwareInterface::start(false);
+
+		EXPECT_FALSE(client->get_is_connected()) << "command " << static_cast<int>(commandAndValue.first);
+		client->update();
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MessagesFromAnEarlierRunAreDropped)
+{
+	const std::initializer_list<std::uint8_t> refusal = { 0x51, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForRequestTransferObjectPoolResponse);
+	queue_message(refusal);
+	client->terminate();
+	client->initialize(false);
+	client->update();
+	EXPECT_FALSE(client->test_wrapper_get_termination_requested());
+
+	queue_message(refusal);
+	client->update();
+	EXPECT_TRUE(client->test_wrapper_get_termination_requested());
+}
+
+TEST_F(TaskControllerClientConnectedTest, MessagesFromBeforeARestartAreDropped)
+{
+	client->add_request_value_callback(count_requests, this);
+	connect();
+	queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value
+	client->restart();
+	client->update();
+	connect();
+	client->update();
+	EXPECT_EQ(0u, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, WhatArrivesAfterAConnectionEndedIsNotHandledInTheNext)
+{
+	client->add_request_value_callback(count_requests, this);
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+
+	for (const bool restarted : { false, true })
+	{
+		connect();
+		if (restarted)
+		{
+			client->restart();
+		}
+		else
+		{
+			queue_nack();
+			queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value, right behind the NACK
+		}
+		client->update(); // Starts the delay before the next connection
+		queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value
+		queue_message({ 0x44, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00 }); // Time interval measurement
+		client->update();
+		time_source.simulate_delay_ms(6001);
+		client->update(); // The delay is over
+
+		connect();
+		time_source.simulate_delay_ms(2);
+		client->update();
+		EXPECT_EQ(0u, valueRequests) << "restarted " << restarted;
+		valueRequests = 0;
+		client->restart();
+		client->update();
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, MessagesFromBeforeARestartInAValueCallbackAreDropped)
+{
+	client->add_request_value_callback(queue_a_request_and_restart, this);
+	connect();
+	queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value
+	client->update();
+	EXPECT_EQ(1u, valueRequests);
+
+	client->update();
+	connect();
+	client->update();
+	EXPECT_EQ(1u, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, MessagesFromBeforeARestartInADefaultDataCallbackAreDropped)
+{
+	client->add_default_process_data_requested_callback(queue_a_request_and_restart_when_offered, this);
+	client->add_request_value_callback(count_requests, this);
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	request_default_data();
+	EXPECT_FALSE(client->get_is_connected());
+
+	client->update();
+	connect();
+	client->update();
+	EXPECT_EQ(0u, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, TheServerTimeoutCountsFromTheArrivalOfAStatusMessage)
+{
+	connect();
+	queue_status();
+	time_source.simulate_delay_ms(5999);
+	client->update();
+	EXPECT_TRUE(client->get_is_connected());
+
+	time_source.simulate_delay_ms(1);
+	client->update();
+	EXPECT_FALSE(client->get_is_connected());
+}
+
+TEST_F(TaskControllerClientConnectedTest, MessagesOverTheQueueLimitAreDropped)
+{
+	client->set_max_rx_queue_size(0);
+	queue_message({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	client->update();
+	EXPECT_EQ(TaskControllerClient::Version::DraftInternationalStandard, client->get_connected_tc_version());
+
+	client->set_max_rx_queue_size(TaskControllerClient::DEFAULT_MAX_RX_QUEUE_SIZE_BYTES);
+	queue_message({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	client->update();
+	EXPECT_EQ(TaskControllerClient::Version::SecondPublishedEdition, client->get_connected_tc_version());
+}
+
+TEST_F(TaskControllerClientConnectedTest, MeasurementsAndNacksFromAnotherThread)
+{
+	static constexpr std::uint16_t ROUNDS = 40; // MSVC wants a local constant captured unless it is static
+	client->add_request_value_callback(count_requests_slowly, this);
+
+	std::atomic<bool> done{ false };
+	std::atomic<std::uint32_t> updates{ 0 };
+	std::thread networkThread([this, &done, &updates]() {
+		for (std::uint16_t round = 0; round < ROUNDS; round++)
+		{
+			const std::uint32_t earlierRequests = valueRequests;
+			const auto ddi = static_cast<std::uint16_t>(0x100 + round);
+
+			for (std::uint16_t element = 0; element < 60; element++)
+			{
+				queue_message({ static_cast<std::uint8_t>(0x08 | ((element & 0x0F) << 4)), static_cast<std::uint8_t>(element >> 4), static_cast<std::uint8_t>(ddi & 0xFF), static_cast<std::uint8_t>(ddi >> 8), 0x01, 0x00, 0x00, 0x00 }); // Change threshold
+			}
+			while (earlierRequests == valueRequests)
+			{
+				std::this_thread::yield();
+			}
+			queue_nack();
+			// The NACK also drops the commands that are handled together with it, so the next round waits for the second update() from here
+			const std::uint32_t earlierUpdates = updates;
+			while ((updates - earlierUpdates) < 2)
+			{
+				std::this_thread::yield();
+			}
+		}
+		done = true;
+	});
+
+	while (!done)
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
+		client->update();
+		updates++;
+	}
+	networkThread.join();
+	EXPECT_LE(ROUNDS, valueRequests);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ConfigureDuringAnUploadFromAnotherThread)
+{
+	const std::uint32_t mixedChunks = count_mixed_chunks_during(2000, [this](std::uint32_t i) {
+		const auto fill = static_cast<std::uint8_t>((0 == (i % 2)) ? 0xAA : 0xBB);
+
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(std::make_shared<std::vector<std::uint8_t>>(60, fill), 1, 32, 32, true, false, true, false, true);
+		client->update();
+	});
+	EXPECT_EQ(0u, mixedChunks);
+}
+
+TEST_F(TaskControllerClientConnectedTest, AGeneratedPoolIsNotReadWhileItIsReplaced)
+{
+	const auto pool = make_pool(0x8D);
+
+	count_mixed_chunks_during(200, [this, &pool](std::uint32_t i) {
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Disconnected);
+		client->configure(pool, 1, 32, 32, true, false, true, false, true);
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+		client->update();
+		EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state()) << i;
+	});
+}
+
+TEST_F(TaskControllerClientConnectedTest, AppCallsAndMessagesFromOtherThreads)
+{
+	const auto pool = make_binary_pool(0x8D);
+	client->add_request_value_callback(count_requests, this);
+
+	std::atomic<bool> done{ false };
+	std::thread networkThread([this, &done]() {
+		for (std::uint32_t i = 0; i < 200; i++)
+		{
+			queue_message({ 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }); // Version
+			queue_status();
+			queue_message({ 0x42, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }); // Request value
+			queue_message({ 0x45, 0x00, 0x03, 0x00, 0x0A, 0x00, 0x00, 0x00 }); // Distance interval
+			queue_message({ 0x48, 0x00, 0x03, 0x00, 0x0A, 0x00, 0x00, 0x00 }); // Change threshold
+		}
+		done = true;
+	});
+	std::thread appThread([this, &done, &pool]() {
+		std::uint32_t distance = 0;
+
+		while (!done)
+		{
+			client->on_value_changed_trigger(4, 3);
+			client->set_distance(++distance);
+			client->restart();
+			client->configure(pool, 1, 32, 32, true, false, true, false, true);
+			client->reupload_device_descriptor_object_pool(pool);
+			static_cast<void>(client->test_wrapper_get_state());
+			static_cast<void>(client->get_is_task_active());
+			static_cast<void>(client->get_connected_tc_version());
+			static_cast<void>(client->get_connected_tc_option_supported(TaskControllerClient::ServerOptions::SupportsDocumentation));
+			static_cast<void>(client->get_number_booms_supported());
+			static_cast<void>(client->get_supports_documentation());
+		}
+	});
+
+	while (!done)
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::Connected);
+		client->update();
+	}
+	networkThread.join();
+	appThread.join();
+
+	client->restart();
+	client->update();
+	EXPECT_FALSE(client->get_is_connected());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsAnActivatedPool)
+{
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::Activated, "activated");
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Connected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTheFaultyObject)
+{
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "faulty object", 0x01, 0x02, 1234, 789);
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsEveryActivationError)
+{
+	const std::array<std::pair<std::uint8_t, std::uint8_t>, 4> errorBytes = { { { 0x02, 0x01 }, { 0x04, 0x04 }, { 0x08, 0x08 }, { 0x0F, 0x0F } } };
+
+	record_upload_results();
+	for (const auto &errors : errorBytes)
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+		receive({ 0x91, errors.first, 0xFF, 0xFF, 0xFF, 0xFF, errors.second, 0xFF });
+		expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "byte 2 " + std::to_string(errors.first), errors.first, errors.second);
+		client->initialize(false);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsARefusedTransfer)
+{
+	record_upload_results();
+	for (const std::uint8_t errorCode : { 0x01, 0x02 })
+	{
+		client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolTransferResponse);
+		receive({ 0x71, errorCode, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::TransferRefused, "error " + std::to_string(errorCode), errorCode);
+		EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state()) << static_cast<int>(errorCode);
+		client->initialize(false);
+	}
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTooLittleMemory)
+{
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForRequestTransferObjectPoolResponse);
+	receive({ 0x51, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::NotEnoughMemory, "not enough memory", 0x01);
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsAPoolThatCannotBeSerialized)
+{
+	const auto pool = make_pool(0x8D);
+	std::static_pointer_cast<task_controller_object::DeviceElementObject>(pool->get_object_by_id(1))->set_parent_object(NULL_OBJECT_ID);
+
+	record_upload_results();
+	client->configure(pool, 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::InvalidPool, "pool object");
+
+	client->initialize(false);
+	process_pool({ 'D', 'V', 'C' });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::InvalidPool, "supplied bytes");
+
+	client->initialize(false);
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::ProcessDDOP);
+	client->update();
+	EXPECT_TRUE(uploadResults.empty()) << "a corrected pool";
+	EXPECT_EQ(TaskControllerClient::StateMachineState::RequestStructureLabel, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, AStoppedClientTakesACorrectedPool)
+{
+	const auto correctedPool = make_binary_pool(0x01);
+
+	record_upload_results();
+	client->configure(make_binary_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	queue_message({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	client->update();
+	time_source.simulate_delay_ms(6001); // Over the start up delay
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, client->test_wrapper_get_state());
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "refused pool", 0x01, 0x02, 1234, 789);
+
+	client->configure(correctedPool, 1, 32, 32, true, false, true, false, true);
+	client->initialize(false);
+	client->update();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForStartUpDelay, client->test_wrapper_get_state());
+	expect_whole_upload_of(*correctedPool, "corrected pool");
+}
+
+TEST_F(TaskControllerClientConnectedTest, IgnoresAnswersInTheWrongState)
+{
+	record_upload_results();
+	connect();
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	receive({ 0x71, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	receive({ 0x51, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	EXPECT_TRUE(uploadResults.empty());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Connected, client->test_wrapper_get_state());
+}
+
+TEST_F(TaskControllerClientConnectedTest, IgnoresBroadcastsFromAnotherECU)
+{
+	const auto otherECU = test_helpers::force_claim_partnered_control_function(0xE3, 0);
+
+	record_upload_results();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, otherECU, { 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF }));
+	CANNetworkManager::CANNetwork.update();
+	client->test_wrapper_process_rx_messages();
+	EXPECT_TRUE(uploadResults.empty());
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse, client->test_wrapper_get_state());
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForServerStatusMessage);
+	CANNetworkManager::CANNetwork.process_receive_can_message_frame(test_helpers::create_message_frame_broadcast(5, 0xCB00, otherECU, { 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0xFF }));
+	CANNetworkManager::CANNetwork.update();
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::WaitForServerStatusMessage, client->test_wrapper_get_state());
+
+	queue_status();
+	client->test_wrapper_process_rx_messages();
+	EXPECT_EQ(TaskControllerClient::StateMachineState::SendWorkingSetMaster, client->test_wrapper_get_state()) << "our TC";
+}
+
+TEST_F(TaskControllerClientConnectedTest, UploadResultListenerCanCallTheClient)
+{
+	auto stateSeen = TaskControllerClient::StateMachineState::Connected;
+	bool connectedSeen = true;
+	bool returned = false;
+
+	client->get_object_pool_upload_result_event_dispatcher().add_listener([this, &stateSeen, &connectedSeen, &returned](const TaskControllerClient::ObjectPoolUploadResult &) {
+		stateSeen = client->get_state();
+		connectedSeen = client->get_is_connected();
+		client->restart();
+		returned = true;
+	});
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	EXPECT_TRUE(returned);
+	EXPECT_EQ(TaskControllerClient::StateMachineState::Disconnected, stateSeen);
+	EXPECT_FALSE(connectedSeen);
+	EXPECT_TRUE(client->get_is_initialized());
+}
+
+TEST_F(TaskControllerClientConnectedTest, ReportsTheUploadResultAgainAfterAReupload)
+{
+	record_upload_results();
+	client->configure(make_pool(0x8D), 1, 32, 32, true, false, true, false, true);
+	connect();
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::Activated, "first upload");
+
+	ASSERT_TRUE(client->reupload_device_descriptor_object_pool(make_pool(0x01)));
+	let_the_tc_delete_the_pool();
+	client->update();
+	EXPECT_TRUE(uploadResults.empty()) << "deactivation and deletion";
+
+	client->test_wrapper_set_state(TaskControllerClient::StateMachineState::WaitForObjectPoolActivateResponse);
+	receive({ 0x91, 0x01, 0xD2, 0x04, 0x15, 0x03, 0x02, 0xFF });
+	expect_upload_result(TaskControllerClient::ObjectPoolUploadResult::Outcome::ActivationRefused, "re-upload", 0x01, 0x02, 1234, 789);
 }

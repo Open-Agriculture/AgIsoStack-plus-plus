@@ -2509,6 +2509,19 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputArchedBarGraphTests)
 	EXPECT_FALSE(outputArchedBarGraph.get_is_valid(objects));
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicJustification)
+{
+	ScaledGraphicObject scaledGraphic;
+	auto vertical = ScaledGraphicObject::VerticalJustification::PositionTop;
+	auto horizontal = ScaledGraphicObject::HorizontalJustification::PositionLeft;
+
+	// ISO 11783-6:2018 Table B.76: bits 3-4 are the horizontal justification, bits 5-6 the vertical one
+	scaledGraphic.set_scale_type((2 << 3) | (1 << 5));
+	scaledGraphic.get_justification(vertical, horizontal);
+	EXPECT_EQ(ScaledGraphicObject::HorizontalJustification::PositionRight, horizontal);
+	EXPECT_EQ(ScaledGraphicObject::VerticalJustification::PositionMiddle, vertical);
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, PictureGraphicTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
@@ -3476,6 +3489,38 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, WindowMaskTests)
 	EXPECT_EQ(testValue, 1);
 }
 
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ExternalObjectPointerIsAllowedInItsParents)
+{
+	// ISO 11783-6:2018 Table A.2
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	const auto add = [&objects](std::uint16_t id, const std::shared_ptr<VTObject> &object) {
+		object->set_id(id);
+		objects[id] = object;
+	};
+	add(1, std::make_shared<ExternalObjectPointer>());
+	add(2, std::make_shared<OutputString>());
+	add(3, std::make_shared<FillAttributes>());
+
+	const auto expectChildTypes = [&objects](const std::shared_ptr<VTObject> &parent) {
+		parent->set_id(100);
+		parent->add_child(1, 0, 0);
+		EXPECT_TRUE(parent->get_is_valid(objects)) << "Parent type " << static_cast<int>(parent->get_object_type());
+		parent->add_child(3, 0, 0);
+		EXPECT_FALSE(parent->get_is_valid(objects)) << "Parent type " << static_cast<int>(parent->get_object_type());
+	};
+	expectChildTypes(std::make_shared<DataMask>());
+	expectChildTypes(std::make_shared<AlarmMask>());
+	expectChildTypes(std::make_shared<Container>());
+	expectChildTypes(std::make_shared<SoftKeyMask>());
+	expectChildTypes(std::make_shared<Key>());
+	expectChildTypes(std::make_shared<Button>());
+
+	auto keyGroup = std::make_shared<KeyGroup>();
+	keyGroup->set_name_object_id(2);
+	keyGroup->set_key_group_icon(2);
+	expectChildTypes(keyGroup);
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ExternalObjectPointerTests)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
@@ -3958,6 +4003,90 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, OutputGraphicAttributeIDsMatchAnnexB)
 	EXPECT_EQ(arched.get_target_value(), 30);
 }
 
+/// @brief Creates an animation with 5 items 100 to 104 and the sequence 1 to 3
+static Animation create_animation(std::uint8_t options, std::uint8_t value, bool enabled)
+{
+	Animation animation;
+	for (std::uint16_t i = 0; i < 5; i++)
+	{
+		animation.add_child(100 + i, 0, 0);
+	}
+	animation.set_first_child_index(1);
+	animation.set_last_child_index(3);
+	animation.set_default_child_index(4);
+	animation.set_options(options);
+	animation.set_value(value);
+	animation.set_enabled(enabled);
+	return animation;
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AnimationAttributeIDsMatchAnnexB)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+
+	// Animation, ISO 11783-6 Table B.72
+	auto animation = create_animation(0x05, 2, true);
+	animation.set_width(100);
+	animation.set_height(50);
+	animation.set_refresh_interval(300);
+	expect_attribute_ids(animation, { { 0, 44 }, { 1, 100 }, { 2, 50 }, { 3, 300 }, { 4, 2 }, { 5, 1 }, { 6, 1 }, { 7, 3 }, { 8, 4 }, { 9, 5 } });
+	EXPECT_FALSE(animation.set_attribute(0, 1, objects, error));
+	EXPECT_EQ(error, VTObject::AttributeError::InvalidAttributeID);
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AnimationDisabledBehaviour)
+{
+	// Pause, reset to first, default object and blank, each disabled at value 2
+	const std::array<std::uint16_t, 4> shown = { 102, 101, 104, NULL_OBJECT_ID };
+	const std::array<std::uint8_t, 4> values = { 2, 1, 2, 2 };
+	for (std::uint8_t mode = 0; mode < 4; mode++)
+	{
+		auto animation = create_animation(static_cast<std::uint8_t>(0x01 | (mode << 1)), 2, true);
+		EXPECT_EQ(102, animation.get_shown_object_id());
+		animation.change_enabled(false);
+		EXPECT_EQ(shown[mode], animation.get_shown_object_id());
+		EXPECT_EQ(values[mode], animation.get_value());
+		EXPECT_FALSE(animation.advance());
+	}
+	// Disabled in the object pool
+	EXPECT_EQ(101, create_animation(0x02, 2, false).get_shown_object_id());
+
+	// A paused single shot goes on where it was, the other modes start it again
+	auto paused = create_animation(0x00, 2, false);
+	paused.change_enabled(true);
+	EXPECT_EQ(2, paused.get_value());
+	auto blank = create_animation(0x06, 2, false);
+	blank.change_enabled(true);
+	EXPECT_EQ(1, blank.get_value());
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AnimationValuesOutsideTheSequence)
+{
+	// Below the first child, the first child is skipped
+	auto below = create_animation(0x01, 0, true);
+	EXPECT_EQ(100, below.get_shown_object_id());
+	EXPECT_TRUE(below.advance());
+	EXPECT_EQ(2, below.get_value());
+
+	// No chosen item shows nothing until the next step
+	auto singleShot = create_animation(0x00, Animation::NO_ITEM, true);
+	EXPECT_EQ(NULL_OBJECT_ID, singleShot.get_shown_object_id());
+	EXPECT_TRUE(singleShot.advance());
+	EXPECT_EQ(3, singleShot.get_value());
+	auto loop = create_animation(0x01, Animation::NO_ITEM, true);
+	EXPECT_TRUE(loop.advance());
+	EXPECT_EQ(1, loop.get_value());
+
+	// Invalid indexes show nothing while the animation is enabled, and it stands still
+	auto invalid = create_animation(0x01, 1, true);
+	invalid.set_last_child_index(5);
+	EXPECT_EQ(NULL_OBJECT_ID, invalid.get_shown_object_id());
+	EXPECT_FALSE(invalid.advance());
+	invalid.change_enabled(false);
+	EXPECT_EQ(101, invalid.get_shown_object_id());
+}
+
 TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicAttributeIDsMatchAnnexB)
 {
 	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
@@ -3990,4 +4119,31 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2WithANullRefe
 
 	designator->set_auxiliary_object_id(99); // Missing object
 	EXPECT_FALSE(designator->get_is_valid(objects));
+}
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, ScaledGraphicIsAllowedInItsParents)
+{
+	// ISO 11783-6:2018 Table A.2
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	const auto add = [&objects](std::uint16_t id, const std::shared_ptr<VTObject> &object) {
+		object->set_id(id);
+		objects[id] = object;
+	};
+	add(1, std::make_shared<ScaledGraphicObject>());
+	add(2, std::make_shared<OutputString>());
+	add(3, std::make_shared<FillAttributes>());
+
+	const auto expectChildTypes = [&objects](const std::shared_ptr<VTObject> &parent) {
+		parent->set_id(100);
+		parent->add_child(1, 0, 0);
+		EXPECT_TRUE(parent->get_is_valid(objects)) << "Parent type " << static_cast<int>(parent->get_object_type());
+		parent->add_child(3, 0, 0);
+		EXPECT_FALSE(parent->get_is_valid(objects)) << "Parent type " << static_cast<int>(parent->get_object_type());
+	};
+	expectChildTypes(std::make_shared<WorkingSet>());
+	expectChildTypes(std::make_shared<DataMask>());
+	expectChildTypes(std::make_shared<AlarmMask>());
+	expectChildTypes(std::make_shared<Container>());
+	expectChildTypes(std::make_shared<Key>());
+	expectChildTypes(std::make_shared<Button>());
 }

@@ -161,7 +161,7 @@ namespace isobus
 		/// You should implement this function to change the designator of the object and return whether or not it was successful.
 		/// @param[in] clientControlFunction The control function which is requesting the designator change.
 		/// @param[in] objectIDToAlter The object ID of the object to change the designator of.
-		/// @param[in] designator The new designator to set for the object.
+		/// @param[in] designator The new designator to set for the object, up to 128 bytes without a terminator. It should be UTF-8, but the server doesn't check that.
 		/// @returns Whether or not the designator change was successful.
 		virtual bool change_designator(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t objectIDToAlter, const std::vector<std::uint8_t> &designator) = 0;
 
@@ -223,7 +223,8 @@ namespace isobus
 		/// @param[in] dataDescriptionIndex The data description index of the data element that was acknowledged.
 		/// @param[in] elementNumber The element number of the data element that was acknowledged.
 		/// @param[in] errorCodesFromClient The error codes that the client sent in the acknowledgement. This will be a bitfield defined by the ProcessDataAcknowledgeErrorCodes enum.
-		/// @param[in] processDataCommand The process data command that was acknowledged.
+		/// @param[in] processDataCommand The process data command that was acknowledged. A client before version 4
+		/// doesn't name the command, which arrives as ProcessDataCommands::ClientTask (0x0F).
 		virtual void on_process_data_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint8_t errorCodesFromClient, ProcessDataCommands processDataCommand) = 0;
 
 		/// @brief This function will be called by the server when a client's version information is received.
@@ -466,6 +467,13 @@ namespace isobus
 			bool isVersionRequested = false; ///< Whether or not we have requested the client's version.
 		};
 
+		/// @brief Stores that a control function which is not an active client sent us a client task message.
+		struct UnknownClientTask
+		{
+			std::shared_ptr<ControlFunction> source; ///< The control function that sent the message.
+			std::uint32_t timestamp_ms; ///< When the message was processed.
+		};
+
 		/// @brief Stores messages received from task controller clients for processing later.
 		/// @details This is used to avoid processing messages on the CAN stack's thread.
 		/// Messages are actually processed in process_rx_messages which is called by update().
@@ -519,6 +527,16 @@ namespace isobus
 		/// @param[in] clientControlFunction The control function to send the message to
 		/// @returns true if the message was sent, otherwise false
 		bool nack_process_data_command(std::shared_ptr<ControlFunction> clientControlFunction) const;
+
+		/// @brief Handles a client task message sent to us by a control function that is not an active client.
+		/// @details The first message is only remembered, since some clients send it just before their working set master message.
+		/// A second one within the client task timeout is answered with a NACK, so that the client connects again.
+		/// @param[in] clientControlFunction The control function that sent the message
+		void process_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction);
+
+		/// @brief Forgets the client task message that a control function sent before it was an active client.
+		/// @param[in] clientControlFunction The control function to forget the message of
+		void forget_unknown_client_task(std::shared_ptr<ControlFunction> clientControlFunction);
 
 		/// @brief Sends a response to a request structure label command.
 		/// @param[in] clientControlFunction The control function to send the message to
@@ -582,24 +600,35 @@ namespace isobus
 		/// @returns true if the message was sent, otherwise false
 		bool send_process_data_acknowledge(std::shared_ptr<ControlFunction> clientControlFunction, std::uint16_t dataDescriptionIndex, std::uint16_t elementNumber, std::uint8_t errorBitfield, ProcessDataCommands processDataCommand) const;
 
-		/// @brief Sends a process data message to a client with a slightly shorter signature than calling send_can_message.
+		/// @brief Sends a process data message to a client, with the priority the command has in the reported version.
 		/// @param[in] clientControlFunction The control function to send the message to
 		/// @param[in] dataBuffer The data to send
 		/// @param[in] dataLength The data buffer length
-		/// @param[in] priority The priority of the message, normally 5
+		/// @returns true if the message was sent, otherwise false
+		bool send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
+		                                 const std::uint8_t *dataBuffer,
+		                                 std::uint32_t dataLength) const;
+
+		/// @brief Sends a process data message to a client with a given priority.
+		/// @param[in] clientControlFunction The control function to send the message to
+		/// @param[in] dataBuffer The data to send
+		/// @param[in] dataLength The data buffer length
+		/// @param[in] priority The priority of the message
 		/// @returns true if the message was sent, otherwise false
 		bool send_process_data_to_client(std::shared_ptr<ControlFunction> clientControlFunction,
 		                                 const std::uint8_t *dataBuffer,
 		                                 std::uint32_t dataLength,
-		                                 CANIdentifier::CANPriority priority = CANIdentifier::CANPriority::Priority5) const;
+		                                 CANIdentifier::CANPriority priority) const;
 
 		static constexpr std::uint32_t STATUS_MESSAGE_RATE_MS = 2000; ///< The rate at which status messages are sent to the clients in milliseconds.
 		static constexpr std::uint32_t MIN_STATUS_MESSAGE_INTERVAL_MS = 200; ///< Minimum interval between status messages in milliseconds.
+		static constexpr std::uint32_t CLIENT_TASK_TIMEOUT_MS = 6000; ///< How long a client may be silent before it is removed (ISO 11783-10:2015 6.6.3).
 
 		LanguageCommandInterface languageCommandInterface; ///< The language command interface used to communicate with the client which language/units are in use.
 		std::shared_ptr<InternalControlFunction> serverControlFunction; ///< The control function used to communicate with the clients.
 		std::deque<CANMessage> rxMessageQueue; ///< A queue of messages received from the clients which will be processed when update is called.
 		std::deque<std::shared_ptr<ActiveClient>> activeClients; ///< A list of clients that are currently being communicated with.
+		std::deque<UnknownClientTask> unknownClientTasks; ///< The control functions that may get a NACK for their next client task message.
 #if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
 		std::condition_variable updateWakeupCondition; ///< A condition variable you can optionally use to update the interface when messages are received
 		std::mutex messagesMutex; ///< A mutex used to protect the rxMessageQueue.
@@ -615,7 +644,7 @@ namespace isobus
 		const std::uint8_t optionsBitfieldToReport; ///< The options bitfield that will be reported as supported by the TC.
 		std::uint8_t currentStatusByte = 0; ///< The current status byte to send in the status message.
 		std::uint8_t currentCommandByte = 0; ///< The current command byte to send in the status message.
-		std::uint8_t currentCommandSourceAddress = NULL_CAN_ADDRESS; ///< The current command source address to send in the status message.
+		std::uint8_t currentCommandSourceAddress = 0x00; ///< The current command source address to send in the status message.
 		bool initialized = false; ///< Whether or not the task controller server has been initialized.
 	};
 } // namespace isobus

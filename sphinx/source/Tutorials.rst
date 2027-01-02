@@ -10,6 +10,7 @@ Tutorials
    Tutorials/Receiving Messages
    Tutorials/Transport Layer
    Tutorials/Virtual Terminal Basics
+   Tutorials/Testing with AgIsoVirtualTerminal
    Tutorials/PGN Requests
    Tutorials/Debug Logging
    Tutorials/ISOBUS Shortcut Button
