@@ -808,8 +808,11 @@ namespace isobus
 		AuxiliaryAssignmentResult unassign_auxiliary_function(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> functionWorkingSet, std::uint16_t functionObjectID);
 
 		/// @brief Returns the assignment of each known Auxiliary Function
+		/// @details The Auxiliary Capabilities response reports these. An application that makes the assignments itself overrides this
+		/// to return its own. The server calls it from update().
+		/// Only an assignment with an inputWorkingSet, isAcknowledged true and hasFailed false is reported as assigned.
 		/// @returns The assignments, including unassigned functions
-		std::vector<AuxiliaryAssignment> get_auxiliary_assignments() const;
+		virtual std::vector<AuxiliaryAssignment> get_auxiliary_assignments() const;
 
 		/// @brief Returns the event dispatcher for auxiliary assignment events, called from update()
 		/// @returns The event dispatcher for auxiliary assignment events

@@ -58,6 +58,13 @@ public:
 		return requestedMemory <= availableMemory;
 	}
 
+	std::vector<AuxiliaryAssignment> get_auxiliary_assignments() const override
+	{
+		return get_auxiliary_assignments_handled_by_application() ? applicationAssignments : VirtualTerminalServer::get_auxiliary_assignments();
+	}
+
+	std::vector<AuxiliaryAssignment> applicationAssignments;
+
 	bool reserve_object_pool_memory(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet) override
 	{
 		reservingWorkingSets.push_back(workingSet);
@@ -5774,6 +5781,37 @@ TEST_F(VirtualTerminalServerAuxiliaryControlTest, AuxiliaryCapabilitiesListTheUn
 	EXPECT_EQ(0x03, functionUnits[13]);
 
 	EXPECT_EQ(0x00, invalidTypeResponse.data[1]);
+}
+
+TEST_F(VirtualTerminalServerAuxiliaryControlTest, AuxiliaryCapabilitiesReportTheAssignmentsOfTheApplication)
+{
+	std::vector<std::uint8_t> inputUnits;
+	std::vector<std::uint8_t> functionUnits;
+	ASSERT_TRUE(start(0x71, 0xEE, 0xEF, { { FUNCTION_OBJECT_ID, BOOLEAN_NON_LATCHING }, { OTHER_FUNCTION_OBJECT_ID, BOOLEAN_NON_LATCHING } }, { { INPUT_OBJECT_ID, BOOLEAN_NON_LATCHING }, { OTHER_INPUT_OBJECT_ID, BOOLEAN_NON_LATCHING } }));
+	server->version = VirtualTerminalBase::VTVersion::Version5;
+	server->set_auxiliary_assignments_handled_by_application(true);
+
+	VirtualTerminalServer::AuxiliaryAssignment assignment;
+	assignment.functionWorkingSet = get_working_set(implement);
+	assignment.functionObjectID = FUNCTION_OBJECT_ID;
+	assignment.inputWorkingSet = get_working_set(inputUnit);
+	assignment.inputObjectID = INPUT_OBJECT_ID;
+	assignment.isAcknowledged = true;
+	server->applicationAssignments.push_back(assignment);
+
+	receive_from_client(serverCF, implement, { 0x27, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(read_tp_from_server(testPlugin, serverCF, implement, inputUnits));
+	receive_from_client(serverCF, implement, { 0x27, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	ASSERT_TRUE(read_tp_from_server(testPlugin, serverCF, implement, functionUnits));
+	server->applicationAssignments.clear();
+
+	// Only the matching objects are assigned
+	const std::vector<std::uint8_t> expectedInputSets = { 2, 1, BOOLEAN_NON_LATCHING, 0x02, 1, BOOLEAN_NON_LATCHING, 0x00 };
+	const std::vector<std::uint8_t> expectedFunctionSets = { 2, 1, BOOLEAN_NON_LATCHING, 0x03, 1, BOOLEAN_NON_LATCHING, 0x01 };
+	ASSERT_EQ(17U, inputUnits.size());
+	EXPECT_EQ(expectedInputSets, std::vector<std::uint8_t>(inputUnits.begin() + 10, inputUnits.end()));
+	ASSERT_EQ(17U, functionUnits.size());
+	EXPECT_EQ(expectedFunctionSets, std::vector<std::uint8_t>(functionUnits.begin() + 10, functionUnits.end()));
 }
 
 TEST_F(VirtualTerminalServerAuxiliaryControlTest, MovedFunctionGivesUpItsInputBeforeAnotherFunctionGetsIt)
