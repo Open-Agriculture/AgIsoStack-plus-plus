@@ -727,7 +727,19 @@ namespace isobus
 	{
 		activeWorkingSet = workingSet;
 		activeWorkingSetMasterAddress = workingSet->get_control_function()->get_address();
-		activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSet->get_working_set_object())->get_active_mask();
+		update_active_working_set_masks();
+	}
+
+	void VirtualTerminalServer::update_active_working_set_masks()
+	{
+		const auto workingSetObject = (nullptr == activeWorkingSet) ? nullptr : activeWorkingSet->get_working_set_object();
+
+		if ((nullptr != workingSetObject) && (VirtualTerminalObjectType::WorkingSet == workingSetObject->get_object_type()))
+		{
+			activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
+			const auto softKeyMask = get_soft_key_mask_of(activeWorkingSet->get_object_by_id(activeWorkingSetDataMaskObjectID), activeWorkingSet);
+			activeWorkingSetSoftkeyMaskObjectID = (nullptr == softKeyMask) ? NULL_OBJECT_ID : softKeyMask->get_id();
+		}
 	}
 
 	bool VirtualTerminalServer::get_is_drawn_by(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet, std::uint16_t rootID, std::uint16_t objectID)
@@ -1172,11 +1184,7 @@ namespace isobus
 
 		if (nullptr != activatedWorkingSet)
 		{
-			// The change is announced at once, not with the next cyclic message (ISO 11783-6:2018 4.6.8 Table 2, G.2)
-			if (send_status_message())
-			{
-				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-			}
+			// update() announces the change, not only with the next cyclic message (ISO 11783-6:2018 4.6.8 Table 2, G.2)
 			request_shown_mask_validation(activatedWorkingSet);
 			process_active_mask_macros(workingSet, EventID::OnHide);
 			process_active_mask_macros(activatedWorkingSet, EventID::OnShow);
@@ -2692,11 +2700,6 @@ namespace isobus
 			activeWorkingSetMasterAddress = NULL_CAN_ADDRESS;
 			activeWorkingSetDataMaskObjectID = NULL_OBJECT_ID;
 			activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID;
-
-			if (send_status_message())
-			{
-				statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
-			}
 		}
 	}
 
@@ -8375,6 +8378,43 @@ namespace isobus
 		                                                      get_priority());
 	}
 
+	VirtualTerminalServer::StatusContent VirtualTerminalServer::get_status_content() const
+	{
+		return { activeWorkingSetMasterAddress, activeWorkingSetDataMaskObjectID, activeWorkingSetSoftkeyMaskObjectID, isAuxiliaryLearnModeReported || (0 != (busyCodesBitfield & get_bit(AUXILIARY_LEARN_MODE_BIT))) };
+	}
+
+	void VirtualTerminalServer::update_reported_status()
+	{
+		update_active_working_set_masks();
+		// Read once, as the application can change it from another thread while the message is sent
+		isAuxiliaryLearnModeReported = isAuxiliaryLearnModeActive;
+	}
+
+	void VirtualTerminalServer::remember_sent_status()
+	{
+		lastSentStatus = get_status_content();
+		lastSentStatusTimestamp_ms = SystemTiming::get_timestamp_ms();
+	}
+
+	void VirtualTerminalServer::send_status_message_if_changed()
+	{
+		update_reported_status();
+		const StatusContent current = get_status_content();
+		const bool isChanged = (current.masterAddress != lastSentStatus.masterAddress) ||
+		  (current.dataMaskObjectID != lastSentStatus.dataMaskObjectID) ||
+		  (current.softKeyMaskObjectID != lastSentStatus.softKeyMaskObjectID) ||
+		  (current.isLearnModeActive != lastSentStatus.isLearnModeActive);
+
+		if (isChanged &&
+		    (SystemTiming::time_expired_ms(lastSentStatusTimestamp_ms, MIN_STATUS_MESSAGE_SPACING_MS)) &&
+		    (send_status_message()))
+		{
+			// The next cyclic message follows one period after this one
+			statusMessageTimestamp_ms = SystemTiming::get_timestamp_ms();
+			remember_sent_status();
+		}
+	}
+
 	bool VirtualTerminalServer::send_supported_objects(std::shared_ptr<ControlFunction> destination) const
 	{
 		auto supportedObjects = get_supported_objects();
@@ -8542,28 +8582,14 @@ namespace isobus
 			activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
 		}
 
-		// Read once, as the application can change it from another thread while the message is sent
-		const bool wasLearnModeReported = isAuxiliaryLearnModeReported;
-		isAuxiliaryLearnModeReported = isAuxiliaryLearnModeActive;
-		const bool isLearnModeChanged = (wasLearnModeReported != isAuxiliaryLearnModeReported);
+		update_reported_status();
 		if ((isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS)) &&
 		    (send_status_message()))
 		{
 			// On a fixed grid, so the period does not grow by the latency of each update() call. A status message more than
 			// a tenth of a period late restarts the grid, or the next one would follow it after less than 0.9 s
 			statusMessageTimestamp_ms = isobus::SystemTiming::get_next_period_start_ms(statusMessageTimestamp_ms, STATUS_MESSAGE_INTERVAL_MS, STATUS_MESSAGE_INTERVAL_MS / 10);
-		}
-		// The timestamp can be a tenth of a period before the last message was sent, see above
-		else if (isLearnModeChanged &&
-		         (isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, MIN_STATUS_MESSAGE_SPACING_MS + (STATUS_MESSAGE_INTERVAL_MS / 10))) &&
-		         (send_status_message()))
-		{
-			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
-		}
-		else
-		{
-			// Not sent yet, so the next update() tries again
-			isAuxiliaryLearnModeReported = wasLearnModeReported;
+			remember_sent_status();
 		}
 
 		struct ParsedWorkingSet
@@ -8644,7 +8670,6 @@ namespace isobus
 					    (ws->get_control_function()->get_address() == activeWorkingSetMasterAddress))
 					{
 						activeWorkingSet = ws;
-						activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(workingSetObject)->get_active_mask();
 					}
 					else if (std::static_pointer_cast<WorkingSet>(workingSetObject)->get_selectable())
 					{
@@ -8700,6 +8725,8 @@ namespace isobus
 		}
 		update_auxiliary_assignments();
 		end_expired_or_hidden_mask_locks();
+		// Last, so it follows the responses to the commands and object pools that changed it
+		send_status_message_if_changed();
 	}
 }
 #endif // !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO

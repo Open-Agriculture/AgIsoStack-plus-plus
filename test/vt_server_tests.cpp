@@ -1477,6 +1477,165 @@ TEST_F(VirtualTerminalServerBusTest, StatusMessageAfterALateOneWaitsAtLeastNineT
 	EXPECT_TRUE(sentOneSecondAfterTheLateOne);
 }
 
+/// @brief A connected client with Data Mask 1000 (Soft Key Mask 2000), Data Mask 1001 (Soft Key Mask 2001) and Alarm Mask 1002 (no Soft Key Mask)
+class VirtualTerminalServerStatusMasksTest : public VirtualTerminalServerBusTest
+{
+protected:
+	void SetUp() override
+	{
+		VirtualTerminalServerBusTest::SetUp();
+		std::vector<std::uint8_t> pool = { 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x00 };
+		pool.insert(pool.end(), { 0xE8, 0x03, 0x01, 0x00, 0xD0, 0x07, 0x00, 0x00, 0xE9, 0x03, 0x01, 0x00, 0xD1, 0x07, 0x00, 0x00 });
+		pool.insert(pool.end(), { 0xEA, 0x03, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x03, 0x00, 0x00 });
+		pool.insert(pool.end(), { 0xD0, 0x07, 0x04, 0x00, 0x00, 0x00, 0xD1, 0x07, 0x04, 0x00, 0x00, 0x00 });
+		ASSERT_TRUE(upload_pool(pool));
+		CANMessageFrame cyclicStatus = {};
+		// Every test starts right after a cyclic message
+		ASSERT_TRUE(poll_for_response(*server, testPlugin, 0xFE, cyclicStatus, 250));
+		run_and_record(500);
+	}
+
+	/// @brief Runs update() every 10 ms and records the VT to ECU frames
+	void run_and_record(std::uint32_t duration_ms)
+	{
+		CANMessageFrame frame = {};
+
+		frames.clear();
+		testPlugin.clear_queue();
+		for (std::uint32_t elapsed_ms = 0; elapsed_ms < duration_ms; elapsed_ms += 10)
+		{
+			server->run_update();
+			time_source.update_for_ms(10);
+			while (testPlugin.read_frame(frame, 1))
+			{
+				if (0xE6 == get_pdu_format(frame))
+				{
+					frames.push_back(payload_of(frame));
+				}
+			}
+		}
+	}
+
+	/// @brief The mask object IDs of each recorded VT Status message, as the Data or Alarm Mask and the Soft Key Mask
+	std::vector<std::pair<int, int>> reported_masks() const
+	{
+		std::vector<std::pair<int, int>> masks;
+		for (const auto &frame : frames)
+		{
+			if (0xFE == frame[0])
+			{
+				masks.emplace_back(frame[2] | (frame[3] << 8), frame[4] | (frame[5] << 8));
+			}
+		}
+		return masks;
+	}
+
+	void change_active_mask(std::uint8_t lowByteOfMask)
+	{
+		receive_from_client(internalECU, client, { 0xAD, 0x00, 0x00, lowByteOfMask, 0x03, 0xFF, 0xFF, 0xFF });
+	}
+
+	std::vector<std::vector<std::uint8_t>> frames; ///< The frames of the last run_and_record()
+};
+
+TEST_F(VirtualTerminalServerStatusMasksTest, ChangeActiveMaskIsReportedRightAfterItsResponse)
+{
+	CANMessageFrame status = {};
+	ASSERT_TRUE(read_status_message(*server, testPlugin, status));
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFE, 0x81, 0xE8, 0x03, 0xD0, 0x07, 0x00, 0xFF }), payload_of(status));
+
+	change_active_mask(0xE9);
+	run_and_record(100);
+	ASSERT_EQ(2U, frames.size());
+	EXPECT_EQ(0xAD, frames[0][0]);
+	EXPECT_EQ((std::vector<std::pair<int, int>>{ { 1001, 2001 } }), reported_masks());
+	// The next one is sent a period after the change
+	run_and_record(850);
+	EXPECT_TRUE(reported_masks().empty());
+	run_and_record(100);
+	EXPECT_EQ(1U, reported_masks().size());
+
+	run_and_record(300);
+	change_active_mask(0xEA);
+	run_and_record(100);
+	EXPECT_EQ((std::vector<std::pair<int, int>>{ { 1002, NULL_OBJECT_ID } }), reported_masks());
+}
+
+TEST_F(VirtualTerminalServerStatusMasksTest, ChangeSoftKeyMaskIsReported)
+{
+	// Data Mask 1000 gets Soft Key Mask 2001
+	receive_from_client(internalECU, client, { 0xAE, 0x01, 0xE8, 0x03, 0xD1, 0x07, 0xFF, 0xFF });
+	run_and_record(100);
+	EXPECT_EQ((std::vector<std::pair<int, int>>{ { 1000, 2001 } }), reported_masks());
+}
+
+TEST_F(VirtualTerminalServerStatusMasksTest, FastChangesAreReportedAtMostFiveTimesPerSecond)
+{
+	change_active_mask(0xE9);
+	run_and_record(50);
+	EXPECT_EQ((std::vector<std::pair<int, int>>{ { 1001, 2001 } }), reported_masks());
+	change_active_mask(0xEA);
+	run_and_record(50);
+	EXPECT_TRUE(reported_masks().empty());
+	change_active_mask(0xE8);
+	run_and_record(90);
+	EXPECT_TRUE(reported_masks().empty());
+	// Only the last change is reported, once 200 ms have passed
+	run_and_record(30);
+	EXPECT_EQ((std::vector<std::pair<int, int>>{ { 1000, 2000 } }), reported_masks());
+}
+
+TEST_F(VirtualTerminalServerStatusMasksTest, LosingTheActiveWorkingSetKeepsTheSpacing)
+{
+	change_active_mask(0xE9);
+	run_and_record(50);
+	EXPECT_EQ(1U, reported_masks().size());
+	// Delete Object Pool
+	receive_from_client(internalECU, client, { 0xB2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+	run_and_record(140);
+	EXPECT_TRUE(reported_masks().empty());
+	run_and_record(30);
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF }), frames[0]);
+}
+
+TEST_F(VirtualTerminalServerStatusMasksTest, RejectedPoolUpdateIsAnsweredBeforeTheStatus)
+{
+	// The shown Data Mask 1000 gets the missing object 2457 as its child
+	receive_tp_from_client(internalECU, client, { 0x11, 0xE8, 0x03, 0x01, 0x00, 0xD0, 0x07, 0x01, 0x00, 0x99, 0x09, 0x00, 0x00, 0x00, 0x00 });
+	receive_from_client(internalECU, client, { 0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+
+	// The pool is parsed on another thread, so wait for it in real time. The first status without an active working set ends the wait
+	std::vector<std::vector<std::uint8_t>> received;
+	const auto isInactiveStatus = [](const std::vector<std::uint8_t> &frame) { return (0xFE == frame[0]) && (0xFF == frame[1]); };
+	for (int attempt = 0; (attempt < 200) && std::none_of(received.begin(), received.end(), isInactiveStatus); attempt++)
+	{
+		run_and_record(10);
+		received.insert(received.end(), frames.begin(), frames.end());
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+
+	const auto status = std::find_if(received.begin(), received.end(), isInactiveStatus);
+	const auto response = std::find_if(received.begin(), received.end(), [](const std::vector<std::uint8_t> &frame) { return 0x12 == frame[0]; });
+	ASSERT_NE(received.end(), status);
+	ASSERT_NE(received.end(), response);
+	EXPECT_NE(0x00, (*response)[1]);
+	EXPECT_LT(response - received.begin(), status - received.begin());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF }), *status);
+}
+
+TEST_F(VirtualTerminalServerStatusMasksTest, LearnModeChangeIsReported)
+{
+	server->busyCodesBitfield = 0x40;
+	run_and_record(100);
+	ASSERT_EQ(1U, frames.size());
+	EXPECT_EQ((std::vector<std::uint8_t>{ 0xFE, 0x81, 0xE8, 0x03, 0xD0, 0x07, 0x40, 0xFF }), frames[0]);
+	// The other busy codes are left to the cyclic message
+	server->busyCodesBitfield = 0x41;
+	run_and_record(300);
+	EXPECT_TRUE(reported_masks().empty());
+}
+
 TEST_F(VirtualTerminalServerBusTest, FirstSelectableWorkingSetIsSelectedAutomatically)
 {
 	auto selectableClient = test_helpers::force_claim_partnered_control_function(0x82, 0);
@@ -5671,7 +5830,7 @@ TEST_F(VirtualTerminalServerAuxiliaryControlTest, LearnModeIsReportedInTheStatus
 	// At most five messages per second, so a fast change waits
 	server->set_auxiliary_learn_mode(false);
 	EXPECT_EQ(LearnModes{}, learn_modes_in_status_messages(180));
-	EXPECT_EQ(LearnModes{ false }, learn_modes_in_status_messages(200));
+	EXPECT_EQ(LearnModes{ false }, learn_modes_in_status_messages(100));
 	EXPECT_FALSE(server->get_auxiliary_learn_mode());
 
 	// A change that is undone before it could be sent is not reported
@@ -6707,7 +6866,7 @@ TEST_F(VirtualTerminalServerSelectActiveWorkingSetTest, IsUnsupportedBeforeVersi
 class VirtualTerminalServerActiveWorkingSetChangeTest : public VirtualTerminalServerSelectActiveWorkingSetTest
 {
 protected:
-	// Selects the other working set right after a cyclic VT Status, and returns every VT to ECU frame of the next 100 ms
+	// Selects the other working set right after a cyclic VT Status, and returns every VT to ECU frame of the next 300 ms, as the next VT Status waits for 200 ms
 	std::vector<std::vector<std::uint8_t>> select_other_and_record()
 	{
 		CANMessageFrame frame = {};
@@ -6716,7 +6875,7 @@ protected:
 		poll_for_response(*server, testPlugin, 0xFE, frame, 255);
 		testPlugin.clear_queue();
 		receive_tp_from_client(internalECU, client, create_command(otherClient->get_NAME().get_full_name()));
-		for (std::uint_fast8_t i = 0; i < 20; i++)
+		for (std::uint_fast8_t i = 0; i < 60; i++)
 		{
 			server->run_update();
 			time_source.update_for_ms(5);

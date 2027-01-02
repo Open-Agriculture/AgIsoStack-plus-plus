@@ -1593,7 +1593,8 @@ namespace isobus
 
 		/// @brief Sends the VT status message broadcast. The status message
 		/// contains information such as which working set is the active one, and information about
-		/// what the VT server is doing, such as busy flags. This message should be sent at 1 Hz.
+		/// what the VT server is doing, such as busy flags. update() sends it at 1 Hz,
+		/// and also when the active working set, a visible mask or the learn mode changes.
 		/// The busy codes are busyCodesBitfield, plus the "busy parsing an object pool" bit on VT version 3 and later
 		/// while any working set's object pool is being parsed and its response has not been sent yet.
 		/// @returns true if the message was sent, otherwise false
@@ -1685,6 +1686,31 @@ namespace isobus
 		bool initialized = false; ///< True if the server has been initialized, otherwise false
 
 	private:
+		/// @brief The parts of the VT Status message whose change is sent right away (ISO 11783-6:2018 G.2: bytes 2 to 6 and bit 6 of byte 7)
+		struct StatusContent
+		{
+			std::uint8_t masterAddress; ///< The address of the active working set's master
+			std::uint16_t dataMaskObjectID; ///< The visible Data or Alarm Mask
+			std::uint16_t softKeyMaskObjectID; ///< The visible Soft Key Mask
+			bool isLearnModeActive; ///< True while the auxiliary controls learn mode is active
+		};
+
+		/// @brief Returns the parts of the VT Status message whose change is sent right away, as they are now
+		/// @returns The current content
+		StatusContent get_status_content() const;
+
+		/// @brief Reads the masks and the learn mode that the next VT Status message reports
+		void update_reported_status();
+
+		/// @brief Stores the content and the time of the VT Status message that was just sent
+		void remember_sent_status();
+
+		/// @brief Sends the VT Status message if its content changed since the last one, but not more than 5 times per second
+		void send_status_message_if_changed();
+
+		/// @brief Reads the Data or Alarm Mask and the Soft Key Mask that the VT Status message reports from the active working set
+		void update_active_working_set_masks();
+
 		/// @brief An activation message (ISO 11783-6 Annex H) that a version 6 or later working set still has to answer
 		struct PendingActivationMessage
 		{
@@ -2208,7 +2234,7 @@ namespace isobus
 		/// @param[in] reason How the unexpected shutdown was detected
 		void shut_down_working_set(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, UnexpectedShutdownReason reason);
 
-		/// @brief If this is the active working set, clears it and sends the VT Status message
+		/// @brief If this is the active working set, clears it. update() then sends the VT Status message
 		/// @param[in] workingSet The working set to deactivate
 		void deactivate_working_set(const std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &workingSet);
 
@@ -2297,6 +2323,8 @@ namespace isobus
 		/// @brief Runs validate_shown_masks() for the active working set, if a command asked for it
 		void validate_shown_masks_if_requested();
 
+		StatusContent lastSentStatus = { NULL_CAN_ADDRESS, NULL_OBJECT_ID, NULL_OBJECT_ID, false }; ///< The content of the last VT Status message
+		std::uint32_t lastSentStatusTimestamp_ms = 0; ///< When the last VT Status message was sent
 		bool shownMaskValidationRequested = false; ///< Set by request_shown_mask_validation(), only used on the thread that calls update()
 		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, UnexpectedShutdownReason>> pendingShutdowns; ///< Shut down working sets that the application has not been told about yet
 		std::vector<PendingObjectPoolDeletion> pendingObjectPoolDeletions; ///< Object pool deletions that update() has not passed to object_pool_deleted() yet
@@ -2313,7 +2341,7 @@ namespace isobus
 		EventDispatcher<AuxiliaryAssignment, AuxiliaryAssignmentEvent> onAuxiliaryAssignmentEventDispatcher; ///< Event dispatcher for auxiliary assignment events
 		EventDispatcher<AuxiliaryInputStatus> onAuxiliaryInputStatusEventDispatcher; ///< Event dispatcher for learn mode input statuses
 		std::atomic<bool> isAuxiliaryLearnModeActive = { false }; ///< True while the auxiliary controls learn mode is on
-		bool isAuxiliaryLearnModeReported = false; ///< The learn mode that the VT Status message reports, only used on the thread that calls update()
+		bool isAuxiliaryLearnModeReported = false; ///< The learn mode that the next VT Status message reports, only used on the thread that calls update()
 		std::vector<MaskLock> maskLocks; ///< The mask locks, at most one per working set
 
 		/// @brief A received message and the time it arrived
