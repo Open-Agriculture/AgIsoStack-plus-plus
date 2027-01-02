@@ -11,7 +11,8 @@
 /// Windows reference driver: https://github.com/HubertD/cangaroo
 /// Development hardware used Elmue's candleLight firmware on WeActStudio USB2CANFD v1:
 /// https://github.com/Elmue/CANable-2.5-firmware-Slcan-and-Candlelight
-/// The firmware must expose WinUSB with the candleLight device interface GUID.
+/// The adapter must use the WinUSB driver. It is found by the candleLight device interface GUID, or
+/// by its USB vendor and product ID if the driver was installed with another GUID.
 /// Classic CAN only (8 byte frames), which is all ISOBUS needs.
 //================================================================================================
 #ifndef CANDLELIGHT_WINDOWS_PLUGIN_HPP
@@ -71,7 +72,8 @@ namespace isobus
 		/// @brief Lists the CAN channels of the candleLight adapters attached to the system
 		/// @details There is one entry per channel. `name` is the device index, like "0", and for every channel
 		/// but the first the channel on the device, like "0:1": pass it to parse_device_name() to get the
-		/// constructor's arguments. The device index is the order in which Windows lists the adapters, so it can
+		/// constructor's arguments. The device index is the order in which Windows lists the adapters, followed by
+		/// those whose WinUSB driver was installed with another device interface GUID, so it can
 		/// change when adapters are plugged in or removed: to open a saved adapter, look its `serial` up in a
 		/// fresh listing and use that entry's `name`. `serial` is the USB serial number of the adapter, like
 		/// "0042003A", and for every channel but the first the channel is appended, like "0042003A:1". It is
@@ -94,7 +96,7 @@ namespace isobus
 	private:
 		struct Impl; ///< Holds the WinUSB/SetupAPI handles so <windows.h> stays out of this header
 
-		const std::uint8_t deviceIndex; ///< Index among USB interfaces with the candleLight GUID.
+		const std::uint8_t deviceIndex; ///< Index in the order of get_available_devices().
 		const std::uint32_t bitrate; ///< Requested CAN bit rate in bits per second.
 		const std::uint8_t channel; ///< Device CAN channel selected for control and frame transfers.
 		std::atomic_bool valid; ///< Initialization and fatal I/O state, shared by stack I/O threads.

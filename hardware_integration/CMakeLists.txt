@@ -52,6 +52,7 @@ if("WindowsCandleLight" IN_LIST CAN_DRIVER)
     "candlelight_windows_plugin.cpp"
     "candlelight_bittiming.hpp"
     "candlelight_device_list.hpp"
+    "candlelight_discovery.hpp"
     "candlelight_overlapped.hpp"
     "candlelight_protocol.hpp")
   list(APPEND HARDWARE_INTEGRATION_INCLUDE "candlelight_windows_plugin.hpp")
